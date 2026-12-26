@@ -140,9 +140,10 @@ static void rebuild(void)
 
     text_stats_t ts = { 0 };
     text_stats(&ts);
-    uint32_t tc_kb = (uint32_t)((ts.layer_bytes + ts.glyph_arena_used) / 1024);
+    uint32_t ly_kb = (uint32_t)(ts.layer_bytes / 1024);
+    uint32_t gl_kb = (uint32_t)(ts.glyph_arena_used / 1024);
     uint32_t tb_kb = (uint32_t)(TEXT_LAYER_BUDGET / 1024);
-    snprintf(sub, sizeof sub, "%lu / %lu KB \xC2\xB7 Tap to flush", (unsigned long)tc_kb, (unsigned long)tb_kb);
+    snprintf(sub, sizeof sub, "%lu/%lu KB + %lu KB glyphs", (unsigned long)ly_kb, (unsigned long)tb_kb, (unsigned long)gl_kb);
     add_row(U, K_BUTTON, "Text cache", sub, FIG_ICON_REFRESH, A_FLUSH_TEXT, NULL);
 
     if (wloaded > 0) {

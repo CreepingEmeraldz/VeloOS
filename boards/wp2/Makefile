@@ -6,6 +6,7 @@
 FIGOS := $(abspath $(CURDIR)/../..)
 OS := $(FIGOS)/components/figos
 OUT ?= $(CURDIR)/build
+override OUT := $(subst \,/,$(OUT))
 CC = arm-none-eabi-gcc
 AR = arm-none-eabi-ar
 # Cortex-M33 with its single-precision FPU; soft-float calling convention, as the Rust side (thumbv7em-none-eabi)
@@ -102,9 +103,10 @@ $(OUT)/libfigos.a: $(OBJS) Makefile
 	$(AR) rcs $@ $(OBJS)
 
 # for shell/build.rs: every font file, then "alias <dropped name> <kept name>" lines
+FONTS_OUT = $(if $(findstring :,$(OUT)),$(shell cygpath -m $(FONTS)),$(FONTS))
 $(OUT)/fonts.txt: Makefile
-	@mkdir -p $(@D)
-	printf '%s\n' $(FONTS) $(foreach a,$(FONT_ALIASES),"alias $(subst :, ,$(a))") > $@
+	@mkdir -p "$(@D)"
+	printf '%s\n' $(FONTS_OUT) $(foreach a,$(FONT_ALIASES),"alias $(subst :, ,$(a))") > "$@"
 
 vpath %.c $(OS)/core $(OS)/ui $(OS)/sys
 # a header changed (a struct's size): everything that may include it is built again
