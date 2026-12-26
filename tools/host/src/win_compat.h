@@ -29,3 +29,21 @@ static inline int setenv(const char *k, const char *v, int overwrite)
     return _putenv_s(k, v);
 }
 #endif
+
+#ifndef FIGOS_WIN_STRCASESTR
+#define FIGOS_WIN_STRCASESTR
+#include <ctype.h>
+#include <stddef.h>
+static inline char *strcasestr(const char *haystack, const char *needle) {
+    if (!*needle) return (char *)haystack;
+    for (; *haystack; haystack++) {
+        const char *h = haystack, *n = needle;
+        while (*h && *n && tolower((unsigned char)*h) == tolower((unsigned char)*n)) {
+            h++;
+            n++;
+        }
+        if (!*n) return (char *)haystack;
+    }
+    return NULL;
+}
+#endif
