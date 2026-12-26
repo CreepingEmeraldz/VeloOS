@@ -220,6 +220,20 @@ int board_phone_rpc(const void *msg, int n)
     int r = wp2_link_send(msg, (uint32_t)n);
     return r == 0 ? FIG_OK : r == -11 ? FIG_ERR_BUSY : FIG_ERR_OFFLINE;   // (-107: no host listens)
 }
+int board_notify_reply(uint32_t note_key, const char *utf8_reply)
+{
+    if (!utf8_reply || !utf8_reply[0]) return FIG_ERR_ARG;
+    uint8_t pkt[128];
+    pkt[0] = 'R'; pkt[1] = '1'; pkt[2] = 'R'; pkt[3] = 0;   // flags: 0 = reply text
+    pkt[4] = (uint8_t)(note_key & 0xFF);
+    pkt[5] = (uint8_t)((note_key >> 8) & 0xFF);
+    pkt[6] = (uint8_t)((note_key >> 16) & 0xFF);
+    pkt[7] = (uint8_t)((note_key >> 24) & 0xFF);
+    size_t len = strlen(utf8_reply);
+    if (len > 120) len = 120;
+    memcpy(pkt + 8, utf8_reply, len);
+    return board_phone_rpc(pkt, (int)(8 + len));
+}
 
 // ----- the console over BLE: each host message (MSG) is one line of figOS's console (fig_console_add's commands:
 // `app begin SIZE CRC [VERSION]`, `app data OFFSET BASE64`, `app end`, `app remove ID`, `app list`), run on figOS's thread; the
@@ -252,6 +266,11 @@ static bool link_poll(void)
         if (n >= 2 && line[0] == 'R' && line[1] == '1') {   // the phone's services answering an app: no console line
             if (n == 11 && line[2] == 'T') phone_time((const uint8_t *)line + 3);
             else if (n == 4 && line[2] == 'F') wp2_find_answer(line[3]);
+            else if (n == 8 && line[2] == 'R') {
+                uint32_t rk = (uint32_t)(uint8_t)line[4] | ((uint32_t)(uint8_t)line[5] << 8)
+                            | ((uint32_t)(uint8_t)line[6] << 16) | ((uint32_t)(uint8_t)line[7] << 24);
+                printf("@R1R status=%u key=%08lx\n", (unsigned)(uint8_t)line[3], (unsigned long)rk);
+            }
             else fig__wasm_phone(line, n);
             link_until = wp2_millis() + LINK_AWAKE_MS;
             continue;
@@ -1323,9 +1342,14 @@ bool board_health(fig_health_day_t *day, fig_sleep_t *sleep)
         memset(sleep, 0, sizeof *sleep);
         const uint8_t *d = history(0x16);
         int n = d ? (d[0x1FC] | d[0x1FD] << 8) : 0;
-        if (d && d[0x5E] && n > 0 && n <= FIG_SLEEP_STAGES && le32(d + 0x68) > le32(d + 0x64)) {
-            sleep->valid = true; sleep->start = le32(d + 0x64); sleep->end = le32(d + 0x68); sleep->n = n;
-            for (int i = 0; i < n; i++) { sleep->stage[i].kind = d[0x6C + 8 * i]; sleep->stage[i].seconds = le32(d + 0x70 + 8 * i); }
+        uint32_t t0 = d ? le32(d + 0x64) : 0, t1 = d ? le32(d + 0x68) : 0;
+        if (d && d[0x5E] && n > 0 && n <= FIG_SLEEP_STAGES && t1 > t0 && (t1 - t0) <= 86400u) {
+            sleep->valid = true; sleep->start = t0; sleep->end = t1; sleep->n = n;
+            for (int i = 0; i < n; i++) {
+                uint32_t s = le32(d + 0x70 + 8 * i);
+                sleep->stage[i].kind = d[0x6C + 8 * i] & 3;
+                sleep->stage[i].seconds = s <= 86400u ? s : 0;
+            }
         }
     }
     return true;

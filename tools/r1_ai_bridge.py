@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Companion bridge for figOS R1 extensions on CMF Watch Pro 2 (docs/r1-extensions.md).
+
+Handles:
+  - R1Q -> LLM (Gemini / OpenAI / Anthropic / mock) -> chunked R1A replies (<= 122 B UTF-8 payload/packet).
+  - R1R -> logs incoming notification quick replies and sends R1R ACK packet.
+
+Usage:
+  python tools/r1_ai_bridge.py --mock
+  GEMINI_API_KEY=... uv run --project boards/wp2/firmware/cmf-watch-sdk python tools/r1_ai_bridge.py --address <BT_ADDR>
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import struct
+import sys
+import urllib.request
+
+MSG_MAX = 128
+R1A_TEXT_MAX = MSG_MAX - 6  # "R1A" + req_id + chunk_idx + flags
+
+
+def chunk_utf8(text: str, max_bytes: int = R1A_TEXT_MAX) -> list[bytes]:
+    """Split text into UTF-8 chunks never breaking a multi-byte codepoint."""
+    chunks: list[bytes] = []
+    cur = bytearray()
+    for ch in text:
+        b = ch.encode("utf-8")
+        if cur and len(cur) + len(b) > max_bytes:
+            chunks.append(bytes(cur))
+            cur.clear()
+        cur.extend(b)
+    if cur or not chunks:
+        chunks.append(bytes(cur))
+    return chunks
+
+
+def build_r1a_packets(req_id: int, text: str, error: bool = False) -> list[bytes]:
+    parts = chunk_utf8(text.strip() or "(empty)")
+    pkts: list[bytes] = []
+    for i, payload in enumerate(parts):
+        flags = 0
+        if i == len(parts) - 1:
+            flags |= 1  # last chunk
+        if error:
+            flags |= 2  # error flag
+        pkts.append(b"R1A" + bytes([req_id & 0xFF, i & 0xFF, flags]) + payload)
+    return pkts
+
+
+def parse_r1q(data: bytes) -> tuple[int, int, str] | None:
+    if len(data) < 5 or data[:3] != b"R1Q":
+        return None
+    req_id, cmd = data[3], data[4]
+    prompt = data[5:].decode("utf-8", errors="replace").strip()
+    return req_id, cmd, prompt
+
+
+def parse_r1r(data: bytes) -> tuple[int, int, str] | None:
+    if len(data) < 8 or data[:3] != b"R1R":
+        return None
+    flags = data[3]
+    (note_key,) = struct.unpack_from("<I", data, 4)
+    text = data[8:].decode("utf-8", errors="replace")
+    return flags, note_key, text
+
+
+def build_r1r_ack(note_key: int, status: int = 1) -> bytes:
+    return b"R1R" + bytes([status & 0xFF]) + struct.pack("<I", note_key & 0xFFFFFFFF)
+
+
+def _post_json(url: str, body: dict, headers: dict[str, str], timeout: float = 12.0) -> dict:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def ask_llm(prompt: str) -> str:
+    sys_rule = "Reply in plain text, max 3 short sentences for a tiny smartwatch screen. No markdown."
+    gemini_key = os.environ.get("GEMINI_API_KEY")
+    if gemini_key:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"gemini-2.0-flash:generateContent?key={gemini_key}"
+        )
+        res = _post_json(
+            url,
+            {"contents": [{"parts": [{"text": f"{sys_rule}\n\n{prompt}"}]}]},
+            {},
+        )
+        return res["candidates"][0]["content"]["parts"][0]["text"]
+
+    openai_key = os.environ.get("OPENAI_API_KEY")
+    if openai_key:
+        res = _post_json(
+            "https://api.openai.com/v1/chat/completions",
+            {
+                "model": os.environ.get("OPENAI_MODEL", "gpt-4o-mini"),
+                "messages": [
+                    {"role": "system", "content": sys_rule},
+                    {"role": "user", "content": prompt},
+                ],
+                "max_tokens": 180,
+            },
+            {"Authorization": f"Bearer {openai_key}"},
+        )
+        return res["choices"][0]["message"]["content"]
+
+    anthropic_key = os.environ.get("ANTHROPIC_API_KEY")
+    if anthropic_key:
+        res = _post_json(
+            "https://api.anthropic.com/v1/messages",
+            {
+                "model": os.environ.get("ANTHROPIC_MODEL", "claude-3-5-haiku-latest"),
+                "max_tokens": 180,
+                "system": sys_rule,
+                "messages": [{"role": "user", "content": prompt}],
+            },
+            {
+                "x-api-key": anthropic_key,
+                "anthropic-version": "2023-06-01",
+            },
+        )
+        return res["content"][0]["text"]
+
+    return (
+        f"[Mock AI] You asked: '{prompt}'. "
+        "Set GEMINI_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY for live answers."
+    )
+
+
+def run_mock() -> int:
+    print("=== R1 AI & Quick Reply Bridge (--mock) ===")
+    sample_r1q = b"R1Q\x01\x01" + b"Give me a 2-sentence morning brief and top tip."
+    parsed_q = parse_r1q(sample_r1q)
+    assert parsed_q is not None
+    req_id, cmd, prompt = parsed_q
+    print(f"RX R1Q req={req_id} cmd={cmd} prompt={prompt!r}")
+    reply = ask_llm(prompt)
+    pkts = build_r1a_packets(req_id, reply)
+    print(f"TX R1A packets: {len(pkts)} (max size {max(len(p) for p in pkts)} B / {MSG_MAX} B)")
+    reassembled = b"".join(p[6:] for p in pkts).decode("utf-8")
+    assert pkts[-1][5] & 1 == 1
+    assert reassembled == reply.strip()
+    print(f"Reassembled: {reassembled}")
+
+    sample_r1r = b"R1R\x00" + struct.pack("<I", 0x12345678) + b"On my way"
+    parsed_r = parse_r1r(sample_r1r)
+    assert parsed_r is not None
+    flags, note_key, text = parsed_r
+    ack = build_r1r_ack(note_key, status=1)
+    print(f"RX R1R flags={flags} key=0x{note_key:08x} text={text!r} -> TX ACK {len(ack)} B")
+    print("OK")
+    return 0
+
+
+async def run_ble(address: str | None, hci_port: int | None) -> int:
+    from wp2apps import channel, cli as wp2
+
+    args = argparse.Namespace(address=address, hci_port=hci_port)
+    async with wp2.connect(args) as s:
+        print("Connected to WP2. Listening for R1Q / R1R...")
+        while True:
+            msg = await channel.recv(s, timeout=None)
+            raw = msg.data
+            if raw.startswith(b"R1I"):
+                app_id = raw[3:].decode("utf-8", errors="replace")
+                print(f"[R1I] sender={app_id}")
+            elif raw.startswith(b"R1Q"):
+                parsed = parse_r1q(raw)
+                if not parsed:
+                    continue
+                req_id, cmd, prompt = parsed
+                if cmd != 0x01:
+                    continue
+                print(f"[R1Q] req={req_id} prompt={prompt!r}")
+                try:
+                    ans = await asyncio.to_thread(ask_llm, prompt)
+                    pkts = build_r1a_packets(req_id, ans, error=False)
+                except Exception as exc:
+                    pkts = build_r1a_packets(req_id, f"AI error: {exc}", error=True)
+                for p in pkts:
+                    await channel.send(s, p)
+                print(f"[R1A] sent {len(pkts)} chunk(s)")
+            elif raw.startswith(b"R1R"):
+                parsed = parse_r1r(raw)
+                if not parsed:
+                    continue
+                flags, note_key, text = parsed
+                print(f"[R1R] flags={flags} key=0x{note_key:08x} text={text!r}")
+                await channel.send(s, build_r1r_ack(note_key, status=1))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="figOS R1 AI & Quick Reply Companion Bridge")
+    ap.add_argument("--mock", action="store_true", help="Run local smoke test without BLE hardware")
+    ap.add_argument("--address", help="Watch BLE address")
+    ap.add_argument("--hci-port", type=int, help="Emulator HCI TCP port")
+    args = ap.parse_args()
+    if args.mock:
+        return run_mock()
+    if not args.address and args.hci_port is None:
+        ap.error("Specify --mock, --address, or --hci-port")
+    return asyncio.run(run_ble(args.address, args.hci_port))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

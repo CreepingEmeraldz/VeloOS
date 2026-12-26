@@ -142,6 +142,8 @@ bool board_phone_link(void);
 /// A message to the phone's services (FMC Companion; R1I, R1Q): FIG_OK (on its way), FIG_ERR_OFFLINE (nothing listens),
 /// FIG_ERR_BUSY (try again in a moment), FIG_ERR_UNSUPPORTED. Its replies: fig__wasm_phone.
 int board_phone_rpc(const void *msg, int n);
+/// Send a quick reply to a phone notification over FMC Companion (R1R): FIG_OK, FIG_ERR_OFFLINE, or FIG_ERR_BUSY.
+int board_notify_reply(uint32_t note_key, const char *utf8_reply);
 bool board_media(fig_media_t *out);
 bool board_media_cmd(fig_media_cmd_t cmd);
 bool board_weather(fig_weather_t *out);

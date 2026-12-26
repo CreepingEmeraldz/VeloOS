@@ -51,6 +51,11 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t p, int x0, int y0, in
 
 // the phone's services: a request goes nowhere, the scenario plays the replies (`console app phone HEX`)
 int board_phone_rpc(const void *msg, int n) { (void)msg; (void)n; return fig_phone_linked() ? FIG_OK : FIG_ERR_OFFLINE; }
+int board_notify_reply(uint32_t note_key, const char *utf8_reply)
+{
+    printf("@R1R host reply key=0x%08lx text=\"%s\"\n", (unsigned long)note_key, utf8_reply ? utf8_reply : "");
+    return FIG_OK;
+}
 
 bool board_mem_stats(board_mem_stats_t *out)
 {

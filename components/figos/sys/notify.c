@@ -13,6 +13,8 @@
 #include "esp_heap_caps.h"
 #include "fig_notify.h"
 #include "fig_device.h"
+#include "fig_dialog.h"
+#include "fig_list.h"
 #include "figos.h"
 #include "fig_list_detail.h"
 #include "fig_textview.h"
@@ -78,6 +80,93 @@ void fig_notes_clear(void) { nrecs = 0; unread = 0; version++; }
 static fig_textview_t *TV;           // ponytail: ~70 KB of PSRAM kept from the first one read; free it on leaving if short
 static const fig_app_t *readApp;
 static char readMeta[64];
+static uint32_t readKey;
+
+__attribute__((weak)) int board_notify_reply(uint32_t note_key, const char *utf8_reply)
+{
+    (void)note_key; (void)utf8_reply;
+    return FIG_ERR_OFFLINE;
+}
+
+static uint32_t fnv_str(uint32_t h, const char *s)
+{
+    for (; s && *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
+    return h;
+}
+
+// ----- Wear OS Quick Replies (R1R) -----
+static const char *const QUICK_REPLIES[] = {
+    "OK",
+    "On my way",
+    "Busy, call later",
+    "Yes",
+    "No",
+    "Thanks",
+    "In a meeting",
+};
+#define NREPLIES (int)(sizeof QUICK_REPLIES / sizeof QUICK_REPLIES[0])
+typedef struct {
+    fig_list_t L;
+    fig_button_t b[1 + NREPLIES];
+} reply_ui_t;
+static reply_ui_t *RU;
+
+static void reply_item(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, float h, float r, bool pressed)
+{
+    reply_ui_t *u = L->ctx;
+    if (i == 0) { fig_list_header(f, a, "Quick reply", w / 2, 32); return; }
+    fig_button_draw(f, a, &u->b[i], 0, 0, w, h, r, 1, pressed);
+}
+static void reply_enter(void)
+{
+    if (!RU) RU = heap_caps_calloc(1, sizeof *RU, MALLOC_CAP_SPIRAM);
+    if (!RU) return;
+    RU->L.n = 1 + NREPLIES;
+    RU->L.draw = reply_item;
+    RU->L.ctx = RU;
+    RU->L.h[0] = FIG_LIST_HEADER_H;
+    RU->L.w[0] = FIG_LIST_HEADER_W;
+    RU->L.r0[0] = 0;
+    for (int i = 0; i < NREPLIES; i++) {
+        RU->b[1 + i] = (fig_button_t){ .icon = FIG_ICON_EDIT, .label = QUICK_REPLIES[i], .trailing = FIG_TRAIL_NONE };
+        RU->L.w[1 + i] = FIG_ROW_W;
+        RU->L.r0[1 + i] = FIG_RADIUS_L;
+        RU->L.h[1 + i] = (int16_t)fig_button_height(&RU->b[1 + i], FIG_ROW_W);
+    }
+    fig_list_reset(&RU->L, FIG_LIST_PAD_TOP, FIG_LIST_PAD_BOTTOM, false);
+}
+static void reply_step(float dt) { if (RU) fig_list_step(&RU->L, dt); }
+static void reply_draw(const fig_xf_t *f, float a) { if (RU) fig_list_draw(&RU->L, f, a); }
+static void reply_press(float x, float y, bool d) { if (RU) fig_list_press(&RU->L, x, y, d); }
+static void reply_tap(float x, float y)
+{
+    if (!RU) return;
+    int i = fig_list_hit(&RU->L, x, y);
+    if (i < 1 || i > NREPLIES) return;
+    int rc = board_notify_reply(readKey, QUICK_REPLIES[i - 1]);
+    bool ok = (rc == FIG_OK);
+    fig_sfx(ok ? FIG_SFX_SUCCESS : FIG_SFX_FAILURE);
+    fig_nav_back();
+    fig_confirm_show(ok, ok ? "Reply sent" : "Phone offline", NULL);
+}
+static bool reply_drag(int p, int axis, float dx, float dy, float v)
+{
+    (void)dx; (void)v;
+    return RU && fig_list_drag(&RU->L, p, axis, dy);
+}
+static const fig_screen_t FIG_SCREEN_REPLY = {
+    .name = "reply",
+    .time = true,
+    .enter = reply_enter,
+    .step = reply_step,
+    .draw = reply_draw,
+    .press = reply_press,
+    .tap = reply_tap,
+    .drag = reply_drag,
+};
+
+static const char *read_edge(int *icon, bool *enabled) { *icon = FIG_ICON_EDIT; *enabled = true; return "Reply"; }
+static void read_reply_open(void) { fig_sfx(FIG_SFX_CLICK); fig_nav_push(&FIG_SCREEN_REPLY, FIG_ENTER_PUSH); }
 
 static void read_header(fig_textview_t *tv, const fig_xf_t *f, float a, float y)
 {
@@ -85,10 +174,25 @@ static void read_header(fig_textview_t *tv, const fig_xf_t *f, float a, float y)
     fig_app_icon(f, a * fmaxf(0, fminf(1, (y + 24) / 56)), readApp, C, y, 56);   // fades as it leaves at the top
     fig__set_theme(NULL);
 }
-static void read_raw(bool on, float x, float y, double t) { fig_textview_touch(TV, on, x, y, t); }
+static void read_raw(bool on, float x, float y, double t)
+{
+    static bool down_in_reply;
+    if (on && !down_in_reply && x >= 110 && x <= 356 && y >= 368) {
+        down_in_reply = true;
+        return;
+    }
+    if (!on && down_in_reply) {
+        down_in_reply = false;
+        if (x >= 110 && x <= 356 && y >= 368) { read_reply_open(); return; }
+        return;
+    }
+    if (down_in_reply) return;
+    fig_textview_touch(TV, on, x, y, t);
+}
 static void read_step(float dt) { fig_textview_step(TV, dt); }
 static void read_draw(const fig_xf_t *f, float a) { fig_textview_draw(TV, f, a); }
-static const fig_screen_t READ = { .name = "notification", .step = read_step, .draw = read_draw, .raw = read_raw };
+static const fig_screen_t READ = { .name = "notification", .step = read_step, .draw = read_draw, .raw = read_raw,
+                                   .edge_action = read_edge, .edge_tap = read_reply_open };
 
 static void read_note(const fig_note_t *n)
 {
@@ -100,6 +204,10 @@ static void read_note(const fig_note_t *n)
     char when[16], s[sizeof n->title + sizeof n->text + 1];
     fig_note_when(n, when, sizeof when);
     readApp = n->app;
+    uint32_t h = 2166136261u;
+    h = fnv_str(h, n->title);
+    h = fnv_str(h, n->text);
+    readKey = h ^ (uint32_t)n->wall;
     snprintf(readMeta, sizeof readMeta, "%s \xC2\xB7 %s", n->app ? n->app->name : "System", when);
     fig_textview_set(TV, s, snprintf(s, sizeof s, "%s\n%s", n->title, n->text));
     if (fig_nav_top() != &READ) fig_nav_push(&READ, FIG_ENTER_PUSH);

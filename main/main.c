@@ -5,6 +5,7 @@
 #include "level.h"
 #include "notes.h"
 #include "oxygen.h"
+#include "sleep.h"
 #include "stress.h"
 #include "timer.h"
 
@@ -18,5 +19,6 @@ void app_main(void)
     fig_app_register(&ACTIVITY_APP);
     fig_app_register(&STRESS_APP);
     fig_app_register(&OXYGEN_APP);
+    fig_app_register(&SLEEP_APP);
     fig_run();
 }
