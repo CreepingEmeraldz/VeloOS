@@ -161,6 +161,7 @@ void fig_nav_push(const fig_screen_t *s, fig_enter_t how)
     if (how == FIG_ENTER_OPEN && openR <= 0) how = FIG_ENTER_PUSH;
     const fig_screen_t *prev = fig_nav_top();
     enter(s, how);
+    if (s && s->app) { extern void fig__recent_note(const fig_app_t *); fig__recent_note(s->app); }
     stack[depth - 1].ox = openX; stack[depth - 1].oy = openY; stack[depth - 1].or_ = openR;
     openR = 0;
     T.a = prev; T.b = s; T.tween = T.interactive = false;

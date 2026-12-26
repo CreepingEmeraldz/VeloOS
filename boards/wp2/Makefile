@@ -34,10 +34,10 @@ FRAME_HZ ?= 30
 CFLAGS += -DFIG_FRAME_HZ=$(FRAME_HZ)
 # the LCDC cuts figOS's RGB888 to the panel's RGB565 without a dither: greys are kept grey as they're drawn (core/gfx.h)
 CFLAGS += -Dgfx_trunc=1
-# temporary: the console's `spans` (board.c), the span loops timed
-CFLAGS += -DFIG_SPAN_PROF
-# the text layers' cache: 512 KB is an ESP32-S3's with 8 MB of PSRAM; figOS's whole heap here is 3.5 MB
-CFLAGS += -D'TEXT_LAYER_BUDGET=(256 * 1024)'
+# opt-in span profiler (SPAN_PROF=1): disabled by default to avoid per-span cycle-counter overhead on the watch
+CFLAGS += $(if $(SPAN_PROF),-DFIG_SPAN_PROF)
+# the text layers' cache: 384 KB on WP2 (within ~2.5-2.9 MiB live heap) to avoid re-rasterization churn while scrolling
+CFLAGS += -D'TEXT_LAYER_BUDGET=(384 * 1024)'
 # Wear OS-style neutral surfaces on black (core/theme.c): charcoal #0F1A21 and slate #20272C cards and pills
 CFLAGS += -DFIG_WEAR_SURFACES=1
 
@@ -49,7 +49,7 @@ OS_SRCS = core/gfx.c core/imu.c core/watch.c core/place.c core/shapes.c core/sha
           ui/text_edit.c ui/textview.c ui/link_status.c ui/loading.c ui/menu.c ui/top_bar.c ui/app_icon.c \
           sys/nav.c sys/rotary.c sys/leds.c sys/os.c sys/home.c sys/qs.c sys/settings_app.c sys/clock.c sys/datetime_ui.c \
           sys/notify.c sys/power.c sys/launcher.c sys/tour.c sys/face.c sys/settings_icon.c sys/perm.c sys/recovery.c \
-          sys/recovery_ui.c sys/storage_ui.c sys/store_api.c sys/fig_err.c sys/wasm_apps.c \
+          sys/recovery_ui.c sys/storage_ui.c sys/recents_ui.c sys/store_api.c sys/fig_err.c sys/wasm_apps.c \
           core/recstore.c core/store.c core/logring.c core/hwinfo.c core/cdinfo.c
 # the apps that need nothing the watch lacks (Weather and Controller need the network, Lamp the LEDs)
 APPS = timer level notes flashlight heart activity stress oxygen

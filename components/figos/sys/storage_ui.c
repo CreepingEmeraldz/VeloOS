@@ -22,7 +22,8 @@
 #define MAXROWS 48
 
 enum { K_BUTTON, K_SUB, K_NOTE };
-enum { A_NONE, A_FLUSH_TEXT, A_UNLOAD_WASM, A_GC_STORE, A_WASM_UNINSTALL, A_CLEAR_APP };
+enum { A_NONE, A_FLUSH_TEXT, A_UNLOAD_WASM, A_RECENTS, A_GC_STORE, A_WASM_UNINSTALL, A_CLEAR_APP };
+extern const fig_screen_t FIG_SCREEN_RECENTS;
 
 typedef struct {
     fig_list_t L;
@@ -152,6 +153,7 @@ static void rebuild(void)
     } else {
         add_row(U, K_BUTTON, "WASM runtimes", "None loaded", FIG_ICON_CLOSE, A_NONE, NULL);
     }
+    add_row(U, K_BUTTON, "Recent apps", "Switch apps & free RAM", FIG_ICON_APPS, A_RECENTS, NULL);
 
     // ----- Storage partitions -----
     add_row(U, K_SUB, "Storage", NULL, 0, A_NONE, NULL);
@@ -293,6 +295,9 @@ static void storage_tap(float x, float y)
         fig_alert_open(&(fig_alert_t){ .icon = FIG_ICON_CLOSE, .title = "Unload idle WASM?",
             .text = "Closes loaded WASM runtimes that are not on screen to free RAM.",
             .on_confirm = do_unload_wasm });
+        break;
+    case A_RECENTS:
+        fig_nav_push(&FIG_SCREEN_RECENTS, FIG_ENTER_PUSH);
         break;
     case A_GC_STORE:
         fig_alert_open(&(fig_alert_t){ .icon = FIG_ICON_REFRESH, .title = "Compact app store?",

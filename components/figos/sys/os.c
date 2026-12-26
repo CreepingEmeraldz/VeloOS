@@ -252,7 +252,7 @@ static void wake(double tn)
                                 // (ViewConfiguration); a deliberate double press of a device button comes back down
                                 // in ~100-200 ms, and the launcher should feel at once: 250 ms
 
-static struct { bool was, held, taken, used, power; double t0; const fig_screen_t *s; const fig_app_t *app; int by; } top;
+static struct { bool was, held, taken, used, power; double t0, last_up; const fig_screen_t *s; const fig_app_t *app; int by; } top;
 static struct { bool was, held, used; int presses; double t0, up; } bot;   // presses: 1 after a first press's release
 
 /// show_face (nav-model §1, §4.7): screens above the face go with the home motion; with none, from another page of the
@@ -438,7 +438,15 @@ static void buttons(double tn)
     }
     if (!on && top.was && !top.used) {
         if (top.held) { if (top.taken) top_hold_to_app(FIG_HOLD_UP); }
-        else top_press();
+        else if (top.last_up > 0 && tn - top.last_up <= 0.30) {
+            extern void fig__recent_open(void);
+            top.last_up = 0;
+            fig_sfx(FIG_SFX_CLICK);
+            fig__recent_open();
+        } else {
+            top.last_up = tn;
+            top_press();
+        }
     }
     top.was = on;
 
