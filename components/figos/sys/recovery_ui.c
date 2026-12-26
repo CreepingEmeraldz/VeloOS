@@ -16,7 +16,8 @@
 
 #define MAXROWS 20
 enum { K_BUTTON, K_SUB, K_NOTE };
-enum { A_NONE, A_RESTART, A_SAFE, A_UNQ, A_RESET_NET, A_RESET_APPS, A_RESET_ALL, A_RESET_RETRY, A_RESET_CANCEL };
+enum { A_NONE, A_RESTART, A_SAFE, A_UNQ, A_RESET_NET, A_RESET_APPS, A_RESET_ALL, A_RESET_RETRY, A_RESET_CANCEL, A_STORAGE };
+extern const fig_screen_t FIG_SCREEN_STORAGE;
 typedef struct {
     fig_list_t L;
     fig_button_t b[MAXROWS];
@@ -154,6 +155,9 @@ static void act(rows_t *R, int i)
         fig_alert_open(&(fig_alert_t){ .icon = FIG_ICON_CLOSE, .title = "Cancel the reset?",
             .text = "What it already erased stays erased; the rest is kept.", .on_confirm = reset_cancel });
         break;
+    case A_STORAGE:
+        fig_nav_push(&FIG_SCREEN_STORAGE, FIG_ENTER_PUSH);
+        break;
     default: break;
     }
 }
@@ -197,6 +201,7 @@ static void system_enter(void)
     Sy->n = 1; Sy->head = "System";
     add(Sy, K_BUTTON, "Restart in safe mode", FIG_ICON_RESTART, "No apps, for when one misbehaves", A_SAFE);
     common_rows(Sy);
+    add(Sy, K_BUTTON, "Memory & storage", FIG_ICON_INFO, "RAM, cache, app store", A_STORAGE);
     char t[96];
     snprintf(t, sizeof t, "Last restart: %s.", recovery_last_boot());
     add(Sy, K_NOTE, t, 0, NULL, A_NONE);

@@ -48,7 +48,7 @@ OS_SRCS = core/gfx.c core/imu.c core/watch.c core/place.c core/shapes.c core/sha
           ui/text_edit.c ui/textview.c ui/link_status.c ui/loading.c ui/menu.c ui/top_bar.c ui/app_icon.c \
           sys/nav.c sys/rotary.c sys/leds.c sys/os.c sys/home.c sys/qs.c sys/settings_app.c sys/clock.c sys/datetime_ui.c \
           sys/notify.c sys/power.c sys/launcher.c sys/tour.c sys/face.c sys/settings_icon.c sys/perm.c sys/recovery.c \
-          sys/recovery_ui.c sys/store_api.c sys/fig_err.c sys/wasm_apps.c \
+          sys/recovery_ui.c sys/storage_ui.c sys/store_api.c sys/fig_err.c sys/wasm_apps.c \
           core/recstore.c core/store.c core/logring.c core/hwinfo.c core/cdinfo.c
 # the apps that need nothing the watch lacks (Weather and Controller need the network, Lamp the LEDs)
 APPS = timer level notes flashlight heart activity stress oxygen

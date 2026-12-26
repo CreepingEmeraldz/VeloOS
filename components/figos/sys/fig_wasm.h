@@ -25,6 +25,20 @@ const char *fig__wasm_install(const uint8_t *bytes, uint32_t size, uint32_t vers
 bool fig__wasm_take(uint8_t *bytes, uint32_t size, uint32_t version);
 const char *fig__wasm_uninstall(const char *id);
 int fig__wasm_count(void);
+/// Installed app snapshot for Settings › System › Memory & storage.
+typedef struct {
+    char id[FIG_WASM_ID_MAX + 1];
+    char name[24];
+    uint32_t size;
+    uint32_t version;
+    bool loaded;
+    bool bg;
+    bool damaged;
+} fig_wasm_info_t;
+int fig__wasm_list(fig_wasm_info_t *out, int cap);
+int fig__wasm_loaded_count(void);
+bool fig__wasm_unload_id(const char *id);
+int fig__wasm_unload_all_idle(void);
 /// a is an installed app's.
 bool fig__wasm_is(const struct fig_app *a);
 /// A reply from the phone's services (R1A…; the board, on the frame loop's thread): kept for the app that asked.

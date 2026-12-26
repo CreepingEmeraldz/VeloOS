@@ -923,6 +923,18 @@ static void mem_cmd(const char *a, const char *rest)
     printf("@MEM heap %lu KB: in use %lu KB, free inside %lu KB; never claimed %lu KB\n", (unsigned long)mi.arena / 1024,
            (unsigned long)mi.uordblks / 1024, (unsigned long)mi.fordblks / 1024, (unsigned long)wp2_heap_free() / 1024);
 }
+bool board_mem_stats(board_mem_stats_t *out)
+{
+    if (!out) return false;
+    extern size_t wp2_heap_free(void);
+    struct mallinfo mi = mallinfo();
+    size_t un = wp2_heap_free();
+    out->total_kb = (uint32_t)(((size_t)mi.arena + un) / 1024);
+    out->used_kb = (uint32_t)((size_t)mi.uordblks / 1024);
+    out->free_kb = (uint32_t)(((size_t)mi.fordblks + un) / 1024);
+    out->largest_kb = (uint32_t)(un / 1024);
+    return true;
+}
 // every loop round: a gap over STALL_MS with the screen on at both ends is a stall; log it and who ran
 static void stall_check(void)
 {

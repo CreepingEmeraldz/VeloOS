@@ -103,7 +103,7 @@ static void pill_row_at(const fig_xf_t *f, float a)
 // ----- a list of buttons (Settings) -----
 
 #define MAXROWS 50                       // (Settings › Apps: its header and every app, 48 built-in and installed)
-typedef struct { fig_list_t L; fig_button_t b[MAXROWS]; char sub[MAXROWS][48]; const char *head; int kind[MAXROWS]; } rows_t;
+typedef struct { fig_list_t L; fig_button_t b[MAXROWS]; char sub[MAXROWS][48]; const fig_app_t *app[MAXROWS]; const char *head; int kind[MAXROWS]; } rows_t;
 
 static void rows_item(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, float h, float r, bool pressed)
 {
@@ -491,7 +491,6 @@ const fig_screen_t FIG_SCREEN_ABOUT = { .name = "about", .time = true, .enter = 
 // ----- Apps: every app; an app's own page (Use as watch face, for an app that can be the face; Open) -----
 
 static rows_t *Ap;                        // the list (PSRAM)
-static const fig_app_t *appRow[MAXROWS];
 static const fig_app_t *appShown;          // the app page's
 extern const fig_screen_t FIG_SCREEN_APP;
 
@@ -514,7 +513,7 @@ static void apps_enter(void)
     const fig_app_t *fa = fig_face_app();
     for (int i = 0; i < fig_app_count() && n < MAXROWS; i++, n++) {
         const fig_app_t *a = fig_app_at(i);
-        appRow[n] = a;
+        Ap->app[n] = a;
         Ap->b[n] = (fig_button_t){ .icon = -1, .draw_avatar = app_avatar, .ctx = (void *)a, .label = a->name, .sub = a == fa ? "Face" : NULL };
     }
     rows_layout(Ap, n);
@@ -527,7 +526,7 @@ static void apps_tap(float x, float y)
     int i = Ap ? fig_list_hit(&Ap->L, x, y) : -1;
     if (i < 1 || i >= Ap->L.n) return;
     fig_sfx(FIG_SFX_CLICK);
-    appShown = appRow[i];
+    appShown = Ap->app[i];
     fig_nav_push(&FIG_SCREEN_APP, FIG_ENTER_PUSH);
 }
 static bool apps_drag(int p, int axis, float dx, float dy, float v) { return Ap ? fig_list_drag(&Ap->L, p, axis, dy) : false; }

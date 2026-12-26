@@ -24,6 +24,7 @@
 #include "freertos/semphr.h"
 #include "net.h"
 #include "settings.h"
+#include "text.h"
 
 uint16_t host_panel[FIG_W * FIG_H];
 int host_panel_bands, host_panel_px;
@@ -50,6 +51,21 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t p, int x0, int y0, in
 
 // the phone's services: a request goes nowhere, the scenario plays the replies (`console app phone HEX`)
 int board_phone_rpc(const void *msg, int n) { (void)msg; (void)n; return fig_phone_linked() ? FIG_OK : FIG_ERR_OFFLINE; }
+
+bool board_mem_stats(board_mem_stats_t *out)
+{
+    if (!out) return false;
+    text_stats_t ts = { 0 };
+    text_stats(&ts);
+    const uint32_t total = 3584;   // simulate WP2's 3.5 MB figOS heap
+    uint32_t used = 420 + (uint32_t)((ts.layer_bytes + ts.glyph_arena_used) / 1024);
+    if (used >= total) used = total - 1;
+    out->total_kb = total;
+    out->used_kb = used;
+    out->free_kb = total - used;
+    out->largest_kb = out->free_kb;
+    return true;
+}
 
 // --whole: a board that shows the frame itself (board_lcd_frame, as the CMF Watch Pro 2), and reads all of it, not only
 // the area it was given: every frame's buffer must then be the whole picture. A pixel that changed outside the area is an

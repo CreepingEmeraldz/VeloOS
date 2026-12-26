@@ -1557,6 +1557,50 @@ const char *fig__wasm_uninstall(const char *id)
 }
 
 int fig__wasm_count(void) { int k = 0; for (int i = 0; S && i < FIG_WASM_MAX; i++) if (S[i].used) k++; return k; }
+int fig__wasm_list(fig_wasm_info_t *out, int cap)
+{
+    int k = 0;
+    for (int i = 0; S && i < FIG_WASM_MAX; i++) {
+        if (!S[i].used) continue;
+        if (out && k < cap) {
+            fig_wasm_info_t *dst = &out[k];
+            memset(dst, 0, sizeof *dst);
+            snprintf(dst->id, sizeof dst->id, "%s", S[i].m.id);
+            snprintf(dst->name, sizeof dst->name, "%s", S[i].m.name);
+            dst->size = S[i].m.size;
+            dst->version = S[i].m.version;
+            dst->loaded = S[i].inst != NULL;
+            dst->bg = S[i].m.bg != 0;
+            dst->damaged = S[i].damaged;
+        }
+        k++;
+    }
+    return k;
+}
+int fig__wasm_loaded_count(void)
+{
+    int k = 0;
+    for (int i = 0; S && i < FIG_WASM_MAX; i++) if (S[i].used && S[i].inst) k++;
+    return k;
+}
+bool fig__wasm_unload_id(const char *id)
+{
+    slot_t *s = slot_find(id ? id : "");
+    if (!s || !s->inst || fig_nav_on_stack(&s->scr)) return false;
+    unload(s);
+    return true;
+}
+int fig__wasm_unload_all_idle(void)
+{
+    int k = 0;
+    for (int i = 0; S && i < FIG_WASM_MAX; i++) {
+        if (S[i].used && S[i].inst && !fig_nav_on_stack(&S[i].scr)) {
+            unload(&S[i]);
+            k++;
+        }
+    }
+    return k;
+}
 bool fig__wasm_is(const fig_app_t *a) { return S && a && (const void *)a >= (const void *)S && (const void *)a < (const void *)(S + FIG_WASM_MAX); }
 
 // ----- the console: `app list`, `app remove ID`, and an install in pieces from the computer

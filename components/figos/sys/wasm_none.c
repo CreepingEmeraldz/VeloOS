@@ -8,5 +8,9 @@ const char *fig__wasm_install(const uint8_t *b, uint32_t n, uint32_t v, char *id
 const char *fig__wasm_uninstall(const char *id) { (void)id; return "installed apps aren't in this build"; }
 void fig__wasm_phone(const void *m, int n) { (void)m; (void)n; }
 int fig__wasm_count(void) { return 0; }
+int fig__wasm_list(fig_wasm_info_t *out, int cap) { (void)out; (void)cap; return 0; }
+int fig__wasm_loaded_count(void) { return 0; }
+bool fig__wasm_unload_id(const char *id) { (void)id; return false; }
+int fig__wasm_unload_all_idle(void) { return 0; }
 bool fig__wasm_is(const fig_app_t *a) { (void)a; return false; }
 void fig__wasm_console(const char *a, const char *rest) { (void)a; (void)rest; printf("@ERR app: installed apps aren't in this build\n"); }

@@ -33,6 +33,14 @@ uint32_t board_caps(void);
 const char *board_name(void);
 /// How the last run ended and how fast frames go, for a photo of Settings › About (default, weak: none, no row)
 bool board_diag(char *out, int n);
+/// Heap memory summary for Settings › System › Memory & storage (KB). Weak fallback uses heap_caps.
+typedef struct {
+    uint32_t total_kb;     // total heap arena (KB); 0 if unknown
+    uint32_t used_kb;      // heap currently in use (KB)
+    uint32_t free_kb;      // free heap available (KB)
+    uint32_t largest_kb;   // largest free block or unclaimed tail (KB)
+} board_mem_stats_t;
+bool board_mem_stats(board_mem_stats_t *out);
 /// The knob (a rotary encoder): detents turned since the last call, clockwise positive; 0 without one.
 int board_knob_take(void);
 /// The knob's own press (the CrowPanel's knob is also a button; the OS reads it as the top button: board_top).
