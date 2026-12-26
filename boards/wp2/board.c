@@ -271,6 +271,11 @@ int board_notify_voice(uint32_t note_key, const uint8_t *adpcm, size_t len, uint
     }
     return FIG_OK;
 }
+int board_phone_assistant(void)
+{
+    uint8_t pkt[4] = { 'R', '1', 'G', 0 };
+    return board_phone_rpc(pkt, (int)sizeof pkt);
+}
 
 // ----- the console over BLE: each host message (MSG) is one line of figOS's console (fig_console_add's commands:
 // `app begin SIZE CRC [VERSION]`, `app data OFFSET BASE64`, `app end`, `app remove ID`, `app list`), run on figOS's thread; the
@@ -303,6 +308,7 @@ static bool link_poll(void)
         if (n >= 2 && line[0] == 'R' && line[1] == '1') {   // the phone's services answering an app: no console line
             if (n == 11 && line[2] == 'T') phone_time((const uint8_t *)line + 3);
             else if (n == 4 && line[2] == 'F') wp2_find_answer(line[3]);
+            else if (n == 4 && line[2] == 'G') printf("@R1G status=%u\n", (unsigned)(uint8_t)line[3]);
             else if (n == 8 && line[2] == 'R') {
                 uint32_t rk = (uint32_t)(uint8_t)line[4] | ((uint32_t)(uint8_t)line[5] << 8)
                             | ((uint32_t)(uint8_t)line[6] << 16) | ((uint32_t)(uint8_t)line[7] << 24);
@@ -849,7 +855,7 @@ void wp2_input_poll(uint32_t timeout_ms)
             bright_restore_at = 0;
             extern bool fig__screen_dimmed(void);
             extern int fig_brightness(void);
-            if (!fig__screen_dimmed()) board_brightness(fig_brightness() * 100 / 8);
+            if (!fig__screen_dimmed() && board_autobright_get() <= 0) board_brightness(fig_brightness() * 100 / 8);
         }
         audio_pump();
         zone_poll();
@@ -1165,12 +1171,14 @@ void *board_i2c(void) { return NULL; }
 // (0x100E0C24: the level's panel value to the display driver, 0x101017D4). With save (0x101B9A84, the setting's
 // handler, as the stock's brightness screen sets it) the level is the stock's setting too (its power-on level, the
 // AOD's). figOS's own level (1…8) is saved; its dim before the screen goes off (40 % of it) only shown.
+static int8_t auto_bright = -1;
 void board_brightness(int pct)
 {
     extern int fig_brightness(void);
     int level = ((pct * 8 + 50) / 100 - 1) * 4 / 7;    // figOS 1…8 → 0 0 1 1 2 2 3 4 (rounded down: 8 alone is the brightest)
     uint32_t v = (uint32_t)(level < 0 ? 0 : level > 4 ? 4 : level);
     bool save = pct == fig_brightness() * 100 / 8;
+    if (auto_bright == 1 && !save) return;
     ((int (*)(uint32_t *))(save ? 0x101B9A85 : 0x101B9A8B))(&v);
 }
 void board_screen(bool on) { screen_want = on; screen_apply(); }
@@ -1217,6 +1225,36 @@ int board_raise_wake(int set)
 {
     if (set >= 0) prop_set(0x77, set ? 1 : 0);
     return prop_u32(0x77) ? 1 : 0;
+}
+// the stock's AOD mode: ux2sys 0x6D (0 Off, 1 Scheduled 0x6F..0x70, 2 Smart); 0x6F=0x70=0 means all-day when scheduled
+int board_aod_get(void)
+{
+    return (int)(prop_u32(0x6D) % 3u);
+}
+int board_aod_set(uint8_t mode)
+{
+    mode %= 3u;
+    if (mode == 1) { prop_set(0x6F, 0); prop_set(0x70, 0); }
+    prop_set(0x6D, mode);
+    return (int)(prop_u32(0x6D) % 3u);
+}
+// safe auto-brightness: ux2sys 0x1A bit 0x100 with manual fallback level (0..4) preserved
+int board_autobright_get(void)
+{
+    if (auto_bright < 0) auto_bright = (prop_u32(0x1A) & 0x100u) ? 1 : 0;
+    return auto_bright;
+}
+int board_autobright_set(bool on)
+{
+    extern int fig_brightness(void);
+    int pct = fig_brightness() * 100 / 8;
+    int lvl = ((pct * 8 + 50) / 100 - 1) * 4 / 7;
+    if (lvl < 0) lvl = 0;
+    if (lvl > 4) lvl = 4;
+    uint32_t v = (uint32_t)lvl | (on ? 0x100u : 0u);
+    ((int (*)(uint32_t *))0x101B9A85)(&v);
+    auto_bright = on ? 1 : 0;
+    return auto_bright;
 }
 // the stock's do-not-disturb all day: ux2sys 0x1C (setter 0x100E13FC: user block 0 + 0xEC; on, it turns raise to
 // wake's algorithm off; off, it applies raise to wake's setting again), read where it is kept

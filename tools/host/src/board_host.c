@@ -64,6 +64,11 @@ int board_notify_voice(uint32_t note_key, const uint8_t *adpcm, size_t len, uint
            (unsigned long)note_key, (unsigned)rate, (unsigned)len, chunks);
     return FIG_OK;
 }
+int board_phone_assistant(void)
+{
+    printf("@R1G trigger phone assistant\n");
+    return FIG_OK;
+}
 
 bool board_mem_stats(board_mem_stats_t *out)
 {
@@ -119,6 +124,12 @@ esp_lcd_panel_handle_t board_lcd(void) { return &the_panel; }
 esp_lcd_panel_io_handle_t board_lcd_io(void) { return &the_io; }
 int host_brightness = 100;               // (shots are darkened by it: the screen-off timer's dim shows)
 void board_brightness(int pct) { host_brightness = pct; }
+static uint8_t host_aod = 0;
+static bool host_autobright = false;
+int board_aod_get(void) { return (int)host_aod; }
+int board_aod_set(uint8_t mode) { host_aod = mode % 3u; printf("@AOD mode=%u\n", (unsigned)host_aod); return (int)host_aod; }
+int board_autobright_get(void) { return host_autobright ? 1 : 0; }
+int board_autobright_set(bool on) { host_autobright = on; printf("@AB on=%d\n", host_autobright ? 1 : 0); return host_autobright ? 1 : 0; }
 bool host_ambient;                                                             // the scenario's `ambient on`: an always-on display
 bool board_ambient(void) { return host_ambient; }
 void board_screen(bool on) { if (!on) memset(host_panel, 0, sizeof(uint16_t) * FIG_W * FIG_H); }   // asleep: dark

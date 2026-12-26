@@ -41,6 +41,7 @@ extern void fig__lock_now(void);
 __attribute__((weak)) bool board_phone_link(void) { return false; }
 // ring the phone (1), stop (0), read (-1): ringing now; -1 on a board that can't (the Watch Pro 2's boards/wp2/findphone.c)
 __attribute__((weak)) int board_find_phone(int set) { (void)set; return -1; }
+__attribute__((weak)) int board_phone_assistant(void) { return FIG_ERR_OFFLINE; }
 
 static bool tile_on(int i)
 {
@@ -99,9 +100,8 @@ static void qs_draw(const fig_xf_t *f, float a)
         fig_icon(f, ic, x + 58, y + 44, 44, on ? th->onPrimary : th->onSurface, a * ka);
     }
     const char *line = board_phone_link() ? "Phone connected" : "Phone not connected";
-    fig_layer(fig_text_layer(&FIG_TYPE_BODY_SMALL, line, 300, 2, FIG_TEXT_CENTER), f, 83, 338, th->onSurfaceVariant, a);
-    // the grabber
-    fig_rrect(f, 213, 438, 40, 6, FIG_RADIUS_FULL(6), th->outlineVariant, a);
+    fig_text_style_t lst = fig_text_scaled(&FIG_TYPE_BODY_SMALL, 0.8f);
+    fig_layer(fig_text_layer(&lst, line, 300, 1, FIG_TEXT_CENTER), f, 83, 322, th->onSurfaceVariant, a);
 }
 
 static int tile_at(float x, float y)
@@ -176,6 +176,15 @@ static bool qs_rotary(int d)
     { extern void fig__leds_tint(uint32_t rgb); fig__leds_tint(0xFFFFFF); }   // brightness: white
     return true;
 }
+static const char *qs_edge(int *icon, bool *tonal) { *icon = FIG_ICON_MIC; *tonal = true; return "Assistant"; }
+static void qs_edge_tap(void)
+{
+    int rc = board_phone_assistant();
+    bool ok = (rc == FIG_OK);
+    fig_sfx(ok ? FIG_SFX_CLICK : FIG_SFX_FAILURE);
+    fig_confirm_show(ok, ok ? "Opening assistant" : "Phone offline", NULL);
+}
 const fig_screen_t FIG_SCREEN_QS = { .name = "quick settings", .time = false, .enter = qs_enter, .step = qs_step, .draw = qs_draw,
                                    .press = qs_press, .tap = qs_tap, .drag = qs_drag,
+                                   .edge_action = qs_edge, .edge_tap = qs_edge_tap,
                                    .swipe = FIG_SWIPE_CONTENT, .rotary = qs_rotary };   // a sideways swipe on it is nothing (back: the left edge)

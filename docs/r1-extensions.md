@@ -1,4 +1,4 @@
-# FMC Companion R1 Protocol Extensions (`R1R` & `R1Q`/`R1A`)
+# FMC Companion R1 Protocol Extensions (`R1R`, `R1Q`/`R1A`, `R1V` & `R1G`)
 
 Design specification for Phase 5 extensions on the CMF Watch Pro 2 (`boards/wp2`).
 All extensions ride on the existing stub host channel — **no changes to stock Nothing X BLE protocols, `stub/`, or `pack.py` are required**.
@@ -79,3 +79,38 @@ WP2's mic (`boards/wp2/board.c`) records 16 kHz mono PCM (`REC_MAX = 30 s`), and
   2. Have Companion temporarily drop `PING` poll interval to **20–30 ms** during active `R1V` transfer (~3–5 KB/s → 4 s clip in ~3–5 s).
   3. Frame chunks as `"R1V" <req_id:u8> <seq:u8> <flags:u8> <adpcm[<=122]>` (Companion transcribes via STT → forwards to Gemini/Claude → streams `R1A` back).
   4. Either add a small `fig_voice_send` hostcall to `wasm_apps.c` or implement voice capture in a tiny PSRAM-backed native app.
+
+---
+
+## 4. `R1G` — Phone Voice Assistant / Gemini Trigger (Zero AI on Watch)
+
+Allows launching **Gemini** (or the default Android voice assistant) directly on the paired phone without storing API keys or running an LLM on the watch.
+
+### Watch → Companion (`0xB0A6` EVENT, 4 bytes)
+```text
+[0..3]  "R1G"
+[3]     flags (0 = launch default phone voice assistant / Gemini)
+```
+
+### Companion → Watch (`0x90A5` MSG, optional 4-byte ACK)
+```text
+[0..3]  "R1G"
+[3]     status (1 = launched, 0 = failed/unavailable)
+```
+
+### Android Companion Intent Hook
+When FMC Companion (or a lightweight Android helper) receives `"R1G"`:
+```kotlin
+val intent = Intent(Intent.ACTION_VOICE_COMMAND).apply {
+    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+}
+try {
+    context.startActivity(intent)
+} catch (_: ActivityNotFoundException) {
+    val fallback = Intent(Intent.ACTION_ASSIST).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(fallback)
+}
+```
+With Bluetooth HFP connected to the watch, Android automatically routes voice input/output through the watch's microphone and speaker when Gemini listens.

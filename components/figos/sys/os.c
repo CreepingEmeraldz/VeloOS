@@ -210,6 +210,7 @@ static void lock(double tn)
 static volatile bool lockReq;
 void fig__lock_now(void) { lockReq = true; }
 
+__attribute__((weak)) int board_autobright_get(void) { return -1; }
 static int panel_pct(void);
 static void wake(double tn)
 {
@@ -236,7 +237,7 @@ static void wake(double tn)
     fig__face_wake();                  // the face's wake motion (when it shows)
     extern void fig__screen_timer_reset(double tn);
     fig__screen_timer_reset(tn);       // full brightness, the screen-off timer from now
-    if (!board_ambient()) board_brightness(panel_pct());
+    if (!board_ambient() && board_autobright_get() <= 0) board_brightness(panel_pct());
     ESP_LOGI(TAG, "woke");
 }
 
@@ -820,7 +821,7 @@ static void frame(float dt, double tn)
     if (wokeAt >= 0 && tn - wokeAt > 0.15) {
         gfx_invalidate();
         wokeAt = -1;
-        if (!locked && !dimmed && !board_ambient()) board_brightness(panel_pct());
+        if (!locked && !dimmed && !board_ambient() && board_autobright_get() <= 0) board_brightness(panel_pct());
     }
     skippedLast = false;
     { extern void fig__leds_step(float dt); fig__leds_step(locked && dt > 0.1f ? 0.1f : dt); }   // the lights (leds.c)

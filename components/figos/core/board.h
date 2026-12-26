@@ -144,6 +144,14 @@ bool board_phone_link(void);
 int board_phone_rpc(const void *msg, int n);
 /// Send a quick reply to a phone notification over FMC Companion (R1R): FIG_OK, FIG_ERR_OFFLINE, or FIG_ERR_BUSY.
 int board_notify_reply(uint32_t note_key, const char *utf8_reply);
+/// Trigger the paired phone's voice assistant / Gemini over FMC Companion (R1G): FIG_OK, FIG_ERR_OFFLINE, or FIG_ERR_BUSY.
+int board_phone_assistant(void);
+/// Always-on display mode: 0 Off, 1 Scheduled (all day), 2 Smart; −1 when unsupported.
+int board_aod_get(void);
+int board_aod_set(uint8_t mode);
+/// Safe auto-brightness (ambient light sensor, ux2sys 0x1A bit 0x100): 0 Off, 1 On; −1 when unsupported.
+int board_autobright_get(void);
+int board_autobright_set(bool on);
 bool board_media(fig_media_t *out);
 bool board_media_cmd(fig_media_cmd_t cmd);
 bool board_weather(fig_weather_t *out);

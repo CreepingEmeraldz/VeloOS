@@ -4,6 +4,7 @@
 Handles:
   - R1Q -> LLM (Gemini / OpenAI / Anthropic / mock) -> chunked R1A replies (<= 122 B UTF-8 payload/packet).
   - R1R -> logs incoming notification quick replies and sends R1R ACK packet.
+  - R1G -> triggers paired Android phone voice assistant / Gemini (optional ACK).
 
 Usage:
   python tools/r1_ai_bridge.py --mock
@@ -70,6 +71,16 @@ def parse_r1r(data: bytes) -> tuple[int, int, str] | None:
 
 def build_r1r_ack(note_key: int, status: int = 1) -> bytes:
     return b"R1R" + bytes([status & 0xFF]) + struct.pack("<I", note_key & 0xFFFFFFFF)
+
+
+def parse_r1g(data: bytes) -> int | None:
+    if len(data) < 4 or data[:3] != b"R1G":
+        return None
+    return data[3]
+
+
+def build_r1g_ack(status: int = 1) -> bytes:
+    return b"R1G" + bytes([status & 0xFF])
 
 
 def _post_json(url: str, body: dict, headers: dict[str, str], timeout: float = 12.0) -> dict:
@@ -158,6 +169,12 @@ def run_mock() -> int:
     flags, note_key, text = parsed_r
     ack = build_r1r_ack(note_key, status=1)
     print(f"RX R1R flags={flags} key=0x{note_key:08x} text={text!r} -> TX ACK {len(ack)} B")
+
+    sample_r1g = b"R1G\x00"
+    g_flags = parse_r1g(sample_r1g)
+    assert g_flags == 0
+    g_ack = build_r1g_ack(status=1)
+    print(f"RX R1G flags={g_flags} (trigger phone Gemini/VOICE_COMMAND) -> TX ACK {len(g_ack)} B")
     print("OK")
     return 0
 
@@ -197,6 +214,12 @@ async def run_ble(address: str | None, hci_port: int | None) -> int:
                 flags, note_key, text = parsed
                 print(f"[R1R] flags={flags} key=0x{note_key:08x} text={text!r}")
                 await channel.send(s, build_r1r_ack(note_key, status=1))
+            elif raw.startswith(b"R1G"):
+                g_flags = parse_r1g(raw)
+                if g_flags is None:
+                    continue
+                print(f"[R1G] flags={g_flags} -> trigger Android VOICE_COMMAND / Gemini")
+                await channel.send(s, build_r1g_ack(status=1))
 
 
 def main() -> int:

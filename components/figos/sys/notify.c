@@ -472,7 +472,7 @@ static void voice_draw(const fig_xf_t *f, float a)
 
     fig_color_t cbg = RU->voice.cancel_down ? th->surfaceContainerHigh : th->surfaceContainer;
     fig_rrect(f, 163, 352, 140, 48, 24, cbg, a);
-    draw_text_center(&FIG_TYPE_LABEL_LARGE, "Cancel", f, C, 376, th->onSurface, a);
+    draw_text_center(&FIG_TYPE_BODY_SMALL, "Cancel", f, C, 376, th->onSurface, a);
 }
 
 static bool hit_circle(float x, float y, float cx, float cy, float r)

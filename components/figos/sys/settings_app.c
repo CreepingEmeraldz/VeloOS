@@ -259,18 +259,25 @@ static const int OFF_AFTER[] = { 10, 15, 30, 60, 300 };
 #define NOFF (int)(sizeof OFF_AFTER / sizeof OFF_AFTER[0])
 #define ROW_PILL 2                    // the pill's row
 #define ROW_OFF 4                     // the first radio
-#define ROW_RAISE (ROW_OFF + NOFF)    // Raise to wake, on a board that has it (board_raise_wake)
+#define ROW_EXTRA (ROW_OFF + NOFF)    // Raise to wake / Always-on display / Auto-brightness
 extern int board_raise_wake(int set);
-static int8_t raiseOn = -1;           // its state, read on enter (a ux2sys read per frame isn't free)
+__attribute__((weak)) int board_aod_get(void) { return -1; }
+__attribute__((weak)) int board_aod_set(uint8_t mode) { (void)mode; return -1; }
+__attribute__((weak)) int board_autobright_get(void) { return -1; }
+__attribute__((weak)) int board_autobright_set(bool on) { (void)on; return -1; }
+static int8_t raiseOn = -1, aodMode = -1, autoBright = -1;
+static int8_t rowRaise = -1, rowAod = -1, rowAuto = -1;
 static rows_t *Dp;
 #define Dsp (*Dp)
 static void bright_format(float v, char *out, int n) { snprintf(out, n, "%d", (int)roundf(v * BRIGHT_STOPS)); }
 static void bright_changed(float v, bool done, void *ctx)
 {
+    (void)ctx;
     int b = (int)roundf(v * BRIGHT_STOPS);
+    if (done && autoBright == 1) autoBright = (int8_t)board_autobright_set(false);
     if (done) fig_brightness_set(b); else fig_brightness_preview(b);
 }
-static void display_fill(void)
+static int display_fill(void)
 {
     memset(Dsp.kind, 0, sizeof Dsp.kind);
     Dsp.head = "Display";
@@ -283,10 +290,29 @@ static void display_fill(void)
         Dsp.b[ROW_OFF + k] = (fig_button_t){ .icon = -1, .label = Dsp.sub[ROW_OFF + k], .kind = on ? FIG_BTN_TONAL : FIG_BTN_CONTAINER,
                                      .trailing = on ? FIG_TRAIL_RADIO_ON : FIG_TRAIL_RADIO_OFF };
     }
-    if (raiseOn >= 0)
-        Dsp.b[ROW_RAISE] = (fig_button_t){ .icon = -1, .label = "Raise to wake",
-                                           .sub = fig_dnd() ? "Off while Do not disturb is on" : "Lift your wrist to turn the screen on",
-                                           .trailing = raiseOn ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF };
+    int n = ROW_EXTRA;
+    rowRaise = rowAod = rowAuto = -1;
+    if (raiseOn >= 0) {
+        rowRaise = (int8_t)n;
+        Dsp.b[n++] = (fig_button_t){ .icon = -1, .label = "Raise to wake",
+                                     .sub = fig_dnd() ? "Off while Do not disturb is on" : "Lift your wrist to turn the screen on",
+                                     .trailing = raiseOn ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF };
+    }
+    if (aodMode >= 0) {
+        static const char *const AOD_SUB[3] = { "Off", "Scheduled \xC2\xB7 all day", "Smart \xC2\xB7 minimal OLED" };
+        rowAod = (int8_t)n;
+        Dsp.b[n++] = (fig_button_t){ .icon = -1, .label = "Always-on display",
+                                     .sub = AOD_SUB[aodMode % 3],
+                                     .kind = aodMode ? FIG_BTN_TONAL : FIG_BTN_CONTAINER,
+                                     .trailing = FIG_TRAIL_NONE };
+    }
+    if (autoBright >= 0) {
+        rowAuto = (int8_t)n;
+        Dsp.b[n++] = (fig_button_t){ .icon = -1, .label = "Auto-brightness",
+                                     .sub = "Adjust to ambient light",
+                                     .trailing = autoBright ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF };
+    }
+    return n;
 }
 static void display_enter(void)
 {
@@ -294,7 +320,10 @@ static void display_enter(void)
     pills_alloc();
     if (!Dp || !Pl) return;
     raiseOn = (int8_t)board_raise_wake(-1);
-    display_fill(); rows_layout(&Dsp, ROW_RAISE + (raiseOn >= 0));
+    aodMode = (int8_t)board_aod_get();
+    autoBright = (int8_t)board_autobright_get();
+    int n = display_fill();
+    rows_layout(&Dsp, n);
     Pl->rowV = brightness / (float)BRIGHT_STOPS;
     Pl->row = (fig_pill_t){ .axis = FIG_PILL_H, .size = FIG_PILL_M, .value = &Pl->rowV, .stops = BRIGHT_AT, .n = BRIGHT_STOPS,
                             .icon = FIG_ICON_LIGHT_MODE, .format = bright_format, .changed = bright_changed, .no_fold = true, .nub = 112 };
@@ -316,7 +345,19 @@ static void display_tap(float x, float y)
 {
     if (Pl && Pl->rowShown && fig_pill_tap(&Pl->row, x, y)) return;
     int i = fig_list_hit(&Dsp.L, x, y);
-    if (i == ROW_RAISE && raiseOn >= 0) { fig_sfx(FIG_SFX_CLICK); raiseOn = (int8_t)board_raise_wake(!raiseOn); return; }
+    if (i == rowRaise && raiseOn >= 0) { fig_sfx(FIG_SFX_CLICK); raiseOn = (int8_t)board_raise_wake(!raiseOn); return; }
+    if (i == rowAod && aodMode >= 0) {
+        // Off (0) -> Smart (2) -> Scheduled (1) -> Off (0)
+        uint8_t next = (aodMode == 0) ? 2 : (aodMode == 2) ? 1 : 0;
+        fig_sfx(FIG_SFX_CLICK);
+        aodMode = (int8_t)board_aod_set(next);
+        return;
+    }
+    if (i == rowAuto && autoBright >= 0) {
+        fig_sfx(FIG_SFX_CLICK);
+        autoBright = (int8_t)board_autobright_set(!autoBright);
+        return;
+    }
     if (i < ROW_OFF || i >= ROW_OFF + NOFF) return;
     fig_sfx(FIG_SFX_CLICK);
     fig_screen_off_after_set(OFF_AFTER[i - ROW_OFF]);

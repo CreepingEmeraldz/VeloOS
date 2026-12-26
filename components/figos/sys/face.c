@@ -207,7 +207,7 @@ typedef struct {
     slot_t s[3];
     bool hero;                     // its hero box: (135, 214) 196 × 146, the caption under it at y 362
 } face_t;
-enum { F_MODULAR, F_BOLD, F_COMPANION, F_CARD, NFACES };
+enum { F_MODULAR, F_BOLD, F_COMPANION, F_CARD, F_MINIMAL, F_ANALOG, NFACES };
 #define RV FIG_COMP_RANGED_VALUE
 #define ST FIG_COMP_SHORT_TEXT
 #define SI FIG_COMP_SMALL_IMAGE
@@ -224,6 +224,10 @@ static const face_t FACES[NFACES] = {
         { "c", "In the card", SH_CHIP, 233, 262, 200, { ST, RV, SI }, { "sys.battery" } },
         { "l", "Left", SH_CIRCLE, 140, 362, 84, { ST, SI, RV }, { "stopwatch.time" } },
         { "r", "Right", SH_CIRCLE, 326, 362, 84, { RV, ST, SI }, { "timer.left", "stopwatch.time" } } } },
+    { "mn", "Minimal", 1, {
+        { "b", "Bottom", SH_CIRCLE, 233, 344, 84, { RV, ST, SI }, { "sys.battery" } } } },
+    { "an", "Classic", 1, {
+        { "b", "Bottom", SH_CIRCLE, 233, 336, 80, { RV, ST, SI }, { "sys.battery" } } } },
 };
 // The faces apps draw (fig_app_t.face_draw) have slots too, placed as they draw them (fig_face_slot): a row each for the
 // ones drawn lately, after the OS's (the picker shows three at once)
@@ -1246,9 +1250,48 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
     }
     case F_CARD: {
         fig_xf_t g = about(f, tk, C, 188);
-        fig_rrect(&g, 75, 88, 316, 200, 60, FC[FC_DISK], a);
+        if (!ambient) fig_rrect(&g, 75, 88, 316, 200, 60, FC[FC_DISK], a);
         draw_date(&g, a, 102);
         draw_time(&g, a, &FIG_TYPE_FACE_CARD, R0, 136, ink);
+        break;
+    }
+    case F_MINIMAL: {
+        fig_xf_t g = about(f, tk, C, 200);
+        draw_date(&g, a * (ambient ? 0.7f : 0.9f), 112);
+        draw_time(&g, a, &FIG_TYPE_FACE_MODULAR, R0, 156, ink);
+        break;
+    }
+    case F_ANALOG: {
+        fig_xf_t g = about(f, tk, C, C);
+        float cx = FIG_X(&g, C), cy = FIG_Y(&g, C), k = g.k;
+        int nticks = ambient ? 4 : 12;
+        int step = ambient ? 3 : 1;
+        for (int i = 0; i < nticks; i++) {
+            int idx = i * step;
+            float ang = -PI_F / 2.0f + idx * (PI_F / 6.0f);
+            bool card = (idx % 3 == 0);
+            float r0 = (card ? (ambient ? 198.0f : 192.0f) : 200.0f) * k;
+            float r1 = (ambient ? 214.0f : 216.0f) * k;
+            float tw = (card ? (ambient ? 3.0f : 4.5f) : 2.5f) * k;
+            fig_gfx_line(cx + cosf(ang) * r0, cy + sinf(ang) * r0,
+                         cx + cosf(ang) * r1, cy + sinf(ang) * r1,
+                         tw, card ? ink : FC[FC_DIM], a * (ambient ? 0.75f : 0.9f));
+        }
+        if (!ambient) draw_date(&g, a, 82);
+        time_t tnow = time(NULL);
+        struct tm tm_now;
+        localtime_r(&tnow, &tm_now);
+        float ma = -PI_F / 2.0f + (tm_now.tm_min / 60.0f) * 2.0f * PI_F;
+        float ha = -PI_F / 2.0f + (((tm_now.tm_hour % 12) + tm_now.tm_min / 60.0f) / 12.0f) * 2.0f * PI_F;
+        // Hour hand
+        fig_gfx_line(cx, cy, cx + cosf(ha) * 98.0f * k, cy + sinf(ha) * 98.0f * k,
+                     (ambient ? 5.0f : 8.5f) * k, ink, a);
+        // Minute hand
+        fig_gfx_line(cx, cy, cx + cosf(ma) * 154.0f * k, cy + sinf(ma) * 154.0f * k,
+                     (ambient ? 3.0f : 5.5f) * k, ambient ? ink : FC[FC_ACCENT], a);
+        // Center pivot ring
+        fig_circle(&g, C, C, (ambient ? 5.5f : 7.5f), ambient ? ink : FC[FC_ACCENT], a);
+        fig_circle(&g, C, C, 2.5f, fig_rgb(0, 0, 0), a);
         break;
     }
     }
@@ -1320,18 +1363,25 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
     }
 }
 
-/// The ambient face (board_ambient: the panel lit while the screen is off): the face's time and date at 60 %, no
-/// slots, no motion, black around (an AMOLED spends on lit pixels). An app made the face: its face_aod, else this.
+/// The ambient face (board_ambient: the panel lit while the screen is off): pure #000000 background, dimmed
+/// minimal typography/hands (low pixel-on ratio), deterministic ±4 px per-minute burn-in shift.
 void fig__face_ambient_draw(void)
 {
     init();
     if (!SC) return;
-    const fig_xf_t f = { 1, 0, 0 };
+    static const int8_t SHIFT[12][2] = {
+        { 0, 0 }, { 4, 0 }, { 4, 4 }, { 0, 4 }, { -4, 4 }, { -4, 0 },
+        { -4, -4 }, { 0, -4 }, { 4, -4 }, { 2, 0 }, { 0, 2 }, { -2, 0 },
+    };
+    int slot = (int)((time(NULL) / 60) % 12);
+    if (slot < 0) slot = 0;
+    const fig_xf_t id = { 1, 0, 0 };
+    const fig_xf_t f = { 1, (float)SHIFT[slot][0], (float)SHIFT[slot][1] };
+    fig_rrect(&id, 0, 0, FIG_REF_W, FIG_REF_H, 0, (fig_color_t){ 0, 0, 0 }, 1);
     const fig_app_t *fa = drawn_face();
     if (app_draws(fa, true, &f, 1)) return;
-    if (fa) fig_rrect(&f, 0, 0, FIG_REF_W, FIG_REF_H, 0, (fig_color_t){ 0, 0, 0 }, 1);   // (one that broke half drawn: it would stay a minute)
     ambient = true;
-    draw_face(curFace < NFACES ? curFace : 0, &f, 0.6f, false, 0);
+    draw_face(curFace < NFACES ? curFace : 0, &f, 0.52f, false, 0);
     ambient = false;
 }
 
