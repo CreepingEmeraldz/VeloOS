@@ -5,9 +5,11 @@
 // open (no on_tap, no app of figOS's: a phone's message) opens as a screen with its whole text, and stays in the list.
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+#include "audio.h"
 #include "fig_os.h"
 #include "fig_clock.h"
 #include "esp_heap_caps.h"
@@ -87,6 +89,11 @@ __attribute__((weak)) int board_notify_reply(uint32_t note_key, const char *utf8
     (void)note_key; (void)utf8_reply;
     return FIG_ERR_OFFLINE;
 }
+__attribute__((weak)) int board_notify_voice(uint32_t note_key, const uint8_t *adpcm, size_t len, uint16_t rate)
+{
+    (void)note_key; (void)adpcm; (void)len; (void)rate;
+    return FIG_ERR_OFFLINE;
+}
 
 static uint32_t fnv_str(uint32_t h, const char *s)
 {
@@ -94,7 +101,7 @@ static uint32_t fnv_str(uint32_t h, const char *s)
     return h;
 }
 
-// ----- Wear OS Quick Replies (R1R) -----
+// ----- Wear OS Reply Hub: Keyboard + Voice (R1V) + Quick Replies (R1R) -----
 static const char *const QUICK_REPLIES[] = {
     "OK",
     "On my way",
@@ -105,33 +112,451 @@ static const char *const QUICK_REPLIES[] = {
     "In a meeting",
 };
 #define NREPLIES (int)(sizeof QUICK_REPLIES / sizeof QUICK_REPLIES[0])
+#define REPLY_HUB_ROWS (4 + NREPLIES)   // 0:hdr, 1:Keyboard, 2:Voice, 3:subhdr, 4..10:presets
+#define REPLY_TEXT_MAX 120
+#define VOICE_CAP_S 6.0f
+
+typedef struct {
+    float x, y, w, h;
+    char ch;
+    uint8_t kind;   // 0:char, 1:shift, 2:back, 3:mode, 4:space, 5:send
+} kbd_key_t;
+
 typedef struct {
     fig_list_t L;
-    fig_button_t b[1 + NREPLIES];
+    fig_button_t b[REPLY_HUB_ROWS];
+    struct {
+        char text[REPLY_TEXT_MAX + 1];
+        int len;
+        uint8_t page;     // 0:lower, 1:upper, 2:123/sym
+        int down_key;     // -1 none
+        kbd_key_t keys[32];
+        int nkeys;
+    } kbd;
+    struct {
+        bool active;
+        bool cancel_down;
+        bool btn_down;
+        double start_t;
+        float elapsed;
+        float pulse;
+    } voice;
 } reply_ui_t;
 static reply_ui_t *RU;
+static const fig_screen_t READ;
+extern void fig__nav_back_to(const fig_screen_t *s);
+
+static void reply_ensure(void)
+{
+    if (!RU) {
+        RU = heap_caps_calloc(1, sizeof *RU, MALLOC_CAP_SPIRAM);
+        if (RU) RU->kbd.down_key = -1;
+    }
+}
+
+static void reply_finish_text(const char *msg)
+{
+    int rc = board_notify_reply(readKey, msg);
+    bool ok = (rc == FIG_OK);
+    fig_sfx(ok ? FIG_SFX_SUCCESS : FIG_SFX_FAILURE);
+    if (fig_nav_has(&READ)) fig__nav_back_to(&READ);
+    else fig_nav_back();
+    fig_confirm_show(ok, ok ? "Reply sent" : "Phone offline", NULL);
+}
+
+// Compact const-table IMA ADPCM encoder (zero static RAM) for 8 kHz voice replies.
+static const int16_t IMA_STEP[89] = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166,
+    1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845,
+    8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+};
+static const int8_t IMA_IDX[16] = { -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8 };
+
+static uint8_t ima_enc_one(int16_t s, int *pred, int *idx)
+{
+    int step = IMA_STEP[*idx], diff = s - *pred, code = 0;
+    if (diff < 0) { code = 8; diff = -diff; }
+    int delta = step >> 3;
+    if (diff >= step) { code |= 4; diff -= step; delta += step; }
+    step >>= 1;
+    if (diff >= step) { code |= 2; diff -= step; delta += step; }
+    step >>= 1;
+    if (diff >= step) { code |= 1; delta += step; }
+    *pred += (code & 8) ? -delta : delta;
+    if (*pred > 32767) *pred = 32767;
+    if (*pred < -32768) *pred = -32768;
+    *idx += IMA_IDX[code];
+    if (*idx < 0) *idx = 0;
+    if (*idx > 88) *idx = 88;
+    return (uint8_t)code;
+}
+
+static size_t encode_adpcm_8k(const int16_t *pcm16k, size_t n16k, uint8_t *out, size_t cap)
+{
+    size_t n8 = n16k / 2;
+    size_t max_n8 = cap * 2;
+    if (n8 > max_n8) n8 = max_n8;
+    int pred = 0, idx = 0;
+    size_t o = 0;
+    for (size_t i = 0; i + 1 < n8 && o < cap; i += 2) {
+        int16_t s0 = pcm16k[i * 2];
+        int16_t s1 = pcm16k[(i + 1) * 2];
+        uint8_t lo = ima_enc_one(s0, &pred, &idx);
+        uint8_t hi = ima_enc_one(s1, &pred, &idx);
+        out[o++] = (uint8_t)(lo | (hi << 4));
+    }
+    return o;
+}
+
+// ----- On-screen Wear OS Keyboard -----
+static void kbd_build_keys(void)
+{
+    if (!RU) return;
+    static const char *const R0[3] = { "qwertyuiop", "QWERTYUIOP", "1234567890" };
+    static const char *const R1[3] = { "asdfghjkl",  "ASDFGHJKL",  "@#%&-+()/"  };
+    static const char *const R2[3] = { "zxcvbnm",    "ZXCVBNM",    "!?.,;:'"    };
+    uint8_t pg = RU->kbd.page > 2 ? 0 : RU->kbd.page;
+    int k = 0;
+    // Row 0: 10 keys, centered around x=233 (36px + 3px gap)
+    for (int i = 0; i < 10; i++) {
+        RU->kbd.keys[k++] = (kbd_key_t){ 39.5f + i * 39.0f, 122.0f, 36.0f, 52.0f, R0[pg][i], 0 };
+    }
+    // Row 1: 9 keys (38px + 3px gap)
+    for (int i = 0; i < 9; i++) {
+        RU->kbd.keys[k++] = (kbd_key_t){ 50.0f + i * 41.0f, 180.0f, 38.0f, 52.0f, R1[pg][i], 0 };
+    }
+    // Row 2: Shift (48) + 7 keys (35) + Back (48), gap 3 -> 96 + 245 + 24 = 365 centered at 50.5
+    RU->kbd.keys[k++] = (kbd_key_t){ 50.5f, 238.0f, 48.0f, 52.0f, 0, 1 };
+    for (int i = 0; i < 7; i++) {
+        RU->kbd.keys[k++] = (kbd_key_t){ 101.5f + i * 38.0f, 238.0f, 35.0f, 52.0f, R2[pg][i], 0 };
+    }
+    RU->kbd.keys[k++] = (kbd_key_t){ 367.5f, 238.0f, 48.0f, 52.0f, 0, 2 };
+    // Row 3: [123/abc] (82) + [Space] (128) + [Send] (96), gap 6 -> 318 centered at 74
+    RU->kbd.keys[k++] = (kbd_key_t){ 74.0f,  298.0f, 82.0f,  56.0f, 0, 3 };
+    RU->kbd.keys[k++] = (kbd_key_t){ 162.0f, 298.0f, 128.0f, 56.0f, ' ', 4 };
+    RU->kbd.keys[k++] = (kbd_key_t){ 296.0f, 298.0f, 96.0f,  56.0f, 0, 5 };
+    RU->kbd.nkeys = k;
+}
+
+static int kbd_hit(float x, float y)
+{
+    if (!RU) return -1;
+    for (int i = 0; i < RU->kbd.nkeys; i++) {
+        const kbd_key_t *k = &RU->kbd.keys[i];
+        if (x >= k->x && x <= k->x + k->w && y >= k->y && y <= k->y + k->h) return i;
+    }
+    return -1;
+}
+
+static void kbd_enter(void)
+{
+    reply_ensure();
+    if (!RU) return;
+    RU->kbd.text[0] = 0;
+    RU->kbd.len = 0;
+    RU->kbd.page = 0;
+    RU->kbd.down_key = -1;
+    kbd_build_keys();
+}
+
+static void kbd_step(float dt) { (void)dt; }
+
+static void draw_text_center(const fig_text_style_t *st, const char *s, const fig_xf_t *f, float cx, float cy, fig_color_t c, float a)
+{
+    const fig_text_layer_t *l = fig_text_layer(st, s, 0, 1, FIG_TEXT_CENTER);
+    if (l) fig_layer(l, f, cx - l->box_w * 0.5f, cy - l->box_h * 0.5f, c, a);
+}
+
+static void kbd_draw(const fig_xf_t *f, float a)
+{
+    if (!RU) return;
+    const fig_theme_t *th = fig_theme();
+    // Preview pill
+    fig_rrect(f, 88.0f, 62.0f, 290.0f, 50.0f, 25.0f, th->surfaceContainer, a);
+    if (RU->kbd.len > 0) {
+        int off = RU->kbd.len > 22 ? RU->kbd.len - 22 : 0;
+        char show[28];
+        snprintf(show, sizeof show, "%s_", RU->kbd.text + off);
+        fig_text(&FIG_TYPE_BODY_MEDIUM, show, f, 106.0f, 74.0f, th->onSurface, a);
+    } else {
+        fig_text(&FIG_TYPE_BODY_MEDIUM, "Type a reply...", f, 106.0f, 74.0f, th->onSurfaceVariant, a * 0.8f);
+    }
+
+    for (int i = 0; i < RU->kbd.nkeys; i++) {
+        const kbd_key_t *k = &RU->kbd.keys[i];
+        bool pressed = (i == RU->kbd.down_key);
+        fig_color_t bg = th->surfaceContainerHigh;
+        fig_color_t fg = th->onSurface;
+        if (k->kind == 1 && RU->kbd.page == 1) { bg = th->primaryContainer; fg = th->onPrimaryContainer; }
+        else if (k->kind == 3 && RU->kbd.page == 2) { bg = th->primaryContainer; fg = th->onPrimaryContainer; }
+        else if (k->kind == 5) {
+            if (RU->kbd.len > 0) { bg = th->primary; fg = th->onPrimary; }
+            else { bg = th->surfaceContainer; fg = th->onSurfaceVariant; }
+        }
+        if (pressed) bg = fig_color_mix(bg, fig_hex(0xFFFFFFu), 0.18f);
+        float r = k->kind >= 3 ? 26.0f : 12.0f;
+        fig_rrect(f, k->x, k->y, k->w, k->h, r, bg, a);
+
+        char s[8] = { 0 };
+        if (k->kind == 0) {
+            s[0] = k->ch;
+            draw_text_center(&FIG_TYPE_TITLE_MEDIUM, s, f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
+        } else if (k->kind == 1) {
+            draw_text_center(&FIG_TYPE_LABEL_SMALL, RU->kbd.page == 2 ? "1/2" : (RU->kbd.page == 1 ? "AA" : "Aa"),
+                             f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
+        } else if (k->kind == 2) {
+            fig_icon(f, FIG_ICON_BACKSPACE, k->x + k->w * 0.5f, k->y + k->h * 0.5f, 22, fg, a);
+        } else if (k->kind == 3) {
+            draw_text_center(&FIG_TYPE_BODY_SMALL, RU->kbd.page == 2 ? "abc" : "123",
+                             f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
+        } else if (k->kind == 4) {
+            draw_text_center(&FIG_TYPE_BODY_SMALL, "Space",
+                             f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
+        } else if (k->kind == 5) {
+            draw_text_center(&FIG_TYPE_BODY_SMALL, "Send",
+                             f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
+        }
+    }
+}
+
+static void kbd_press(float x, float y, bool d)
+{
+    if (!RU) return;
+    RU->kbd.down_key = d ? kbd_hit(x, y) : -1;
+}
+
+static void kbd_tap(float x, float y)
+{
+    if (!RU) return;
+    int i = kbd_hit(x, y);
+    if (i < 0) return;
+    const kbd_key_t *k = &RU->kbd.keys[i];
+    if (k->kind == 0) {
+        if (RU->kbd.len < REPLY_TEXT_MAX) {
+            RU->kbd.text[RU->kbd.len++] = k->ch;
+            RU->kbd.text[RU->kbd.len] = 0;
+            fig_sfx(FIG_SFX_CLICK);
+        }
+    } else if (k->kind == 1) {
+        RU->kbd.page = (RU->kbd.page == 1) ? 0 : 1;
+        kbd_build_keys();
+        fig_sfx(FIG_SFX_CLICK);
+    } else if (k->kind == 2) {
+        if (RU->kbd.len > 0) {
+            RU->kbd.text[--RU->kbd.len] = 0;
+            fig_sfx(FIG_SFX_CLICK);
+        }
+    } else if (k->kind == 3) {
+        RU->kbd.page = (RU->kbd.page == 2) ? 0 : 2;
+        kbd_build_keys();
+        fig_sfx(FIG_SFX_CLICK);
+    } else if (k->kind == 4) {
+        if (RU->kbd.len < REPLY_TEXT_MAX) {
+            RU->kbd.text[RU->kbd.len++] = ' ';
+            RU->kbd.text[RU->kbd.len] = 0;
+            fig_sfx(FIG_SFX_CLICK);
+        }
+    } else if (k->kind == 5) {
+        if (RU->kbd.len > 0) reply_finish_text(RU->kbd.text);
+    }
+}
+
+static const fig_screen_t FIG_SCREEN_REPLY_KBD = {
+    .name = "reply-kbd",
+    .time = true,
+    .enter = kbd_enter,
+    .step = kbd_step,
+    .draw = kbd_draw,
+    .press = kbd_press,
+    .tap = kbd_tap,
+};
+
+// ----- Voice Record Reply (R1V) -----
+static void voice_cancel_rec(void)
+{
+    if (!RU) return;
+    if (audio_recording()) {
+        size_t tmp = 0;
+        audio_rec_stop(&tmp);
+    }
+    RU->voice.active = false;
+    RU->voice.elapsed = 0;
+}
+
+static void voice_finish_send(void)
+{
+    if (!RU) return;
+    size_t n = 0;
+    const int16_t *pcm = audio_recording() ? audio_rec_stop(&n) : NULL;
+    RU->voice.active = false;
+
+    size_t max_bytes = 24000;   // <= 6 s @ 8 kHz IMA ADPCM (4 KB/s)
+    uint8_t *adpcm = heap_caps_malloc(max_bytes, MALLOC_CAP_SPIRAM);
+    size_t out_len = 0;
+    if (adpcm && pcm && n >= 4) {
+        out_len = encode_adpcm_8k(pcm, n, adpcm, max_bytes);
+    }
+#ifdef HOST
+    if (adpcm && out_len == 0) {
+        // Exercise the full IMA ADPCM + R1V path under the simulator even with 0 mic duration.
+        const size_t synth_n = 8000;   // 0.5 s @ 16 kHz -> 0.5 s @ 8 kHz ADPCM (~2 KB)
+        int16_t *tmp = malloc(synth_n * sizeof *tmp);
+        if (tmp) {
+            for (size_t i = 0; i < synth_n; i++)
+                tmp[i] = (int16_t)(sinf((float)i * 0.17f) * 6000.0f);
+            out_len = encode_adpcm_8k(tmp, synth_n, adpcm, max_bytes);
+            free(tmp);
+        }
+    }
+#endif
+    int rc = (adpcm && out_len > 0) ? board_notify_voice(readKey, adpcm, out_len, 8000) : FIG_ERR_NO_MEM;
+    if (adpcm) heap_caps_free(adpcm);
+    bool ok = (rc == FIG_OK);
+    fig_sfx(ok ? FIG_SFX_SUCCESS : FIG_SFX_FAILURE);
+    if (fig_nav_has(&READ)) fig__nav_back_to(&READ);
+    else fig_nav_back();
+    fig_confirm_show(ok, ok ? "Voice sent" : "Phone offline", NULL);
+}
+
+static void voice_enter(void)
+{
+    reply_ensure();
+    if (!RU) return;
+    voice_cancel_rec();
+    RU->voice.btn_down = false;
+    RU->voice.cancel_down = false;
+    RU->voice.pulse = 0;
+}
+
+static void voice_step(float dt)
+{
+    if (!RU) return;
+    if (RU->voice.active) {
+        RU->voice.pulse += dt * 4.5f;
+        RU->voice.elapsed = (float)(fig_now() - RU->voice.start_t);
+        if (RU->voice.elapsed < 0) RU->voice.elapsed = 0;
+        if (RU->voice.elapsed >= VOICE_CAP_S) {
+            RU->voice.elapsed = VOICE_CAP_S;
+            voice_finish_send();
+        }
+    }
+}
+
+static void voice_draw(const fig_xf_t *f, float a)
+{
+    if (!RU) return;
+    const fig_theme_t *th = fig_theme();
+    fig_list_header(f, a, "Voice reply", C, 46);
+
+    float lvl = audio_level();
+    if (lvl < 0) lvl = 0;
+    if (RU->voice.active) {
+        float ring_r = 66.0f + 16.0f * fmaxf(lvl, 0.25f + 0.25f * sinf(RU->voice.pulse));
+        fig_circle(f, C, 198, ring_r, th->error, a * 0.26f);
+    }
+    fig_color_t bg = RU->voice.active ? th->error : th->primary;
+    fig_color_t fg = RU->voice.active ? th->onError : th->onPrimary;
+    if (RU->voice.btn_down) bg = fig_color_mix(bg, fig_hex(0xFFFFFFu), 0.16f);
+    fig_circle(f, C, 198, 56, bg, a);
+    fig_icon(f, RU->voice.active ? FIG_ICON_STOP : FIG_ICON_MIC, C, 198, 40, fg, a);
+
+    char tbuf[24];
+    int sec = (int)RU->voice.elapsed;
+    if (sec > 6) sec = 6;
+    snprintf(tbuf, sizeof tbuf, "0:%02d / 0:06", sec);
+    draw_text_center(&FIG_TYPE_TITLE_MEDIUM, tbuf, f, C, 286, th->onSurface, a);
+    draw_text_center(&FIG_TYPE_BODY_MEDIUM,
+                     RU->voice.active ? "Tap to stop & send" : "Tap mic to record",
+                     f, C, 316, th->onSurfaceVariant, a);
+
+    fig_color_t cbg = RU->voice.cancel_down ? th->surfaceContainerHigh : th->surfaceContainer;
+    fig_rrect(f, 163, 352, 140, 48, 24, cbg, a);
+    draw_text_center(&FIG_TYPE_LABEL_LARGE, "Cancel", f, C, 376, th->onSurface, a);
+}
+
+static bool hit_circle(float x, float y, float cx, float cy, float r)
+{
+    float dx = x - cx, dy = y - cy;
+    return dx * dx + dy * dy <= r * r;
+}
+
+static void voice_press(float x, float y, bool d)
+{
+    if (!RU) return;
+    RU->voice.btn_down = d && hit_circle(x, y, C, 198, 60);
+    RU->voice.cancel_down = d && (x >= 163 && x <= 303 && y >= 352 && y <= 400);
+}
+
+static void voice_tap(float x, float y)
+{
+    if (!RU) return;
+    if (hit_circle(x, y, C, 198, 60)) {
+        if (!RU->voice.active) {
+            RU->voice.active = true;
+            RU->voice.start_t = fig_now();
+            RU->voice.elapsed = 0;
+            audio_rec_start(true);
+            fig_sfx(FIG_SFX_CLICK);
+        } else {
+            voice_finish_send();
+        }
+        return;
+    }
+    if (x >= 163 && x <= 303 && y >= 352 && y <= 400) {
+        fig_sfx(FIG_SFX_CLICK);
+        voice_cancel_rec();
+        fig_nav_back();
+    }
+}
+
+static const fig_screen_t FIG_SCREEN_REPLY_VOICE = {
+    .name = "reply-voice",
+    .time = true,
+    .enter = voice_enter,
+    .step = voice_step,
+    .draw = voice_draw,
+    .press = voice_press,
+    .tap = voice_tap,
+};
 
 static void reply_item(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, float h, float r, bool pressed)
 {
     reply_ui_t *u = L->ctx;
-    if (i == 0) { fig_list_header(f, a, "Quick reply", w / 2, 32); return; }
+    if (i == 0) { fig_list_header(f, a, "Reply", w / 2, 32); return; }
+    if (i == 3) { fig_list_subheader(f, a, "Quick replies", 28, 32); return; }
     fig_button_draw(f, a, &u->b[i], 0, 0, w, h, r, 1, pressed);
 }
 static void reply_enter(void)
 {
-    if (!RU) RU = heap_caps_calloc(1, sizeof *RU, MALLOC_CAP_SPIRAM);
+    reply_ensure();
     if (!RU) return;
-    RU->L.n = 1 + NREPLIES;
+    voice_cancel_rec();
+    RU->L.n = REPLY_HUB_ROWS;
     RU->L.draw = reply_item;
     RU->L.ctx = RU;
     RU->L.h[0] = FIG_LIST_HEADER_H;
     RU->L.w[0] = FIG_LIST_HEADER_W;
     RU->L.r0[0] = 0;
+
+    RU->b[1] = (fig_button_t){ .icon = FIG_ICON_EDIT, .label = "Keyboard", .kind = FIG_BTN_TONAL, .trailing = FIG_TRAIL_NONE };
+    RU->b[2] = (fig_button_t){ .icon = FIG_ICON_MIC,  .label = "Voice reply", .kind = FIG_BTN_TONAL, .trailing = FIG_TRAIL_NONE };
+    for (int i = 1; i <= 2; i++) {
+        RU->L.w[i] = FIG_ROW_W;
+        RU->L.r0[i] = FIG_RADIUS_L;
+        RU->L.h[i] = (int16_t)fig_button_height(&RU->b[i], FIG_ROW_W);
+    }
+
+    RU->L.w[3] = FIG_ROW_W;
+    RU->L.r0[3] = 0;
+    RU->L.h[3] = 68;
+
     for (int i = 0; i < NREPLIES; i++) {
-        RU->b[1 + i] = (fig_button_t){ .icon = FIG_ICON_EDIT, .label = QUICK_REPLIES[i], .trailing = FIG_TRAIL_NONE };
-        RU->L.w[1 + i] = FIG_ROW_W;
-        RU->L.r0[1 + i] = FIG_RADIUS_L;
-        RU->L.h[1 + i] = (int16_t)fig_button_height(&RU->b[1 + i], FIG_ROW_W);
+        int idx = 4 + i;
+        RU->b[idx] = (fig_button_t){ .icon = FIG_ICON_EDIT, .label = QUICK_REPLIES[i], .trailing = FIG_TRAIL_NONE };
+        RU->L.w[idx] = FIG_ROW_W;
+        RU->L.r0[idx] = FIG_RADIUS_L;
+        RU->L.h[idx] = (int16_t)fig_button_height(&RU->b[idx], FIG_ROW_W);
     }
     fig_list_reset(&RU->L, FIG_LIST_PAD_TOP, FIG_LIST_PAD_BOTTOM, false);
 }
@@ -142,12 +567,10 @@ static void reply_tap(float x, float y)
 {
     if (!RU) return;
     int i = fig_list_hit(&RU->L, x, y);
-    if (i < 1 || i > NREPLIES) return;
-    int rc = board_notify_reply(readKey, QUICK_REPLIES[i - 1]);
-    bool ok = (rc == FIG_OK);
-    fig_sfx(ok ? FIG_SFX_SUCCESS : FIG_SFX_FAILURE);
-    fig_nav_back();
-    fig_confirm_show(ok, ok ? "Reply sent" : "Phone offline", NULL);
+    if (i == 1) { fig_sfx(FIG_SFX_CLICK); fig_nav_push(&FIG_SCREEN_REPLY_KBD, FIG_ENTER_PUSH); return; }
+    if (i == 2) { fig_sfx(FIG_SFX_CLICK); fig_nav_push(&FIG_SCREEN_REPLY_VOICE, FIG_ENTER_PUSH); return; }
+    if (i < 4 || i >= REPLY_HUB_ROWS) return;
+    reply_finish_text(QUICK_REPLIES[i - 4]);
 }
 static bool reply_drag(int p, int axis, float dx, float dy, float v)
 {
@@ -281,6 +704,7 @@ static void hide(void) { fig_spring_to(&N.y, 0); }
 
 void fig_notify_step(float dt)
 {
+    if (RU && RU->voice.active && !fig_nav_on_stack(&FIG_SCREEN_REPLY_VOICE)) voice_cancel_rec();
     if (!N.on) return;
     N.t += dt;
     if (N.t > 4 && !N.down) hide();

@@ -234,6 +234,43 @@ int board_notify_reply(uint32_t note_key, const char *utf8_reply)
     memcpy(pkt + 8, utf8_reply, len);
     return board_phone_rpc(pkt, (int)(8 + len));
 }
+int board_notify_voice(uint32_t note_key, const uint8_t *adpcm, size_t len, uint16_t rate)
+{
+    if (!adpcm || !len) return FIG_ERR_ARG;
+    uint8_t pkt[128];
+    size_t off = 0;
+    uint16_t seq = 0;
+    while (off < len) {
+        bool start = (seq == 0);
+        size_t hdr = start ? 12 : 10;
+        size_t chunk = len - off;
+        if (chunk > sizeof pkt - hdr) chunk = sizeof pkt - hdr;
+        bool end = (off + chunk >= len);
+        uint8_t flags = (uint8_t)((start ? 1 : 0) | (end ? 2 : 0));
+        pkt[0] = 'R'; pkt[1] = '1'; pkt[2] = 'V'; pkt[3] = flags;
+        pkt[4] = (uint8_t)(note_key & 0xFF);
+        pkt[5] = (uint8_t)((note_key >> 8) & 0xFF);
+        pkt[6] = (uint8_t)((note_key >> 16) & 0xFF);
+        pkt[7] = (uint8_t)((note_key >> 24) & 0xFF);
+        pkt[8] = (uint8_t)(seq & 0xFF);
+        pkt[9] = (uint8_t)((seq >> 8) & 0xFF);
+        if (start) {
+            pkt[10] = (uint8_t)(rate & 0xFF);
+            pkt[11] = (uint8_t)((rate >> 8) & 0xFF);
+        }
+        memcpy(pkt + hdr, adpcm + off, chunk);
+        int rc = FIG_ERR_BUSY;
+        for (int tries = 0; tries < 4; tries++) {
+            rc = board_phone_rpc(pkt, (int)(hdr + chunk));
+            if (rc != FIG_ERR_BUSY) break;
+            vTaskDelay(pdMS_TO_TICKS(15));
+        }
+        if (rc != FIG_OK) return rc;
+        off += chunk;
+        seq++;
+    }
+    return FIG_OK;
+}
 
 // ----- the console over BLE: each host message (MSG) is one line of figOS's console (fig_console_add's commands:
 // `app begin SIZE CRC [VERSION]`, `app data OFFSET BASE64`, `app end`, `app remove ID`, `app list`), run on figOS's thread; the
@@ -797,6 +834,7 @@ static void phone_time(const uint8_t *m)
 static void audio_pump(void);
 static bool audio_busy(void);
 static uint32_t rtw_pauses, rtw_resumes, rtw_resumed_at;   // console rtw
+static uint32_t bright_restore_at;
 void wp2_input_poll(uint32_t timeout_ms)
 {
     struct wp2_event ev;
@@ -807,6 +845,12 @@ void wp2_input_poll(uint32_t timeout_ms)
     uint32_t until = wp2_millis() + timeout_ms;
     for (;;) {
         if (vib_until && (int32_t)(wp2_millis() - vib_until) >= 0) { vib_until = 0; wp2_vibrate(0); }
+        if (bright_restore_at && !in.paused && !wp2_ambient() && (int32_t)(wp2_millis() - bright_restore_at) >= 0) {
+            bright_restore_at = 0;
+            extern bool fig__screen_dimmed(void);
+            extern int fig_brightness(void);
+            if (!fig__screen_dimmed()) board_brightness(fig_brightness() * 100 / 8);
+        }
         audio_pump();
         zone_poll();
         pkg_poll();
@@ -849,13 +893,15 @@ void wp2_input_poll(uint32_t timeout_ms)
         case WP2_BUTTON: in.button_until = wp2_millis() + BUTTON_HOLD_MS; break;
         case WP2_COVER: { extern void fig__lock_now(void); fig__lock_now(); } break;
         case WP2_REPAINT: gfx_invalidate(); break;
-        case WP2_PAUSE: in.paused = true; in.cancel = in.on; in.qn = 0; in.on = false; wp2_pauses++; rtw_pauses++; break;
+        case WP2_PAUSE: bright_restore_at = 0; in.paused = true; in.cancel = in.on; in.qn = 0; in.on = false; wp2_pauses++; rtw_pauses++; break;
         // the stock drew over the panel meanwhile (or LVGL refreshed the view): every pixel again, nothing kept
         // the panel on again: a raise of the wrist (with the AOD on, figOS wakes as the AOD ends), a tap or the button
         // the stock read, a popup gone; figOS's own lock ends with it, or the stock's lit panel shows its black
         // (unlocked, the stock asleep without the AOD: the screen-off timer counts from now, not from before it slept)
         case WP2_RESUME: { extern void fig__wake_glance(void); extern void fig__screen_timer_reset(double);
-                           fig__wake_glance(); fig__screen_timer_reset(fig_now()); } rtw_resumes++; rtw_resumed_at = wp2_millis(); in.paused = false; gfx_invalidate(); { extern void fig__wake_now(void); fig__wake_now(); } break;
+                           fig__wake_glance(); fig__screen_timer_reset(fig_now()); }
+                           bright_restore_at = (wp2_millis() + 180) | 1;
+                           rtw_resumes++; rtw_resumed_at = wp2_millis(); in.paused = false; gfx_invalidate(); { extern void fig__wake_now(void); fig__wake_now(); } break;
         }
     }
 }

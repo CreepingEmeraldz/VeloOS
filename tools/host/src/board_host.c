@@ -56,6 +56,14 @@ int board_notify_reply(uint32_t note_key, const char *utf8_reply)
     printf("@R1R host reply key=0x%08lx text=\"%s\"\n", (unsigned long)note_key, utf8_reply ? utf8_reply : "");
     return FIG_OK;
 }
+int board_notify_voice(uint32_t note_key, const uint8_t *adpcm, size_t len, uint16_t rate)
+{
+    (void)adpcm;
+    unsigned chunks = len ? (unsigned)((len + 117) / 118) : 0;
+    printf("@R1V key=%08lx rate=%u bytes=%u chunks=%u\n",
+           (unsigned long)note_key, (unsigned)rate, (unsigned)len, chunks);
+    return FIG_OK;
+}
 
 bool board_mem_stats(board_mem_stats_t *out)
 {
