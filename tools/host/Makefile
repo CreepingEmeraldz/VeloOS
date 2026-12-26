@@ -112,6 +112,8 @@ INC = -I$(CURDIR)/third_party/cJSON -I$(OS)/include -I$(ROOT)/main $(foreach d,$
 INC_OS = -I$(OS)/core -I$(OS)/ui -I$(OS)/sys -I$(OS)/link -I$(OS)/third_party/monocypher -I$(OS)
 CFLAGS = -std=gnu11 -O2 -g -DHOST=1 $(WIN_CFLAGS) $(SIZE_FLAGS) -I$(CURDIR)/stubs -I$(CURDIR)/src $(INC) -Wall -Wno-unused-function -Wno-unused-variable \
          -Wno-unused-but-set-variable -Wno-missing-braces -Wno-deprecated-declarations
+# Wear OS-style neutral surfaces on black (core/theme.c): charcoal #0F1A21 and slate #20272C cards and pills
+CFLAGS += -DFIG_WEAR_SURFACES=1
 # the firmware's wall clock is the harness's (a fixed date + the fake clock), so TimeText is the same every run
 FW_FLAGS = -Dtime=host_time
 # the frame loop (os.c) calls the harness's wrappers (the real gfx_begin/gfx_end plus the checks)

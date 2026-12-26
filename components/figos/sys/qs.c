@@ -75,8 +75,8 @@ static void qs_draw(const fig_xf_t *f, float a)
     char b[16];
     if (fig_has(FIG_HW_BATTERY)) {
     snprintf(b, sizeof b, "%d%%", bat < 0 ? 0 : bat);
-    fig_rrect(f, 163, 58, 140, 48, 24, th->surfaceContainerLow, a);
-    if (batPressed) fig_rrect(f, 163, 58, 140, 48, 24, th->onSurface, a * FIG_STATE_PRESSED);
+    fig_rrect(f, 163, 58, 140, 48, FIG_RADIUS_FULL(48), th->surfaceContainerLow, a);
+    if (batPressed) fig_rrect(f, 163, 58, 140, 48, FIG_RADIUS_FULL(48), th->onSurface, a * FIG_STATE_PRESSED);
     const fig_text_layer_t *bl = fig_text_layer(&FIG_TYPE_TITLE_SMALL, b, 0, 1, FIG_TEXT_LEFT);
     float bw = 36 + 8 + (bl ? bl->box_w : 60), bx = C - bw / 2;
     fig_icon(f, FIG_ICON_BATTERY, bx + 18, 82, 36, th->onSurface, a);
@@ -101,7 +101,7 @@ static void qs_draw(const fig_xf_t *f, float a)
     const char *line = board_phone_link() ? "Phone connected" : "Phone not connected";
     fig_layer(fig_text_layer(&FIG_TYPE_BODY_SMALL, line, 300, 2, FIG_TEXT_CENTER), f, 83, 338, th->onSurfaceVariant, a);
     // the grabber
-    fig_rrect(f, 213, 438, 40, 6, 3, th->outlineVariant, a);
+    fig_rrect(f, 213, 438, 40, 6, FIG_RADIUS_FULL(6), th->outlineVariant, a);
 }
 
 static int tile_at(float x, float y)

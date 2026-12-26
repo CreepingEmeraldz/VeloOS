@@ -37,6 +37,8 @@ CFLAGS += -Dgfx_trunc=1
 CFLAGS += -DFIG_SPAN_PROF
 # the text layers' cache: 512 KB is an ESP32-S3's with 8 MB of PSRAM; figOS's whole heap here is 3.5 MB
 CFLAGS += -D'TEXT_LAYER_BUDGET=(256 * 1024)'
+# Wear OS-style neutral surfaces on black (core/theme.c): charcoal #0F1A21 and slate #20272C cards and pills
+CFLAGS += -DFIG_WEAR_SURFACES=1
 
 # figOS: drawing, toolkit and system UI (tools/host/Makefile OS_SRCS) without Wi-Fi, figOS Link and QR, which
 # the watch does not have (docs/specs/2026-12-19-figos-firmware-design.md, "Non-goals")

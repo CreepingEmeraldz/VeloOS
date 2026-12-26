@@ -193,6 +193,15 @@ const fig_theme_t *fig_theme_for_seed(uint32_t seed)
                 th->toneField = calm(TONES[i][0]); th->toneBand = calm(TONES[i][1]); th->toneKnob = calm(TONES[i][2]);
                 th->toneKnobHi = calm(TONES[i][3]); th->toneGhost = calm(TONES[i][4]);
             }
+#if defined(FIG_WEAR_SURFACES) && FIG_WEAR_SURFACES
+            // Wear OS-style cards on pure black (boards/wp2 and the simulator: their Makefiles): charcoal and slate, the
+            // neutral schemes only (an app's vivid scheme keeps its tinted containers); flat5 below keeps them flat on RGB565
+            if (!viv) {
+                th->surfaceContainerLow = fig_hex(0x0F1A21);
+                th->surfaceContainer = fig_hex(0x0F1A21);
+                th->surfaceContainerHigh = fig_hex(0x20272C);
+            }
+#endif
             th->vivid = fig__panel_true(TONES[i][6]);
             themes[j].timeText = fig_hex(0xc6c6c6);
             themes[j].track = fig_hex(0x303030);
