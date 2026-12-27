@@ -39,6 +39,8 @@ typedef struct {
     int qn;
     int down_btn;
     float vol_lvl;
+    double opt_until;
+    bool opt_playing;
     double status_until;
     char status[36];
 } media_ui_t;
@@ -61,14 +63,17 @@ static void refresh_now(void)
     if (!M) return;
     fig_media_t m;
     memset(&m, 0, sizeof m);
-    if (fig_media_get(&m) && m.available) {
+    if (board_media_r1_now(&m) && m.available) {
         M->now = m;
         M->has_now = true;
-    } else if (board_media_r1_now(&m) && m.available) {
+    } else if (fig_media_get(&m) && m.available) {
         M->now = m;
         M->has_now = true;
     } else {
         M->has_now = false;
+    }
+    if (M->has_now && fig_now() < M->opt_until) {
+        M->now.playing = M->opt_playing;
     }
 }
 
@@ -79,21 +84,34 @@ static void set_status(const char *msg)
     M->status_until = fig_now() + 2.0;
 }
 
+// Send via R1M ONLY when companion link is active; fall back to stock fig_media_cmd otherwise.
+// Prevents Nothing X + IDK Companion from double-toggling play/pause.
+static int send_media_once(fig_media_cmd_t cmd)
+{
+    int rc = board_media_r1_cmd((uint8_t)cmd, 0);
+    if (rc == FIG_OK) return FIG_OK;
+    return fig_media_cmd(cmd);
+}
+
 static void send_cmd(fig_media_cmd_t cmd)
 {
-    int rc_stock = fig_media_cmd(cmd);
-    int rc_r1 = board_media_r1_cmd((uint8_t)cmd, 0);
-    if (rc_stock == FIG_OK || rc_r1 == FIG_OK) {
-        if (cmd == FIG_MEDIA_PLAY) M->now.playing = true;
-        else if (cmd == FIG_MEDIA_PAUSE) M->now.playing = false;
-        else if (cmd == FIG_MEDIA_VOLUME_DOWN) set_status("Volume -");
+    // Immediate optimistic UI update so button feels snappy
+    if (cmd == FIG_MEDIA_PLAY || cmd == FIG_MEDIA_PAUSE) {
+        M->opt_playing = (cmd == FIG_MEDIA_PLAY);
+        M->opt_until = fig_now() + 1.5;
+        M->now.playing = M->opt_playing;
+        M->has_now = true;
+    }
+    int rc = send_media_once(cmd);
+    if (rc == FIG_OK) {
+        if (cmd == FIG_MEDIA_VOLUME_DOWN) set_status("Volume -");
         else if (cmd == FIG_MEDIA_VOLUME_UP) set_status("Volume +");
         else if (cmd == FIG_MEDIA_NEXT) set_status("Next track");
         else if (cmd == FIG_MEDIA_PREVIOUS) set_status("Previous");
         fig_sfx(FIG_SFX_CLICK);
         fig_vibrate(15, 0.35f);
-        refresh_now();
     } else {
+        M->opt_until = 0;
         set_status("Phone offline");
         fig_sfx(FIG_SFX_FAILURE);
     }
@@ -316,8 +334,7 @@ static bool media_volume_rotary(int detents)
     int steps = detents > 0 ? detents : -detents;
     if (steps > 4) steps = 4;
     for (int i = 0; i < steps; i++) {
-        fig_media_cmd(cmd);
-        board_media_r1_cmd((uint8_t)cmd, 0);
+        send_media_once(cmd);
     }
     M->vol_lvl += (float)detents * 0.1f;
     if (M->vol_lvl < 0.0f) M->vol_lvl = 0.0f;
@@ -353,8 +370,11 @@ static const btn_rect_t TILE_BTNS[3] = {
 static bool tile_read_media(fig_media_t *m)
 {
     memset(m, 0, sizeof *m);
-    if (fig_media_get(m) && m->available) return true;
-    return board_media_r1_now(m) && m->available;
+    bool ok = false;
+    if (board_media_r1_now(m) && m->available) ok = true;
+    else if (fig_media_get(m) && m->available) ok = true;
+    if (ok && M && fig_now() < M->opt_until) m->playing = M->opt_playing;
+    return ok;
 }
 
 static void media_tile_draw(const fig_xf_t *f, float a)
@@ -397,12 +417,16 @@ static void media_tile_tap(float x, float y)
             fig_media_cmd_t cmd = i == 1
                 ? ((has && m.playing) ? FIG_MEDIA_PAUSE : FIG_MEDIA_PLAY)
                 : (fig_media_cmd_t)b->id;
-            int rc_s = fig_media_cmd(cmd);
-            int rc_r = board_media_r1_cmd((uint8_t)cmd, 0);
-            if (rc_s == FIG_OK || rc_r == FIG_OK) {
+            media_ensure();
+            if (M && (cmd == FIG_MEDIA_PLAY || cmd == FIG_MEDIA_PAUSE)) {
+                M->opt_playing = (cmd == FIG_MEDIA_PLAY);
+                M->opt_until = fig_now() + 1.5;
+            }
+            if (send_media_once(cmd) == FIG_OK) {
                 fig_sfx(FIG_SFX_CLICK);
                 fig_vibrate(15, 0.35f);
             } else {
+                if (M) M->opt_until = 0;
                 fig_sfx(FIG_SFX_FAILURE);
             }
             return;
@@ -424,7 +448,7 @@ static const fig_tile_t MEDIA_TILE = {
     .draw = media_tile_draw,
     .tap = media_tile_tap,
     .button = media_tile_button,
-    .rotary = media_volume_rotary,
+    .rotary = NULL,   // crown volume ONLY inside opened Media app, never on carousel
 };
 
 const fig_app_t MEDIA_APP = {

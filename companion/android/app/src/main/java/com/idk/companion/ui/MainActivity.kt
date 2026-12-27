@@ -123,6 +123,9 @@ class MainActivity : AppCompatActivity() {
         val savedStoreUrl = prefs.getString(BleWatchService.KEY_STORE_URL, "").orEmpty()
         b.etStoreUrl.setText(savedStoreUrl)
         updateStoreInfo(savedStoreUrl)
+        b.etSosNumber.setText(prefs.getString(BleWatchService.KEY_SOS_NUMBER, "").orEmpty())
+        b.swSosAutoCall.isChecked = prefs.getBoolean(BleWatchService.KEY_SOS_AUTO_CALL, false)
+        b.swSosDryRun.isChecked = prefs.getBoolean(BleWatchService.KEY_SOS_DRY_RUN, true)
 
         setupTabs()
         setupWatchActions()
@@ -244,13 +247,27 @@ class MainActivity : AppCompatActivity() {
         b.btnSaveSettings.setOnClickListener {
             val key = b.etGeminiKey.text?.toString().orEmpty().trim()
             val url = b.etStoreUrl.text?.toString().orEmpty().trim().trimEnd('/')
+            val sosNum = b.etSosNumber.text?.toString().orEmpty().trim()
+            val sosAuto = b.swSosAutoCall.isChecked
+            val sosDry = b.swSosDryRun.isChecked
             getSharedPreferences(BleWatchService.PREFS_NAME, Context.MODE_PRIVATE).edit()
                 .putString(BleWatchService.KEY_GEMINI_API_KEY, key)
                 .putString(BleWatchService.KEY_STORE_URL, url)
+                .putString(BleWatchService.KEY_SOS_NUMBER, sosNum)
+                .putBoolean(BleWatchService.KEY_SOS_AUTO_CALL, sosAuto)
+                .putBoolean(BleWatchService.KEY_SOS_DRY_RUN, sosDry)
                 .apply()
             updateStoreInfo(url)
             toast("Settings saved")
-            PacketLogBus.log("CFG", "Saved Gemini key (${if (key.isNotEmpty()) "set" else "empty"}), store URL")
+            PacketLogBus.log("CFG", "Saved settings (SOS auto=$sosAuto dry=$sosDry)")
+        }
+        b.swSosAutoCall.setOnCheckedChangeListener { _, checked ->
+            getSharedPreferences(BleWatchService.PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(BleWatchService.KEY_SOS_AUTO_CALL, checked).apply()
+        }
+        b.swSosDryRun.setOnCheckedChangeListener { _, checked ->
+            getSharedPreferences(BleWatchService.PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(BleWatchService.KEY_SOS_DRY_RUN, checked).apply()
         }
 
         b.etLogFilter.addTextChangedListener(object : TextWatcher {

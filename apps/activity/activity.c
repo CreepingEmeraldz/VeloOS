@@ -258,8 +258,7 @@ static void activity_tile_draw(const fig_xf_t *f, float a)
     if (!allowed()) {
         snprintf(sub, sizeof sub, "Health off");
     } else if (steps >= 0) {
-        count(goal_s, sizeof goal_s, goal);
-        snprintf(sub, sizeof sub, "%s \xC2\xB7 %d%%", goal_s, pct);
+        snprintf(sub, sizeof sub, "%d%%", pct);
     } else {
         snprintf(sub, sizeof sub, "of %s", count(goal_s, sizeof goal_s, goal));
     }

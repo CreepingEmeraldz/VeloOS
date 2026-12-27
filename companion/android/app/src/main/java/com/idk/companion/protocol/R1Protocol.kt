@@ -19,6 +19,9 @@ object R1Protocol {
     }
     data class R1MCmd(val cmd: Int, val arg: Int)
     data class R1QRequest(val reqId: Int, val cmd: Int, val prompt: String)
+    data class R1FSos(val kind: Int, val reason: Int) {
+        val isFall: Boolean get() = kind == 0x10
+    }
 
     sealed class R1DRequest {
         data class Dial(val number: String) : R1DRequest()
@@ -95,6 +98,14 @@ object R1Protocol {
     fun parseR1G(data: ByteArray): Int? {
         if (data.size < 4 || !hasPrefix(data, "R1G")) return null
         return data[3].toInt() and 0xFF
+    }
+
+    /** 5-byte R1F Emergency SOS: "R1F" <0x10=fall | 0x11=manual> <reason> (ignores 4-byte Find Phone). */
+    fun parseR1FSos(data: ByteArray): R1FSos? {
+        if (data.size != 5 || !hasPrefix(data, "R1F")) return null
+        val kind = data[3].toInt() and 0xFF
+        if (kind != 0x10 && kind != 0x11) return null
+        return R1FSos(kind, data[4].toInt() and 0xFF)
     }
 
     fun parseR1M(data: ByteArray): R1MCmd? {
@@ -205,6 +216,10 @@ object R1Protocol {
     /** R1G ACK: status 1=launched, 0=failed. */
     fun buildR1GAck(status: Int): ByteArray =
         byteArrayOf('R'.code.toByte(), '1'.code.toByte(), 'G'.code.toByte(), status.toByte())
+
+    /** R1F Emergency SOS ACK: 5 bytes "R1F" <0x10> <status: 1=dialed, 2=dry-run, 0=disabled>. */
+    fun buildR1FSosAck(status: Int): ByteArray =
+        byteArrayOf('R'.code.toByte(), '1'.code.toByte(), 'F'.code.toByte(), 0x10, status.toByte())
 
     /** R1C: notify WASM app that its phone settings/permission changed. */
     fun buildR1C(appId: String): ByteArray =

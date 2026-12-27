@@ -154,6 +154,20 @@ class R1ProtocolTest {
     }
 
     @Test
+    fun r1fSosParsesFiveBytesAndIgnoresFindPhone() {
+        val findPhone = byteArrayOf('R'.code.toByte(), '1'.code.toByte(), 'F'.code.toByte(), 1)
+        assertEquals(null, R1Protocol.parseR1FSos(findPhone))
+        val fall = byteArrayOf('R'.code.toByte(), '1'.code.toByte(), 'F'.code.toByte(), 0x10, 0)
+        val parsed = R1Protocol.parseR1FSos(fall)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.isFall)
+        val ack = R1Protocol.buildR1FSosAck(2)
+        assertEquals(5, ack.size)
+        assertEquals(0x10, ack[3].toInt())
+        assertEquals(2, ack[4].toInt())
+    }
+
+    @Test
     fun emojiCleanerMapsCommonEmojis() {
         assertEquals("Hi [heart] :D [ok]", EmojiCleaner.clean("Hi ❤️ 😂 👍"))
     }

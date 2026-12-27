@@ -204,6 +204,16 @@ def ask_llm(prompt: str) -> str:
     )
 
 
+def parse_r1f_sos(raw: bytes) -> tuple[int, int] | None:
+    if len(raw) != 5 or raw[:3] != b"R1F" or raw[3] not in (0x10, 0x11):
+        return None
+    return raw[3], raw[4]
+
+
+def build_r1f_sos_ack(status: int) -> bytes:
+    return b"R1F\x10" + bytes([status & 0xFF])
+
+
 def run_mock() -> int:
     print("=== R1 AI & Quick Reply Bridge (--mock) ===")
     sample_r1q = b"R1Q\x01\x01" + b"Give me a 2-sentence morning brief and top tip."
@@ -257,6 +267,11 @@ def run_mock() -> int:
     w_pkts = build_r1w_chunks(16, 16, b"\x00\x1f" * 256)
     assert all(len(p) <= MSG_MAX for p in w_pkts)
     print(f"TX R1W wallpaper chunks: {len(w_pkts)} (max {max(len(p) for p in w_pkts)} B)")
+    sos = parse_r1f_sos(b"R1F\x10\x00")
+    assert sos == (0x10, 0) and parse_r1f_sos(b"R1F\x01") is None
+    sos_ack = build_r1f_sos_ack(2)
+    assert len(sos_ack) == 5
+    print(f"RX R1F SOS kind=0x{sos[0]:02x} -> TX ACK {len(sos_ack)} B (dry-run)")
     print("OK")
     return 0
 

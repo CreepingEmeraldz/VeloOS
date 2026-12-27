@@ -700,7 +700,12 @@ static const char *read_edge(int *icon, bool *enabled)
     *enabled = true;
     return "Reply";
 }
-static void read_reply_open(void) { if (readReplyable) { fig_sfx(FIG_SFX_CLICK); fig_nav_push(&FIG_SCREEN_REPLY, FIG_ENTER_PUSH); } }
+static bool readDownInReply;
+static void read_reply_open(void)
+{
+    readDownInReply = false;
+    if (readReplyable) { fig_sfx(FIG_SFX_CLICK); fig_nav_push(&FIG_SCREEN_REPLY, FIG_ENTER_PUSH); }
+}
 
 static void read_header(fig_textview_t *tv, const fig_xf_t *f, float a, float y)
 {
@@ -708,32 +713,38 @@ static void read_header(fig_textview_t *tv, const fig_xf_t *f, float a, float y)
     fig_app_icon(f, a * fmaxf(0, fminf(1, (y + 24) / 56)), readApp, C, y, 56);   // fades as it leaves at the top
     fig__set_theme(NULL);
 }
+static void read_enter(void)
+{
+    readDownInReply = false;
+    if (TV) fig_textview_touch(TV, false, 0, 0, fig_now());
+}
 static void read_raw(bool on, float x, float y, double t)
 {
-    static bool down_in_reply;
     if (readReplyable) {
-        if (on && !down_in_reply && x >= 110 && x <= 356 && y >= 368) {
-            down_in_reply = true;
+        if (on && y < 368) readDownInReply = false;  // clear any stale press after dropped touch-up
+        if (on && !readDownInReply && x >= 110 && x <= 356 && y >= 368) {
+            readDownInReply = true;
             return;
         }
-        if (!on && down_in_reply) {
-            down_in_reply = false;
+        if (!on && readDownInReply) {
+            readDownInReply = false;
             if (x >= 110 && x <= 356 && y >= 368) { read_reply_open(); return; }
             return;
         }
-        if (down_in_reply) return;
+        if (readDownInReply) return;
     } else {
-        down_in_reply = false;
+        readDownInReply = false;
     }
     fig_textview_touch(TV, on, x, y, t);
 }
 static void read_step(float dt) { fig_textview_step(TV, dt); }
 static void read_draw(const fig_xf_t *f, float a) { fig_textview_draw(TV, f, a); }
-static const fig_screen_t READ = { .name = "notification", .step = read_step, .draw = read_draw, .raw = read_raw,
+static const fig_screen_t READ = { .name = "notification", .enter = read_enter, .step = read_step, .draw = read_draw, .raw = read_raw,
                                    .edge_action = read_edge, .edge_tap = read_reply_open };
 
 static void read_note(const fig_note_t *n, bool explicit_replyable)
 {
+    readDownInReply = false;
     if (!TV) {
         TV = fig_textview_alloc(NULL);
         if (!TV) return;
@@ -748,7 +759,10 @@ static void read_note(const fig_note_t *n, bool explicit_replyable)
     h = fnv_str(h, n->text);
     readKey = h ^ (uint32_t)n->wall;
     snprintf(readMeta, sizeof readMeta, "%s \xC2\xB7 %s", n->app ? n->app->name : "System", when);
-    fig_textview_set(TV, s, snprintf(s, sizeof s, "%s\n%s", n->title, n->text));
+    int slen = snprintf(s, sizeof s, "%s\n%s", n->title, n->text);
+    if (slen < 0) slen = 0;
+    if ((size_t)slen >= sizeof s) slen = (int)sizeof s - 1;
+    fig_textview_set(TV, s, slen);
     if (fig_nav_top() != &READ) fig_nav_push(&READ, FIG_ENTER_PUSH);
 }
 

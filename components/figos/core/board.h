@@ -54,6 +54,8 @@ bool board_nand_scan(board_nand_info_t *out);
 int board_nand_clean_legacy(uint32_t *freed_kb);
 /// Optional companion-uploaded RGB565 watch-face wallpaper (R1W, PSRAM-backed).
 bool board_wallpaper_get(const uint16_t **rgb565, int *w, int *h);
+/// Send 5-byte Emergency SOS / Fall alert ("R1F" <kind: 0x10=fall, 0x11=manual> <0>).
+int board_sos_send(uint8_t kind);
 /// The knob (a rotary encoder): detents turned since the last call, clockwise positive; 0 without one.
 int board_knob_take(void);
 /// The knob's own press (the CrowPanel's knob is also a button; the OS reads it as the top button: board_top).

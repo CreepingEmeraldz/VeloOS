@@ -154,9 +154,80 @@ static int ntiles(void)
     return tiles_collect(list, TILE_ORDER_MAX, true);
 }
 
+static void tiles_normalize(void)
+{
+    if (!TC) return;
+    // 1. Deduplicate TC->order[] and drop unknown/non-tile IDs
+    char norm[TILE_ORDER_MAX][FIG_APP_ID_MAX + 1];
+    int nn = 0;
+    for (int k = 0; k < TC->order_n && nn < TILE_ORDER_MAX; k++) {
+        const char *id = TC->order[k];
+        if (!id[0]) continue;
+        bool valid = false;
+        for (int i = 0; i < fig_app_count(); i++) {
+            const fig_app_t *a = fig_app_at(i);
+            if (a->tile && a->tile->draw && !strcmp(a->id, id)) { valid = true; break; }
+        }
+        if (!valid) continue;
+        bool dup = false;
+        for (int j = 0; j < nn; j++) if (!strcmp(norm[j], id)) { dup = true; break; }
+        if (!dup) snprintf(norm[nn++], sizeof norm[0], "%s", id);
+    }
+    // Append any newly registered tile apps exactly once
+    for (int i = 0; i < fig_app_count() && nn < TILE_ORDER_MAX; i++) {
+        const fig_app_t *a = fig_app_at(i);
+        if (!a->tile || !a->tile->draw) continue;
+        bool dup = false;
+        for (int j = 0; j < nn; j++) if (!strcmp(norm[j], a->id)) { dup = true; break; }
+        if (!dup) snprintf(norm[nn++], sizeof norm[0], "%s", a->id);
+    }
+    TC->order_n = nn;
+    memcpy(TC->order, norm, (size_t)nn * sizeof norm[0]);
+
+    // 2. Deduplicate TC->off and drop unknown IDs; never leave 0 visible tiles
+    char off_clean[128];
+    off_clean[0] = 0;
+    size_t o = 0;
+    int off_n = 0;
+    const char *p = TC->off;
+    while (*p) {
+        const char *c = strchr(p, ',');
+        size_t tl = c ? (size_t)(c - p) : strlen(p);
+        if (tl > 0 && tl <= FIG_APP_ID_MAX) {
+            char id[FIG_APP_ID_MAX + 1];
+            memcpy(id, p, tl);
+            id[tl] = 0;
+            bool valid = false;
+            for (int i = 0; i < nn; i++) if (!strcmp(TC->order[i], id)) { valid = true; break; }
+            bool dup = false;
+            if (valid && off_clean[0]) {
+                const char *q = off_clean;
+                while (*q) {
+                    const char *qc = strchr(q, ',');
+                    size_t ql = qc ? (size_t)(qc - q) : strlen(q);
+                    if (ql == tl && !memcmp(q, id, tl)) { dup = true; break; }
+                    if (!qc) break;
+                    q = qc + 1;
+                }
+            }
+            if (valid && !dup && off_n < nn - 1 && o + tl + 2 < sizeof off_clean) {
+                if (o > 0) off_clean[o++] = ',';
+                memcpy(off_clean + o, id, tl);
+                o += tl;
+                off_clean[o] = 0;
+                off_n++;
+            }
+        }
+        if (!c) break;
+        p = c + 1;
+    }
+    memcpy(TC->off, off_clean, sizeof TC->off);
+}
+
 static bool tile_toggle(const char *id)
 {
     if (!TC || !id || !id[0]) return false;
+    tiles_normalize();
     bool was_on = tile_enabled(id);
     if (was_on && ntiles() <= 1) return false;   // never allow 0 visible tiles
     char next[128];
@@ -185,6 +256,7 @@ static bool tile_toggle(const char *id)
         next[o] = 0;
     }
     memcpy(TC->off, next, sizeof TC->off);
+    tiles_normalize();
     tiles_save_off();
     return true;
 }
@@ -192,6 +264,7 @@ static bool tile_toggle(const char *id)
 static int tiles_move(const char *id, int dir)
 {
     if (!TC || !id || !id[0] || (dir != -1 && dir != 1)) return -1;
+    tiles_normalize();
     const fig_app_t *all[TILE_ORDER_MAX];
     int na = tiles_collect(all, TILE_ORDER_MAX, false);
     int cur = -1;
@@ -207,6 +280,7 @@ static int tiles_move(const char *id, int dir)
         all[target] = tmp;
         TC->order_n = na;
         for (int i = 0; i < na; i++) snprintf(TC->order[i], sizeof TC->order[i], "%s", all[i]->id);
+        tiles_normalize();
         tiles_save_order();
     }
     const fig_app_t *vis[TILE_ORDER_MAX];
@@ -219,11 +293,6 @@ static void tiles_load(void)
 {
     if (!TC) TC = heap_caps_calloc(1, sizeof *TC, MALLOC_CAP_SPIRAM);
     if (!TC) return;
-    for (int k = 0; k < TILE_SLOTS; k++) {
-        char key[16];
-        snprintf(key, sizeof key, "tile.%d", k);
-        if (!settings_get(key, TC->slot[k], sizeof TC->slot[k])) TC->slot[k][0] = 0;
-    }
     TC->off[0] = 0;
     TC->order_n = 0;
     struct fstore *st = fig__store();
@@ -249,11 +318,11 @@ static void tiles_load(void)
             }
         }
     }
+    tiles_normalize();
 }
 static const fig_app_t *tile_app(int k)
 {
-    if (TC && k >= 0 && k < TILE_SLOTS && TC->slot[k][0])               // the user's (gone since: the page's own again)
-        for (int i = 0; i < fig_app_count(); i++) if (!strcmp(fig_app_at(i)->id, TC->slot[k])) return fig_app_at(i);
+    // Always serve from the single deduplicated canonical list (never legacy TC->slot overrides)
     const fig_app_t *list[TILE_ORDER_MAX];
     int n = tiles_collect(list, TILE_ORDER_MAX, true);
     return (k >= 0 && k < n) ? list[k] : NULL;
@@ -407,6 +476,9 @@ static void notes_step(float dt, bool showing)
 {
     if (fig_notes_version() != notesVer) notes_build(showing && fig__home_page() == FIG_PAGE_NOTES);
     if (!NL) return;
+    if (P.swipe >= 0 && (!fig_notes_count() || fig_note_find(P.swipeId) < 0)) {
+        P.swipe = -1; P.swipeDrag = false; P.swipeGo = false; P.swipeDx = 0;
+    }
     // a swiped card: off to the right, then it's dismissed (the list closes up)
     if (P.swipe >= 0 && !P.swipeDrag) {
         fig_spring_step(&P.swipeX, dt);
@@ -732,7 +804,12 @@ static float home_time_alpha(void)
     return page_has_time(r) ? clamp01(1 - d * 4) : 0;
 }
 
-static void home_enter(void) { init(); }
+static void home_enter(void)
+{
+    init();
+    P.dragging = false; P.swipe = -1; P.swipeDrag = false; P.swipeGo = false;
+    P.swipeDx = 0; P.holdT = 0; P.held = false; P.pressed = 0;
+}
 
 static void home_step(float dt)
 {

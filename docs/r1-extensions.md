@@ -203,3 +203,25 @@ Uploads a cropped RGB565 background (max `116×116`, PSRAM-backed) shown dimmed 
 - **`0x02` Chunk:** `"R1W" <0x02> <byte_offset:u32le> <rgb565_bytes[<=119]>`
 - **`0x03` Commit:** `"R1W" <0x03>` → Watch replies `"R1W" <0x01>` ACK
 - **`0x04` Clear:** `"R1W" <0x04>` → Watch replies `"R1W" <0x00>` ACK
+
+---
+
+## 9. `R1F` — Fall Detection & Emergency SOS (5 bytes)
+
+Non-colliding with the 4-byte `R1F` Find My Phone message (`n == 4`).
+
+### Watch → Companion (`0xB0A6` EVENT, 5 bytes)
+```text
+[0..3]  "R1F"
+[3]     kind (0x10 = fall detected, 0x11 = manual SOS)
+[4]     reason (0 = default)
+```
+
+### Companion → Watch (`0x90A5` MSG, 5 bytes ACK)
+```text
+[0..3]  "R1F"
+[3]     0x10
+[4]     status (1 = dialed, 2 = dry-run alert only, 0 = disabled / no number)
+```
+
+On the watch, `Fall Detection` is **OFF by default** and always shows a mandatory **25-second countdown (`I'm OK`)** before transmitting `R1F`. On Android, `Auto-Call on SOS` is **OFF by default** and `Dry-Run Test Mode` is **ON by default**.

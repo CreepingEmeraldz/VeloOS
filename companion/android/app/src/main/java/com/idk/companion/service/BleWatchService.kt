@@ -83,6 +83,10 @@ class BleWatchService : Service() {
         const val KEY_AUTO_RECONNECT = "auto_reconnect"
         const val KEY_GEMINI_API_KEY = "gemini_api_key"
         const val KEY_STORE_URL = "store_base_url"
+        const val KEY_SOS_NUMBER = "sos_number"
+        const val KEY_SOS_AUTO_CALL = "sos_auto_call"
+        const val KEY_SOS_DRY_RUN = "sos_dry_run"
+        private const val SOS_NOTIF_ID = 1004
 
         @Volatile
         var instance: BleWatchService? = null
@@ -860,6 +864,10 @@ class BleWatchService : Service() {
                 val ok = launchPhoneAssistant()
                 sendR1(R1Protocol.buildR1GAck(if (ok) 1 else 0), "R1G ACK ok=$ok")
             }
+            'F' -> {
+                val sos = R1Protocol.parseR1FSos(data) ?: return
+                handleEmergencySos(sos)
+            }
             'M' -> {
                 val m = R1Protocol.parseR1M(data) ?: return
                 PacketLogBus.log("RX R1M", "cmd=${m.cmd} arg=${m.arg}")
@@ -916,6 +924,61 @@ class BleWatchService : Service() {
                     PacketLogBus.log("LINK", "Queued approval request for $appId")
                 }
             }
+        }
+    }
+
+    private suspend fun handleEmergencySos(sos: R1Protocol.R1FSos) {
+        val label = if (sos.isFall) "FALL DETECTED" else "MANUAL SOS"
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val number = prefs.getString(KEY_SOS_NUMBER, "").orEmpty().trim()
+        val autoCall = prefs.getBoolean(KEY_SOS_AUTO_CALL, false)
+        val dryRun = prefs.getBoolean(KEY_SOS_DRY_RUN, true)
+
+        PacketLogBus.log("RX R1F", "$label (autoCall=$autoCall dryRun=$dryRun num=\"$number\")")
+        val pm = getSystemService(PowerManager::class.java)
+        val wake = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "idk:sos")?.apply { acquire(5_000L) }
+        try {
+            val openIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            if (openIntent != null) {
+                val pi = PendingIntent.getActivity(
+                    this,
+                    SOS_NOTIF_ID,
+                    openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val notif = NotificationCompat.Builder(this, CH_URGENT_ID)
+                    .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                    .setContentTitle("Watch Emergency: $label")
+                    .setContentText(if (number.isNotBlank()) "Target: $number" else "Set emergency number in System tab")
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(NotificationCompat.CATEGORY_ALARM)
+                    .setFullScreenIntent(pi, true)
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build()
+                getSystemService(NotificationManager::class.java).notify(SOS_NOTIF_ID, notif)
+            }
+
+            val status = when {
+                dryRun -> {
+                    PacketLogBus.log("SOS", "DRY-RUN: would dial \"$number\"")
+                    2
+                }
+                autoCall && number.isNotBlank() -> {
+                    DialerBridge.placeCall(this, number)
+                    PacketLogBus.log("SOS", "Auto-calling $number")
+                    1
+                }
+                else -> {
+                    PacketLogBus.log("SOS", "Alert only (auto-call OFF or no number)")
+                    0
+                }
+            }
+            sendR1(R1Protocol.buildR1FSosAck(status), "R1F SOS ACK status=$status")
+        } finally {
+            runCatching { if (wake?.isHeld == true) wake.release() }
         }
     }
 

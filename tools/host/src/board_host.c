@@ -69,6 +69,11 @@ int board_phone_assistant(void)
     printf("@R1G trigger phone assistant\n");
     return FIG_OK;
 }
+int board_sos_send(uint8_t kind)
+{
+    printf("@R1F sos kind=0x%02x\n", (unsigned)kind);
+    return FIG_OK;
+}
 
 static bool host_media_playing = true;
 static int host_media_qidx = -1;

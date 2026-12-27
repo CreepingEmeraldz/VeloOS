@@ -276,6 +276,11 @@ int board_phone_assistant(void)
     uint8_t pkt[4] = { 'R', '1', 'G', 0 };
     return board_phone_rpc(pkt, (int)sizeof pkt);
 }
+int board_sos_send(uint8_t kind)
+{
+    uint8_t pkt[5] = { 'R', '1', 'F', kind, 0 };
+    return board_phone_rpc(pkt, (int)sizeof pkt);
+}
 
 // ----- Companion R1M (media/queue) and R1D (dialer/favorites) cache in PSRAM (4 B .bss) -----
 #define WP2_QUEUE_MAX 8
@@ -679,6 +684,7 @@ static bool link_poll(void)
         if (n >= 2 && line[0] == 'R' && line[1] == '1') {   // the phone's services answering an app: no console line
             if (n == 11 && line[2] == 'T') phone_time((const uint8_t *)line + 3);
             else if (n == 4 && line[2] == 'F') wp2_find_answer(line[3]);
+            else if (n == 5 && line[2] == 'F' && line[3] == 0x10) printf("@R1F sos ack status=%u\n", (unsigned)(uint8_t)line[4]);
             else if (n == 4 && line[2] == 'G') printf("@R1G status=%u\n", (unsigned)(uint8_t)line[3]);
             else if (n == 8 && line[2] == 'R') {
                 uint32_t rk = (uint32_t)(uint8_t)line[4] | ((uint32_t)(uint8_t)line[5] << 8)

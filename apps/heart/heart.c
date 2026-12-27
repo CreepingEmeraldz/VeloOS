@@ -3,6 +3,7 @@
 #include "heart.h"
 
 #include <stdio.h>
+#include <string.h>
 
 static const fig_screen_t MAIN;
 static bool held;                                           // the sensor, held for MAIN
@@ -107,9 +108,49 @@ static const fig_comp_provider_t HEART_LAST = { .id = "heart.app", .name = "Hear
     .types = FIG_COMP_T(FIG_COMP_SHORT_TEXT), .get = last_get };
 static const fig_comp_provider_t *const HEART_COMPS[] = { &HEART_LAST, NULL };
 
+// ----- Wear OS Heart Rate Live Tile (stack only, 0 B .bss) -----
+static void heart_tile_draw(const fig_xf_t *f, float a)
+{
+    const fig_theme_t *th = fig_theme();
+    fig_health_day_t t;
+    memset(&t, 0, sizeof t);
+    bool ok = allowed() && fig_health_today(&HEART_APP, &t) == FIG_OK;
+    int bpm = ok && t.hr_last > 0 ? t.hr_last : 0;
+
+    fig_icon(f, FIG_ICON_HEART, FIG_REF_C, 134.0f, 38.0f, fig_hex(0xEA4335u), a);
+
+    char num[12];
+    if (bpm > 0) snprintf(num, sizeof num, "%d", bpm);
+    else snprintf(num, sizeof num, "--");
+    fig_text_mid(&FIG_TYPE_NUMERAL_LARGE, num, f, FIG_REF_C, 194.0f,
+                 bpm > 0 ? th->onSurface : th->onSurfaceVariant, a);
+    fig_text_mid(&FIG_TYPE_BODY_SMALL, bpm > 0 ? "BPM" : (allowed() ? "No reading" : "Health off"),
+                 f, FIG_REF_C, 248.0f, th->onSurfaceVariant, a);
+
+    // Status + today range pill
+    char pill[40];
+    if (!allowed()) {
+        snprintf(pill, sizeof pill, "Allow in Settings");
+    } else if (bpm > 0) {
+        const char *st = bpm < 55 ? "Low" : bpm > 105 ? "Elevated" : "Normal";
+        if (t.hr_max > 0 && t.hr_min > 0) snprintf(pill, sizeof pill, "%s \xC2\xB7 %d\u2013%d", st, t.hr_min, t.hr_max);
+        else snprintf(pill, sizeof pill, "%s \xC2\xB7 Last reading", st);
+    } else {
+        snprintf(pill, sizeof pill, "Tap Measure to read");
+    }
+    fig_rrect(f, 88.0f, 276.0f, 290.0f, 44.0f, 22.0f, th->surfaceContainer, a);
+    fig_text_mid(&FIG_TYPE_BODY_SMALL, pill, f, FIG_REF_C, 298.0f, th->onSurface, a);
+}
+static const char *heart_tile_button(int *icon) { *icon = FIG_ICON_HEART; return "Measure"; }
+static const fig_tile_t HEART_TILE = {
+    .title = "Heart rate",
+    .draw = heart_tile_draw,
+    .button = heart_tile_button,
+};
+
 extern const fig_app_icon_t HEART_ICON;        // heart_icon.c (tools/gen-app-icons.py, design/round-shell/icons/heart.svg)
 const fig_app_t HEART_APP = {
     .id = "heart", .name = "Heart rate", .icon = FIG_ICON_HEART, .icon_image = &HEART_ICON, .seed = 0xE52B3F,
-    .needs = FIG_HW_HEART | FIG_HW_HEALTH, .on_frame = on_frame, .on_open = on_open,
+    .needs = FIG_HW_HEART | FIG_HW_HEALTH, .on_frame = on_frame, .on_open = on_open, .tile = &HEART_TILE,
     .complications = HEART_COMPS,
 };
