@@ -159,7 +159,7 @@ class BleWatchService : Service() {
             ACTION_TEST_GEMINI -> scope.launch { launchPhoneAssistant() }
             ACTION_REFRESH_HEALTH -> scope.launch { requestTelemetry() }
             ACTION_REFRESH_APPS -> scope.launch { requestAppList() }
-            ACTION_CLEAR_WALLPAPER -> scope.launch { clearWallpaper() }
+            ACTION_CLEAR_WALLPAPER -> scope.launch { clearWatchWallpaper() }
             else -> {
                 if (autoReconnectEnabled() && PacketLogBus.state.value == ConnectionState.DISCONNECTED) {
                     startScanOrConnect(scanOnly = false)
@@ -690,7 +690,7 @@ class BleWatchService : Service() {
         return okCommit
     }
 
-    suspend fun clearWallpaper() {
+    suspend fun clearWatchWallpaper() {
         sendR1(R1Protocol.buildR1WClear(), "R1W clear")
     }
 
