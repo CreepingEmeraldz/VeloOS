@@ -185,6 +185,7 @@ static int64_t wakeEdge;              // the input edge that woke it (µs; pm_wo
 static int64_t edgeAt;                // the latest wait's edge or kick, kept across the 30 ms polls that may follow it
 static float wakePanelMs;             // that edge → the panel on
 
+static long ambientMin = -1;
 static void lock(double tn)
 {
     if (locked) return;
@@ -195,7 +196,7 @@ static void lock(double tn)
     gfx_wait_idle(100);                // both frames sent before the panel sleeps
     // no finger on the glass as it locks (the timer's lock, two presses): the next touch wakes it; one still down must
     // lift first
-    locked = true; lockedAt = tn; touchClear = !touchOn;
+    locked = true; lockedAt = tn; touchClear = !touchOn; ambientMin = -1;
     for (int i = 0; i < napps; i++) bgLast[i] = (float)fig_now();
     board_screen(false);
     { extern void fig__leds_lock(bool l); fig__leds_lock(true); }
@@ -745,7 +746,11 @@ static void frame(float dt, double tn)
     {   // the board's always-on display (board_ambient): locked while it holds, awake when it ends
         static bool amb;
         bool a = board_ambient();
-        if (a != amb) { amb = a; if (a) lock(tn); else wake(tn); }
+        if (a != amb) {
+            amb = a;
+            if (a) { ambientMin = -1; lock(tn); }
+            else { wake(tn); gfx_invalidate(); }
+        }
     }
     int tpx = 0, tpy = 0;
     bool on = board_touch(&tpx, &tpy);  // (locked: each time the loop runs, which is only when something woke it)
@@ -826,12 +831,12 @@ static void frame(float dt, double tn)
     skippedLast = false;
     { extern void fig__leds_step(float dt); fig__leds_step(locked && dt > 0.1f ? 0.1f : dt); }   // the lights (leds.c)
     // an always-on display: the ambient face (the time and date, dim) once a minute
-    static long ambientMin = -1;
     if (locked && board_ambient()) {
         long m = (long)(time(NULL) / 60);
         if (m != ambientMin) {
             ambientMin = m;
             extern void fig__face_ambient_draw(void);
+            gfx_invalidate();
             gfx_begin(); fig__face_ambient_draw(); gfx_end();
             return;
         }

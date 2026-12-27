@@ -43,7 +43,7 @@ CFLAGS += -DFIG_WEAR_SURFACES=1
 
 # figOS: drawing, toolkit and system UI (tools/host/Makefile OS_SRCS) without Wi-Fi, figOS Link and QR, which
 # the watch does not have (docs/specs/2026-12-19-figos-firmware-design.md, "Non-goals")
-OS_SRCS = core/gfx.c core/imu.c core/watch.c core/place.c core/shapes.c core/shapes_ref.c core/text.c core/text_fonts.c core/theme.c \
+OS_SRCS = core/gfx.c core/imu.c core/watch.c core/place.c core/shapes.c core/shapes_ref.c core/arabic.c core/text.c core/text_fonts.c core/theme.c \
           ui/spring.c ui/curved_text.c ui/scaling_list.c ui/icons.c ui/list.c ui/widgets.c ui/pill.c ui/circ.c ui/carousel.c \
           ui/dot_dial.c ui/wheels.c ui/mode_dial.c ui/thermo.c ui/ring.c ui/slices.c ui/pad.c ui/dialog.c ui/sheet.c ui/talkbar.c \
           ui/text_edit.c ui/textview.c ui/link_status.c ui/loading.c ui/menu.c ui/top_bar.c ui/app_icon.c \
@@ -70,8 +70,10 @@ FONT_ALIASES = \
   $(GSF)-w550-wd110-op24:$(GSF)-w550-wd110-op16 $(GSF)-w550-wd110-op14:$(GSF)-w550-wd110-op16 \
   $(GSF)-w599-wd100-op15:$(GSF)-w599-wd100-op18 $(GSF)-w650-wd110-op14:$(GSF)-w650-wd110-op16 \
   $(GSF)-w700-wd104-op10:$(GSF)-w700-wd110-op12 \
-  $(GSF)-w580-wd110-op50-tnum:$(GSF)-w560-wd110-op60-tnum $(GSF)-w780-wd110-op50-tnum:$(GSF)-w760-wd110-op60-tnum \
+  $(GSF)-w580-wd110-op50-tnum:$(GSF)-w550-wd100-op24-tnum $(GSF)-w780-wd110-op50-tnum:$(GSF)-w750-wd100-op24-tnum \
   $(GSF)-w550-wd100-op30-tnum:$(GSF)-w550-wd100-op24-tnum $(GSF)-w750-wd100-op30-tnum:$(GSF)-w750-wd100-op24-tnum \
+  $(GSF)-w500-wd110-op40:$(GSF)-w500-wd110-op18 $(GSF)-w520-wd110-op30:$(GSF)-w500-wd110-op18 \
+  $(GSF)-w560-wd110-op60-tnum:$(GSF)-w550-wd100-op24-tnum $(GSF)-w760-wd110-op60-tnum:$(GSF)-w750-wd100-op24-tnum \
   MonaSans-Medium:$(GSF)-w500-wd110-op18 MonaSans-SemiBold:$(GSF)-w650-wd110-op16
 FONTS = $(addprefix $(OS)/,$(shell sed -n 's/^ *"\(assets\/[^"]*\)".*/\1/p' $(OS)/assets/fonts/fonts.cmake))
 # the platform's objects first: the linker takes the first member that defines a symbol, so with qs.o before findphone.o

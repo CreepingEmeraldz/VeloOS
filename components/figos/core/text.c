@@ -1,3 +1,4 @@
+#include "arabic.h"
 #include "fig_os.h"
 #include "text.h"
 #include "esp_timer.h"
@@ -435,12 +436,54 @@ typedef void (*place_fn)(void *ctx, const placed_t *g, int q);
 static float run(const fig_text_style_t *st, const char *s, int n, place_fn place, void *ctx)
 {
     init();
-    font_t *f = font_of(st->font), *fb = font_of(TF_MONO);
+    font_t *f = font_of(st->font), *fb = font_of(TF_MONO), *far = font_of(TF_ARABIC);
     if (!f || !s) return 0;
     int q = size_q(st->size);
-    float sc = em_scale(f, q), scb = fb ? em_scale(fb, q) : 0, pen = 0, tr = st->tracking;
+    float sc = em_scale(f, q), scb = fb ? em_scale(fb, q) : 0, scar = far ? em_scale(far, q) : 0;
+    float pen = 0, tr = st->tracking;
     const char *e = end_of(s, n);
     int prev = -1;
+    if (far && fig_arabic_has(s, e)) {
+        uint32_t cps[256];
+        int nc = fig_arabic_visual_line(s, e, cps, 256);
+        for (int i = 0; i < nc; i++) {
+            uint32_t cp = cps[i];
+            if (cp < 0x20 || (cp >= 0x7F && cp < 0xA0) || invisible(cp)) continue;
+            bool is_ar = fig_arabic_cp(cp);
+            int fid = st->font, gi = is_ar ? 0 : glyph_index(f, cp);
+            font_t *gf = f;
+            float gsc = sc;
+            if (is_ar) {
+                int ga = glyph_index(far, cp);
+                if (ga) { fid = TF_ARABIC; gi = ga; gf = far; gsc = scar; }
+                else { gi = glyph_index(f, cp); }
+            }
+            if (!gi && fb && f != fb) {
+                int g2 = glyph_index(fb, cp);
+                if (g2) { fid = TF_MONO; gi = g2; gf = fb; gsc = scb; }
+            }
+            if (!gi && emo && cp >= 0x80 && emo->has(cp)) {
+                if (place) {
+                    placed_t g = { TF_EMOJI, (int)cp, pen };
+                    place(ctx, &g, q);
+                }
+                pen += emoji_adv(q);
+                prev = -1;
+                continue;
+            }
+            float step_tr = is_ar ? 0.0f : tr;
+            if (prev >= 0 && gf == f && fid == st->font) pen += kern(f, prev, gi) * sc;
+            int adv, lsb;
+            stbtt_GetGlyphHMetrics(&gf->info, gi, &adv, &lsb);
+            if (place) {
+                placed_t g = { fid, gi, pen + step_tr / 2 };
+                place(ctx, &g, q);
+            }
+            pen += adv * gsc + step_tr;
+            prev = fid == st->font ? gi : -1;
+        }
+        return pen;
+    }
     while (s < e) {
         uint32_t cp;
         s = utf8_next(s, e, &cp);

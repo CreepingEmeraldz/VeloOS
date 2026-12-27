@@ -9,7 +9,7 @@
 #include "esp_heap_caps.h"
 #include "text.h"
 
-#define SLOTS 24
+#define SLOTS 48
 
 typedef struct { int16_t id, size; uint32_t tick; fig_text_layer_t l; uint8_t *cov; } slot_t;
 static slot_t *slots;           // PSRAM
@@ -21,7 +21,7 @@ static int cmp_f(const void *a, const void *b) { float d = ((const float *)a)[0]
 
 /// Non-zero coverage of the icon at size px into cov (size × size): 4 sub-rows a row, crossings sorted with their
 /// winding, each span added at quarter-pixel resolution. Once per icon and size, so floats are fine here.
-static void raster(const icon_path_t *ip, int size, uint8_t *cov)
+static bool raster(const icon_path_t *ip, int size, uint8_t *cov)
 {
     const float k = size / (24.0f * 64);
     int ne = 0;
@@ -29,7 +29,7 @@ static void raster(const icon_path_t *ip, int size, uint8_t *cov)
     edge_t *e = malloc(sizeof(edge_t) * (ne + 1));
     uint16_t *acc = calloc((size_t)size * 4, sizeof(uint16_t));
     float (*xs)[2] = malloc(sizeof(float[2]) * (ne + 1));
-    if (!e || !acc || !xs) { free(e); free(acc); free(xs); return; }
+    if (!e || !acc || !xs) { free(e); free(acc); free(xs); return false; }
     int m = 0;
     for (int c = 0; c < ip->n; c++) {
         int a = ip->s[c], b = ip->s[c + 1];
@@ -67,6 +67,7 @@ static void raster(const icon_path_t *ip, int size, uint8_t *cov)
         }
     }
     free(e); free(acc); free(xs);
+    return true;
 }
 
 static const fig_text_layer_t *layer(int id, int size)
@@ -82,7 +83,11 @@ static const fig_text_layer_t *layer(int id, int size)
     if (old->cov) heap_caps_free(old->cov);
     old->cov = heap_caps_calloc((size_t)size * size, 1, MALLOC_CAP_SPIRAM);
     if (!old->cov) return NULL;
-    raster(&FIG_ICON_PATHS[id - 1], size, old->cov);
+    if (!raster(&FIG_ICON_PATHS[id - 1], size, old->cov)) {
+        heap_caps_free(old->cov);
+        old->cov = NULL;
+        return NULL;
+    }
     old->id = (int16_t)id; old->size = (int16_t)size; old->tick = ++tick;
     old->l = (fig_text_layer_t){ (int16_t)size, (int16_t)size, 0, 0, (float)size, (float)size, 1, false, old->cov };
     return &old->l;

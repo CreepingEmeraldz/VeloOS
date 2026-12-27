@@ -1381,7 +1381,7 @@ void fig__face_ambient_draw(void)
     const fig_app_t *fa = drawn_face();
     if (app_draws(fa, true, &f, 1)) return;
     ambient = true;
-    draw_face(curFace < NFACES ? curFace : 0, &f, 0.52f, false, 0);
+    draw_face(curFace < NFACES ? curFace : 0, &f, 0.48f, false, 0);
     ambient = false;
 }
 

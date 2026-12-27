@@ -526,8 +526,9 @@ static bool de_cov(uint8_t *px, int w, int h, const uint8_t *cov, uint32_t rgb, 
     }
     if (!de_on) return false;
     // ponytail: only what deblend proved on the watch: an even width, the mask's address a multiple of 4. A text layer of
-    // an odd width (most are) stays the loop's until deblend runs odd widths and offset masks on a watch
-    if ((w & 1) || ((uintptr_t)cov & 3)) return false;
+    // an odd width (most are) stays the loop's until deblend runs odd widths and offset masks on a watch.
+    // Skip DE DMA for small icons/badges (<= 64x64): CPU blend avoids PSRAM/D-cache coherency races on list icons.
+    if ((w <= 64 && h <= 64) || (w & 1) || ((uintptr_t)cov & 3)) return false;
     const uint32_t a = alpha >= 256 ? 255 : (uint32_t)alpha;
     if (wp2_de_blend(px, FIG_W * 3, (uint32_t)w, (uint32_t)h, a << 24 | rgb, (uint8_t *)(uintptr_t)cov, (uint32_t)w)) { de_refused++; return false; }
     de_calls++;
@@ -1191,8 +1192,18 @@ bool board_ambient(void)
 {
     bool a = wp2_ambient();
     static bool was;
-    if (was && !a) { extern void fig__wake_glance(void); fig__wake_glance(); }   // the AOD ended: a raise, or a touch (its input ends the glance)
-    was = a;
+    if (a != was) {
+        if (a) {
+            bright_restore_at = 0;
+            gfx_invalidate();
+        } else {
+            extern void fig__wake_glance(void);
+            fig__wake_glance();
+            gfx_invalidate();
+            bright_restore_at = (wp2_millis() + 180) | 1;
+        }
+        was = a;
+    }
     return a;
 }
 void board_pmu_guard(void) {}

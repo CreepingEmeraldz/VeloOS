@@ -42,6 +42,7 @@ typedef enum {
     TF_MONO,   // MonaspaceNeon-Medium.otf
     TF_MONA_MEDIUM,   // MonaSans-Medium.ttf
     TF_MONA_SEMIBOLD,   // MonaSans-SemiBold.ttf
+    TF_ARABIC,   // Arabic.ttf (Segoe UI Arabic subset, U+0600..06FF + U+FE70..FEFF)
     TF_COUNT
 } text_font_id;
 

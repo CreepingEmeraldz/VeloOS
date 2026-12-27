@@ -40,6 +40,7 @@ extern const uint8_t tf_gsf_w520_wd100_op52_tnum_r0_digits[] asm("_binary_Google
 extern const uint8_t tf_mono[] asm("_binary_MonaspaceNeon_Medium_otf_start");
 extern const uint8_t tf_mona_medium[] asm("_binary_MonaSans_Medium_ttf_start");
 extern const uint8_t tf_mona_semibold[] asm("_binary_MonaSans_SemiBold_ttf_start");
+extern const uint8_t tf_arabic[] asm("_binary_Arabic_ttf_start");
 
 const text_font_info text_fonts[TF_COUNT] = {
     [TF_GSF_W599_WD100_OP18] = { "GoogleSansFlex-w599-wd100-op18", tf_gsf_w599_wd100_op18 },
@@ -80,6 +81,7 @@ const text_font_info text_fonts[TF_COUNT] = {
     [TF_MONO] = { "MonaspaceNeon-Medium", tf_mono },
     [TF_MONA_MEDIUM] = { "MonaSans-Medium", tf_mona_medium },
     [TF_MONA_SEMIBOLD] = { "MonaSans-SemiBold", tf_mona_semibold },
+    [TF_ARABIC] = { "Arabic", tf_arabic },
 };
 
 // The Wear type scale at 2 px per sp: font, size (em) px, line height px, tracking px.

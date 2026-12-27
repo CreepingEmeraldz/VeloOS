@@ -9,6 +9,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "arabic.h"
 #include "audio.h"
 #include "fig_os.h"
 #include "fig_clock.h"
@@ -31,6 +32,7 @@ typedef struct {
     void (*tap)(void *);
     void *ctx;
     bool hasData;
+    bool replyable;
     uint8_t data[32];
 } rec_t;
 
@@ -83,6 +85,43 @@ static fig_textview_t *TV;           // ponytail: ~70 KB of PSRAM kept from the 
 static const fig_app_t *readApp;
 static char readMeta[64];
 static uint32_t readKey;
+static bool readReplyable;
+
+static bool ci_contains(const char *hay, const char *needle)
+{
+    if (!hay || !needle || !needle[0]) return false;
+    for (const char *p = hay; *p; p++) {
+        const char *a = p, *b = needle;
+        while (*a && *b) {
+            unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+            if (ca >= 'A' && ca <= 'Z') ca += 32;
+            if (cb >= 'A' && cb <= 'Z') cb += 32;
+            if (ca != cb) break;
+            a++; b++;
+        }
+        if (!*b) return true;
+    }
+    return false;
+}
+
+static bool note_is_replyable(const fig_note_t *n, bool explicit_flag)
+{
+    if (explicit_flag) return true;
+    if (!n) return false;
+    static const char *const CHAT_APPS[] = {
+        "whatsapp", "discord", "instagram", "telegram", "messenger", "messages",
+        "sms", "signal", "snapchat", "slack", "viber", "teams", "line", "wechat",
+    };
+    const char *app_name = (n->app && n->app->name) ? n->app->name : NULL;
+    const char *app_id = (n->app && n->app->id) ? n->app->id : NULL;
+    for (size_t i = 0; i < sizeof CHAT_APPS / sizeof CHAT_APPS[0]; i++) {
+        if (ci_contains(app_name, CHAT_APPS[i]) ||
+            ci_contains(app_id, CHAT_APPS[i]) ||
+            ci_contains(n->title, CHAT_APPS[i]))
+            return true;
+    }
+    return false;
+}
 
 __attribute__((weak)) int board_notify_reply(uint32_t note_key, const char *utf8_reply)
 {
@@ -118,8 +157,8 @@ static const char *const QUICK_REPLIES[] = {
 
 typedef struct {
     float x, y, w, h;
-    char ch;
-    uint8_t kind;   // 0:char, 1:shift, 2:back, 3:mode, 4:space, 5:send
+    char utf8[4];
+    uint8_t kind;   // 0:char, 1:shift/page, 2:back, 3:mode, 4:space, 5:send, 6:lang
 } kbd_key_t;
 
 typedef struct {
@@ -129,8 +168,9 @@ typedef struct {
         char text[REPLY_TEXT_MAX + 1];
         int len;
         uint8_t mode;     // 0:letters, 1:symbols
-        uint8_t shift;    // letters mode: 0:lower, 1:upper
+        uint8_t shift;    // letters mode: 0:lower, 1:upper (EN) or page 1/2 (AR)
         uint8_t sym_page; // symbols mode: 0:page 1 (1/2), 1:page 2 (2/2)
+        uint8_t lang;     // 0:EN, 1:AR
         int down_key;     // -1 none
         kbd_key_t keys[32];
         int nkeys;
@@ -212,32 +252,64 @@ static size_t encode_adpcm_8k(const int16_t *pcm16k, size_t n16k, uint8_t *out, 
 }
 
 // ----- On-screen Wear OS Keyboard -----
+static void kbd_set_utf8(kbd_key_t *k, const char *s)
+{
+    size_t n = s ? strlen(s) : 0;
+    if (n > 3) n = 3;
+    memset(k->utf8, 0, sizeof k->utf8);
+    if (n) memcpy(k->utf8, s, n);
+}
+
 static void kbd_build_keys(void)
 {
     if (!RU) return;
-    static const char *const R0[4] = { "qwertyuiop", "QWERTYUIOP", "1234567890", "*_=<>[]{}~" };
-    static const char *const R1[4] = { "asdfghjkl",  "ASDFGHJKL",  "@#$%&-+()",  "^|\\/`\"%$#" };
-    static const char *const R2[4] = { "zxcvbnm",    "ZXCVBNM",    "!?.,;:'",    ";:!?'/."    };
+    static const char *const EN_R0[4] = { "qwertyuiop", "QWERTYUIOP", "1234567890", "*_=<>[]{}~" };
+    static const char *const EN_R1[4] = { "asdfghjkl",  "ASDFGHJKL",  "@#$%&-+()",  "^|\\/`\"%$#" };
+    static const char *const EN_R2[4] = { "zxcvbnm",    "ZXCVBNM",    "!?.,;:'",    ";:!?'/."    };
+    static const char *const AR_R0[2][10] = {
+        { "\xD8\xB6", "\xD8\xB5", "\xD8\xAB", "\xD9\x82", "\xD9\x81", "\xD8\xBA", "\xD8\xB9", "\xD9\x87", "\xD8\xAE", "\xD8\xAD" }, // ض ص ث ق ف غ ع ه خ ح
+        { "\xD8\xAC", "\xD8\xB0", "\xD8\xB8", "\xD8\xA3", "\xD8\xA5", "\xD8\xA2", "\xD9\x89", "\xD8\xA4", "\xD8\xA6", "\xD8\xA1" }, // ج ذ ظ أ إ آ ى ؤ ئ ء
+    };
+    static const char *const AR_R1[2][9] = {
+        { "\xD8\xB4", "\xD8\xB3", "\xD9\x8A", "\xD8\xA8", "\xD9\x84", "\xD8\xA7", "\xD8\xAA", "\xD9\x86", "\xD9\x85" }, // ش س ي ب ل ا ت ن م
+        { "\xD9\xA1", "\xD9\xA2", "\xD9\xA3", "\xD9\xA4", "\xD9\xA5", "\xD9\xA6", "\xD9\xA7", "\xD9\xA8", "\xD9\xA9" }, // ١ ٢ ٣ ٤ ٥ ٦ ٧ ٨ ٩
+    };
+    static const char *const AR_R2[2][7] = {
+        { "\xD9\x83", "\xD8\xB7", "\xD8\xAF", "\xD8\xB1", "\xD8\xB2", "\xD9\x88", "\xD8\xA9" }, // ك ط د ر ز و ة
+        { "\xD9\xA0", "\xD8\x8C", "\xD8\x9B", "\xD8\x9F", "!",        ".",        "-"        }, // ٠ ، ؛ ؟ ! . -
+    };
+    bool ar = (!RU->kbd.mode && RU->kbd.lang == 1);
+    uint8_t ar_pg = RU->kbd.shift & 1;
     uint8_t pg = RU->kbd.mode ? (uint8_t)(2 + (RU->kbd.sym_page & 1)) : (uint8_t)(RU->kbd.shift & 1);
     int k = 0;
     // Row 0: 10 keys, centered around x=233 (36px + 3px gap)
     for (int i = 0; i < 10; i++) {
-        RU->kbd.keys[k++] = (kbd_key_t){ 39.5f + i * 39.0f, 122.0f, 36.0f, 52.0f, R0[pg][i], 0 };
+        kbd_key_t *dk = &RU->kbd.keys[k++];
+        *dk = (kbd_key_t){ 39.5f + i * 39.0f, 122.0f, 36.0f, 52.0f, { 0 }, 0 };
+        if (ar) kbd_set_utf8(dk, AR_R0[ar_pg][i]);
+        else dk->utf8[0] = EN_R0[pg][i];
     }
     // Row 1: 9 keys (38px + 3px gap)
     for (int i = 0; i < 9; i++) {
-        RU->kbd.keys[k++] = (kbd_key_t){ 50.0f + i * 41.0f, 180.0f, 38.0f, 52.0f, R1[pg][i], 0 };
+        kbd_key_t *dk = &RU->kbd.keys[k++];
+        *dk = (kbd_key_t){ 50.0f + i * 41.0f, 180.0f, 38.0f, 52.0f, { 0 }, 0 };
+        if (ar) kbd_set_utf8(dk, AR_R1[ar_pg][i]);
+        else dk->utf8[0] = EN_R1[pg][i];
     }
-    // Row 2: Shift (48) + 7 keys (35) + Back (48), gap 3 -> 96 + 245 + 24 = 365 centered at 50.5
-    RU->kbd.keys[k++] = (kbd_key_t){ 50.5f, 238.0f, 48.0f, 52.0f, 0, 1 };
+    // Row 2: Shift/Page (48) + 7 keys (35) + Back (48), gap 3
+    RU->kbd.keys[k++] = (kbd_key_t){ 50.5f, 238.0f, 48.0f, 52.0f, { 0 }, 1 };
     for (int i = 0; i < 7; i++) {
-        RU->kbd.keys[k++] = (kbd_key_t){ 101.5f + i * 38.0f, 238.0f, 35.0f, 52.0f, R2[pg][i], 0 };
+        kbd_key_t *dk = &RU->kbd.keys[k++];
+        *dk = (kbd_key_t){ 101.5f + i * 38.0f, 238.0f, 35.0f, 52.0f, { 0 }, 0 };
+        if (ar) kbd_set_utf8(dk, AR_R2[ar_pg][i]);
+        else dk->utf8[0] = EN_R2[pg][i];
     }
-    RU->kbd.keys[k++] = (kbd_key_t){ 367.5f, 238.0f, 48.0f, 52.0f, 0, 2 };
-    // Row 3: [123/abc] (82) + [Space] (128) + [Send] (96), gap 6 -> 318 centered at 74
-    RU->kbd.keys[k++] = (kbd_key_t){ 74.0f,  298.0f, 82.0f,  56.0f, 0, 3 };
-    RU->kbd.keys[k++] = (kbd_key_t){ 162.0f, 298.0f, 128.0f, 56.0f, ' ', 4 };
-    RU->kbd.keys[k++] = (kbd_key_t){ 296.0f, 298.0f, 96.0f,  56.0f, 0, 5 };
+    RU->kbd.keys[k++] = (kbd_key_t){ 367.5f, 238.0f, 48.0f, 52.0f, { 0 }, 2 };
+    // Row 3: [123/abc] (64) + [AR/EN] (54) + [Space] (112) + [Send] (80), gap 4
+    RU->kbd.keys[k++] = (kbd_key_t){ 72.0f,  298.0f, 64.0f,  56.0f, { 0 }, 3 };
+    RU->kbd.keys[k++] = (kbd_key_t){ 140.0f, 298.0f, 54.0f,  56.0f, { 0 }, 6 };
+    RU->kbd.keys[k++] = (kbd_key_t){ 198.0f, 298.0f, 112.0f, 56.0f, { ' ', 0 }, 4 };
+    RU->kbd.keys[k++] = (kbd_key_t){ 314.0f, 298.0f, 80.0f,  56.0f, { 0 }, 5 };
     RU->kbd.nkeys = k;
 }
 
@@ -260,6 +332,7 @@ static void kbd_enter(void)
     RU->kbd.mode = 0;
     RU->kbd.shift = 0;
     RU->kbd.sym_page = 0;
+    RU->kbd.lang = 0;
     RU->kbd.down_key = -1;
     kbd_build_keys();
 }
@@ -279,12 +352,19 @@ static void kbd_draw(const fig_xf_t *f, float a)
     // Preview pill
     fig_rrect(f, 88.0f, 62.0f, 290.0f, 50.0f, 25.0f, th->surfaceContainer, a);
     if (RU->kbd.len > 0) {
-        int off = RU->kbd.len > 22 ? RU->kbd.len - 22 : 0;
-        char show[28];
-        snprintf(show, sizeof show, "%s_", RU->kbd.text + off);
-        fig_text(&FIG_TYPE_BODY_MEDIUM, show, f, 106.0f, 74.0f, th->onSurface, a);
+        bool has_ar = fig_arabic_has(RU->kbd.text, RU->kbd.text + RU->kbd.len);
+        if (has_ar) {
+            const fig_text_layer_t *tl = fig_text_layer(&FIG_TYPE_BODY_MEDIUM, RU->kbd.text, 254, 1, FIG_TEXT_RIGHT);
+            if (tl) fig_layer(tl, f, 88.0f + 272.0f - tl->box_w, 74.0f, th->onSurface, a);
+        } else {
+            int off = RU->kbd.len > 22 ? RU->kbd.len - 22 : 0;
+            char show[28];
+            snprintf(show, sizeof show, "%s_", RU->kbd.text + off);
+            fig_text(&FIG_TYPE_BODY_MEDIUM, show, f, 106.0f, 74.0f, th->onSurface, a);
+        }
     } else {
-        fig_text(&FIG_TYPE_BODY_MEDIUM, "Type a reply...", f, 106.0f, 74.0f, th->onSurfaceVariant, a * 0.8f);
+        fig_text(&FIG_TYPE_BODY_MEDIUM, RU->kbd.lang ? "\xD8\xA7\xD9\x83\xD8\xAA\xD8\xA8 \xD8\xB1\xD8\xAF\xD8\xA7\xD9\x8B..." : "Type a reply...",
+                 f, 106.0f, 74.0f, th->onSurfaceVariant, a * 0.8f);
     }
 
     for (int i = 0; i < RU->kbd.nkeys; i++) {
@@ -296,6 +376,8 @@ static void kbd_draw(const fig_xf_t *f, float a)
             bg = th->primaryContainer; fg = th->onPrimaryContainer;
         } else if (k->kind == 3 && RU->kbd.mode == 1) {
             bg = th->primaryContainer; fg = th->onPrimaryContainer;
+        } else if (k->kind == 6 && RU->kbd.lang == 1) {
+            bg = th->primaryContainer; fg = th->onPrimaryContainer;
         } else if (k->kind == 5) {
             if (RU->kbd.len > 0) { bg = th->primary; fg = th->onPrimary; }
             else { bg = th->surfaceContainer; fg = th->onSurfaceVariant; }
@@ -304,23 +386,26 @@ static void kbd_draw(const fig_xf_t *f, float a)
         float r = k->kind >= 3 ? 26.0f : 12.0f;
         fig_rrect(f, k->x, k->y, k->w, k->h, r, bg, a);
 
-        char s[8] = { 0 };
         if (k->kind == 0) {
-            s[0] = k->ch;
-            draw_text_center(&FIG_TYPE_TITLE_MEDIUM, s, f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
+            draw_text_center(&FIG_TYPE_TITLE_MEDIUM, k->utf8, f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
         } else if (k->kind == 1) {
-            const char *lbl = RU->kbd.mode ? (RU->kbd.sym_page ? "2/2" : "1/2") : (RU->kbd.shift ? "AA" : "Aa");
+            const char *lbl = (RU->kbd.mode || RU->kbd.lang)
+                ? ((RU->kbd.mode ? RU->kbd.sym_page : RU->kbd.shift) ? "2/2" : "1/2")
+                : (RU->kbd.shift ? "AA" : "Aa");
             draw_text_center(&FIG_TYPE_LABEL_SMALL, lbl, f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
         } else if (k->kind == 2) {
             fig_icon(f, FIG_ICON_BACKSPACE, k->x + k->w * 0.5f, k->y + k->h * 0.5f, 22, fg, a);
         } else if (k->kind == 3) {
-            draw_text_center(&FIG_TYPE_BODY_SMALL, RU->kbd.mode ? "abc" : "123",
+            draw_text_center(&FIG_TYPE_LABEL_SMALL, RU->kbd.mode ? "abc" : "123",
                              f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
         } else if (k->kind == 4) {
             draw_text_center(&FIG_TYPE_BODY_SMALL, "Space",
                              f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
         } else if (k->kind == 5) {
-            draw_text_center(&FIG_TYPE_BODY_SMALL, "Send",
+            draw_text_center(&FIG_TYPE_LABEL_SMALL, "Send",
+                             f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
+        } else if (k->kind == 6) {
+            draw_text_center(&FIG_TYPE_LABEL_SMALL, RU->kbd.lang ? "EN" : "AR",
                              f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
         }
     }
@@ -339,8 +424,10 @@ static void kbd_tap(float x, float y)
     if (i < 0) return;
     const kbd_key_t *k = &RU->kbd.keys[i];
     if (k->kind == 0) {
-        if (RU->kbd.len < REPLY_TEXT_MAX) {
-            RU->kbd.text[RU->kbd.len++] = k->ch;
+        size_t sl = strlen(k->utf8);
+        if (sl > 0 && RU->kbd.len + (int)sl <= REPLY_TEXT_MAX) {
+            memcpy(RU->kbd.text + RU->kbd.len, k->utf8, sl);
+            RU->kbd.len += (int)sl;
             RU->kbd.text[RU->kbd.len] = 0;
             fig_sfx(FIG_SFX_CLICK);
         }
@@ -351,12 +438,21 @@ static void kbd_tap(float x, float y)
         fig_sfx(FIG_SFX_CLICK);
     } else if (k->kind == 2) {
         if (RU->kbd.len > 0) {
-            RU->kbd.text[--RU->kbd.len] = 0;
+            while (RU->kbd.len > 0 && ((uint8_t)RU->kbd.text[RU->kbd.len - 1] & 0xC0u) == 0x80u)
+                RU->kbd.len--;
+            if (RU->kbd.len > 0) RU->kbd.len--;
+            RU->kbd.text[RU->kbd.len] = 0;
             fig_sfx(FIG_SFX_CLICK);
         }
     } else if (k->kind == 3) {
         RU->kbd.mode ^= 1;
         if (RU->kbd.mode) RU->kbd.sym_page = 0;
+        kbd_build_keys();
+        fig_sfx(FIG_SFX_CLICK);
+    } else if (k->kind == 6) {
+        RU->kbd.lang ^= 1;
+        RU->kbd.mode = 0;
+        RU->kbd.shift = 0;
         kbd_build_keys();
         fig_sfx(FIG_SFX_CLICK);
     } else if (k->kind == 4) {
@@ -596,8 +692,14 @@ static const fig_screen_t FIG_SCREEN_REPLY = {
     .drag = reply_drag,
 };
 
-static const char *read_edge(int *icon, bool *enabled) { *icon = FIG_ICON_EDIT; *enabled = true; return "Reply"; }
-static void read_reply_open(void) { fig_sfx(FIG_SFX_CLICK); fig_nav_push(&FIG_SCREEN_REPLY, FIG_ENTER_PUSH); }
+static const char *read_edge(int *icon, bool *enabled)
+{
+    if (!readReplyable) return NULL;
+    *icon = FIG_ICON_EDIT;
+    *enabled = true;
+    return "Reply";
+}
+static void read_reply_open(void) { if (readReplyable) { fig_sfx(FIG_SFX_CLICK); fig_nav_push(&FIG_SCREEN_REPLY, FIG_ENTER_PUSH); } }
 
 static void read_header(fig_textview_t *tv, const fig_xf_t *f, float a, float y)
 {
@@ -608,16 +710,20 @@ static void read_header(fig_textview_t *tv, const fig_xf_t *f, float a, float y)
 static void read_raw(bool on, float x, float y, double t)
 {
     static bool down_in_reply;
-    if (on && !down_in_reply && x >= 110 && x <= 356 && y >= 368) {
-        down_in_reply = true;
-        return;
-    }
-    if (!on && down_in_reply) {
+    if (readReplyable) {
+        if (on && !down_in_reply && x >= 110 && x <= 356 && y >= 368) {
+            down_in_reply = true;
+            return;
+        }
+        if (!on && down_in_reply) {
+            down_in_reply = false;
+            if (x >= 110 && x <= 356 && y >= 368) { read_reply_open(); return; }
+            return;
+        }
+        if (down_in_reply) return;
+    } else {
         down_in_reply = false;
-        if (x >= 110 && x <= 356 && y >= 368) { read_reply_open(); return; }
-        return;
     }
-    if (down_in_reply) return;
     fig_textview_touch(TV, on, x, y, t);
 }
 static void read_step(float dt) { fig_textview_step(TV, dt); }
@@ -625,7 +731,7 @@ static void read_draw(const fig_xf_t *f, float a) { fig_textview_draw(TV, f, a);
 static const fig_screen_t READ = { .name = "notification", .step = read_step, .draw = read_draw, .raw = read_raw,
                                    .edge_action = read_edge, .edge_tap = read_reply_open };
 
-static void read_note(const fig_note_t *n)
+static void read_note(const fig_note_t *n, bool explicit_replyable)
 {
     if (!TV) {
         TV = fig_textview_alloc(NULL);
@@ -635,6 +741,7 @@ static void read_note(const fig_note_t *n)
     char when[16], s[sizeof n->title + sizeof n->text + 1];
     fig_note_when(n, when, sizeof when);
     readApp = n->app;
+    readReplyable = note_is_replyable(n, explicit_replyable);
     uint32_t h = 2166136261u;
     h = fnv_str(h, n->title);
     h = fnv_str(h, n->text);
@@ -653,7 +760,7 @@ static void run_tap(const fig_app_t *app, void (*tap)(void *), void *arg)
 void fig_note_open(int i)
 {
     if (i < 0 || i >= nrecs) return;
-    if (!recs[i].tap && !(recs[i].n.app && recs[i].n.app->on_open)) { read_note(&recs[i].n); return; }
+    if (!recs[i].tap && !(recs[i].n.app && recs[i].n.app->on_open)) { read_note(&recs[i].n, recs[i].replyable); return; }
     rec_t r = recs[i];                                         // a copy: the tap may notify again
     static uint8_t data[32];                                   // the data the tap is handed lives here meanwhile
     memcpy(data, r.data, sizeof data);
