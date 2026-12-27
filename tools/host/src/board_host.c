@@ -70,6 +70,100 @@ int board_phone_assistant(void)
     return FIG_OK;
 }
 
+static bool host_media_playing = true;
+static int host_media_qidx = -1;
+static const board_media_item_t HOST_QUEUE[4] = {
+    { "\xD8\xAA\xD9\x85\xD9\x84\xD9\x8A \xD9\x85\xD8\xB9\xD8\xA7\xD9\x83", "\xD8\xB9\xD9\x85\xD8\xB1\xD9\x88 \xD8\xAF\xD9\x8A\xD8\xA7\xD8\xA8" }, // تملي معاك / عمرو دياب
+    { "Midnight City", "M83" },
+    { "Starboy", "The Weeknd" },
+    { "Lose Yourself", "Eminem" },
+};
+int board_media_r1_cmd(uint8_t cmd, uint8_t arg)
+{
+    printf("@R1M cmd=%u arg=%u\n", (unsigned)cmd, (unsigned)arg);
+    if (cmd == FIG_MEDIA_PLAY) host_media_playing = true;
+    else if (cmd == FIG_MEDIA_PAUSE) host_media_playing = false;
+    else if (cmd == 7 && arg < 4) { host_media_qidx = arg; host_media_playing = true; }
+    else if (cmd == FIG_MEDIA_NEXT) { host_media_qidx = (host_media_qidx + 1) % 4; host_media_playing = true; }
+    else if (cmd == FIG_MEDIA_PREVIOUS) { host_media_qidx = host_media_qidx <= 0 ? 3 : host_media_qidx - 1; host_media_playing = true; }
+    return FIG_OK;
+}
+int board_media_queue(board_media_item_t *out, int max_n)
+{
+    if (!out || max_n <= 0) return 0;
+    int n = max_n < 4 ? max_n : 4;
+    memcpy(out, HOST_QUEUE, (size_t)n * sizeof *out);
+    return n;
+}
+bool board_media_r1_now(fig_media_t *out)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof *out);
+    out->available = true;
+    out->playing = host_media_playing;
+    if (host_media_qidx >= 0 && host_media_qidx < 4) {
+        snprintf(out->title, sizeof out->title, "%s", HOST_QUEUE[host_media_qidx].title);
+        snprintf(out->artist, sizeof out->artist, "%s", HOST_QUEUE[host_media_qidx].artist);
+    } else {
+        snprintf(out->title, sizeof out->title, "%s", "Blinding Lights");
+        snprintf(out->artist, sizeof out->artist, "%s", "The Weeknd");
+    }
+    return true;
+}
+
+static const board_contact_t HOST_FAVS[4] = {
+    { "\xD8\xA3\xD8\xAD\xD9\x85\xD8\xAF", "+201001234567" }, // أحمد
+    { "Mom", "+201009876543" },
+    { "Omar", "+201112223344" },
+    { "Work", "+201223334455" },
+};
+int board_dial(const char *number)
+{
+    if (!number || !number[0]) return FIG_ERR_ARG;
+    printf("@R1D dial=%s\n", number);
+    return FIG_OK;
+}
+int board_contacts_get(board_contact_t *out, int max_n)
+{
+    if (!out || max_n <= 0) return 0;
+    int n = max_n < 4 ? max_n : 4;
+    memcpy(out, HOST_FAVS, (size_t)n * sizeof *out);
+    return n;
+}
+int board_contacts_req_sync(void)
+{
+    printf("@R1D sync\n");
+    return FIG_OK;
+}
+
+static bool host_legacy_cleaned = false;
+bool board_nand_scan(board_nand_info_t *out)
+{
+    if (!out) return false;
+    out->total_kb = 16384;
+    if (host_legacy_cleaned) {
+        out->free_kb = 9832;
+        out->legacy_count = 0;
+        out->legacy_kb = 0;
+    } else {
+        out->free_kb = 9420;
+        out->legacy_count = 3;
+        out->legacy_kb = 412;
+    }
+    return true;
+}
+int board_nand_clean_legacy(uint32_t *freed_kb)
+{
+    if (host_legacy_cleaned) {
+        if (freed_kb) *freed_kb = 0;
+        return 0;
+    }
+    host_legacy_cleaned = true;
+    if (freed_kb) *freed_kb = 412;
+    printf("@NAND clean count=3 freed_kb=412\n");
+    return 3;
+}
+
 bool board_mem_stats(board_mem_stats_t *out)
 {
     if (!out) return false;

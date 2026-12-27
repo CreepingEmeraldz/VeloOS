@@ -5,6 +5,8 @@ Handles:
   - R1Q -> LLM (Gemini / OpenAI / Anthropic / mock) -> chunked R1A replies (<= 122 B UTF-8 payload/packet).
   - R1R -> logs incoming notification quick replies and sends R1R ACK packet.
   - R1G -> triggers paired Android phone voice assistant / Gemini (optional ACK).
+  - R1M -> media control commands + Now Playing / Spotify Queue updates.
+  - R1D -> dialer calls + Favorites contact sync.
 
 Usage:
   python tools/r1_ai_bridge.py --mock
@@ -81,6 +83,35 @@ def parse_r1g(data: bytes) -> int | None:
 
 def build_r1g_ack(status: int = 1) -> bytes:
     return b"R1G" + bytes([status & 0xFF])
+
+
+def parse_r1m(data: bytes) -> tuple[int, int] | None:
+    if len(data) < 5 or data[:3] != b"R1M":
+        return None
+    return data[3], data[4]
+
+
+def build_r1m_now(playing: bool, title: str, artist: str) -> bytes:
+    payload = f"{title}|{artist}".encode("utf-8")[: MSG_MAX - 5]
+    return b"R1M" + bytes([0x10, 1 if playing else 0]) + payload
+
+
+def build_r1m_queue_item(idx: int, total: int, title: str, artist: str) -> bytes:
+    payload = f"{title}|{artist}".encode("utf-8")[: MSG_MAX - 6]
+    return b"R1M" + bytes([0x11, idx & 0xFF, total & 0xFF]) + payload
+
+
+def parse_r1d(data: bytes) -> tuple[int, str] | None:
+    if len(data) < 4 or data[:3] != b"R1D":
+        return None
+    op = data[3]
+    val = data[4:].decode("utf-8", errors="replace").strip() if op == 0x01 else ""
+    return op, val
+
+
+def build_r1d_contact(idx: int, total: int, name: str, number: str) -> bytes:
+    payload = f"{name}|{number}".encode("utf-8")[: MSG_MAX - 6]
+    return b"R1D" + bytes([0x10, idx & 0xFF, total & 0xFF]) + payload
 
 
 def _post_json(url: str, body: dict, headers: dict[str, str], timeout: float = 12.0) -> dict:
@@ -175,6 +206,23 @@ def run_mock() -> int:
     assert g_flags == 0
     g_ack = build_r1g_ack(status=1)
     print(f"RX R1G flags={g_flags} (trigger phone Gemini/VOICE_COMMAND) -> TX ACK {len(g_ack)} B")
+
+    sample_r1m = b"R1M\x07\x00"
+    parsed_m = parse_r1m(sample_r1m)
+    assert parsed_m == (7, 0)
+    m_now = build_r1m_now(True, "تملي معاك", "عمرو دياب")
+    m_q = build_r1m_queue_item(0, 2, "تملي معاك", "عمرو دياب")
+    assert len(m_now) <= MSG_MAX and len(m_q) <= MSG_MAX
+    print(f"RX R1M cmd={parsed_m[0]} arg={parsed_m[1]} -> TX now={len(m_now)} B queue={len(m_q)} B")
+
+    sample_r1d = b"R1D\x01+201001234567"
+    parsed_d = parse_r1d(sample_r1d)
+    assert parsed_d == (1, "+201001234567")
+    d_sync = parse_r1d(b"R1D\x02")
+    assert d_sync == (2, "")
+    d_fav = build_r1d_contact(0, 2, "أحمد", "+201001234567")
+    assert len(d_fav) <= MSG_MAX
+    print(f"RX R1D dial={parsed_d[1]!r} sync={d_sync[0]} -> TX fav={len(d_fav)} B")
     print("OK")
     return 0
 
@@ -220,6 +268,15 @@ async def run_ble(address: str | None, hci_port: int | None) -> int:
                     continue
                 print(f"[R1G] flags={g_flags} -> trigger Android VOICE_COMMAND / Gemini")
                 await channel.send(s, build_r1g_ack(status=1))
+            elif raw.startswith(b"R1M"):
+                parsed_m = parse_r1m(raw)
+                if parsed_m:
+                    print(f"[R1M] cmd={parsed_m[0]} arg={parsed_m[1]}")
+            elif raw.startswith(b"R1D"):
+                parsed_d = parse_r1d(raw)
+                if parsed_d:
+                    op, val = parsed_d
+                    print(f"[R1D] op={op} val={val!r}")
 
 
 def main() -> int:

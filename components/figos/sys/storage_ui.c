@@ -22,7 +22,7 @@
 #define MAXROWS 48
 
 enum { K_BUTTON, K_SUB, K_NOTE };
-enum { A_NONE, A_FLUSH_TEXT, A_UNLOAD_WASM, A_RECENTS, A_GC_STORE, A_WASM_UNINSTALL, A_CLEAR_APP };
+enum { A_NONE, A_FLUSH_TEXT, A_UNLOAD_WASM, A_RECENTS, A_GC_STORE, A_CLEAN_LEGACY, A_WASM_UNINSTALL, A_CLEAR_APP };
 extern const fig_screen_t FIG_SCREEN_RECENTS;
 
 typedef struct {
@@ -38,6 +38,9 @@ typedef struct {
     const fig_app_t *pending_app;
     uint32_t sysrec_kb;
     bool sysrec_checked;
+    board_nand_info_t nand;
+    bool nand_ok;
+    char clean_msg[64];
     int n;
 } st_ui_t;
 
@@ -179,6 +182,21 @@ static void rebuild(void)
     add_row(U, K_BUTTON, "Recovery (FREC)", sub, FIG_ICON_LOCK, A_NONE, NULL);
     add_row(U, K_BUTTON, "System & OTA", "Protected (S.pkg, S.dat, NOR)", FIG_ICON_LOCK, A_NONE, NULL);
 
+    U->nand_ok = board_nand_scan(&U->nand);
+    if (U->nand_ok) {
+        if (U->nand.total_kb > 0) {
+            snprintf(sub, sizeof sub, "%lu / %lu KB free", (unsigned long)U->nand.free_kb, (unsigned long)U->nand.total_kb);
+            add_row(U, K_BUTTON, "NAND storage", sub, FIG_ICON_INFO, A_NONE, NULL);
+        }
+        if (U->nand.legacy_count > 0) {
+            snprintf(sub, sizeof sub, "%lu files \xC2\xB7 %lu KB reclaimable",
+                     (unsigned long)U->nand.legacy_count, (unsigned long)U->nand.legacy_kb);
+            add_row(U, K_BUTTON, "Clean legacy files", sub, FIG_ICON_CLOSE, A_CLEAN_LEGACY, NULL);
+        } else {
+            add_row(U, K_BUTTON, "Clean legacy files", "No legacy files found", FIG_ICON_CHECK, A_NONE, NULL);
+        }
+    }
+
     // ----- Installed WASM app slots -----
     int wn = fig__wasm_list(U->wasm, FIG_WASM_MAX);
     snprintf(lbl, sizeof lbl, "WASM apps (%d / %d)", wn, FIG_WASM_MAX);
@@ -245,6 +263,24 @@ static void do_gc_store(void *ctx)
     refresh_list();
 }
 
+static void do_clean_legacy(void *ctx)
+{
+    (void)ctx;
+    if (!U) return;
+    uint32_t freed = 0;
+    int del = board_nand_clean_legacy(&freed);
+    refresh_list();
+    if (del > 0) {
+        snprintf(U->clean_msg, sizeof U->clean_msg, "Freed %lu KB (%d files)", (unsigned long)freed, del);
+        fig_confirm_show(true, U->clean_msg, NULL);
+    } else if (del == 0) {
+        fig_confirm_show(true, "No legacy files found", NULL);
+    } else {
+        fig_alert_open(&(fig_alert_t){ .icon = FIG_ICON_CLOSE, .title = "Cleanup unavailable",
+            .text = "Could not scan /NAND:/wp2apps/.", .dismiss_only = true });
+    }
+}
+
 static void do_wasm_uninstall(void *ctx)
 {
     (void)ctx;
@@ -304,6 +340,11 @@ static void storage_tap(float x, float y)
         fig_alert_open(&(fig_alert_t){ .icon = FIG_ICON_REFRESH, .title = "Compact app store?",
             .text = "Reclaims deleted space in FSTORE.bin. App data and settings stay safe.",
             .on_confirm = do_gc_store });
+        break;
+    case A_CLEAN_LEGACY:
+        fig_alert_open(&(fig_alert_t){ .icon = FIG_ICON_CLOSE, .title = "Clean legacy files?",
+            .text = "Removes unknown old files in /wp2apps/. S.pkg, S.dat, FSTORE, FREC and W.pkg stay protected.",
+            .on_confirm = do_clean_legacy });
         break;
     case A_WASM_UNINSTALL:
         snprintf(U->pending_id, sizeof U->pending_id, "%s", U->id[i]);

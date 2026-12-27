@@ -312,6 +312,9 @@ static int display_fill(void)
                                      .sub = "Adjust to ambient light",
                                      .trailing = autoBright ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF };
     }
+    Dsp.b[n++] = (fig_button_t){ .icon = -1, .label = "Tiles",
+                                 .sub = "Enable or hide home tiles",
+                                 .trailing = FIG_TRAIL_NONE };
     return n;
 }
 static void display_enter(void)
@@ -356,6 +359,12 @@ static void display_tap(float x, float y)
     if (i == rowAuto && autoBright >= 0) {
         fig_sfx(FIG_SFX_CLICK);
         autoBright = (int8_t)board_autobright_set(!autoBright);
+        return;
+    }
+    if (i >= ROW_EXTRA && i < Dsp.L.n && Dsp.b[i].label && !strcmp(Dsp.b[i].label, "Tiles")) {
+        extern const fig_screen_t FIG_SCREEN_TILES;
+        fig_sfx(FIG_SFX_CLICK);
+        fig_nav_push(&FIG_SCREEN_TILES, FIG_ENTER_PUSH);
         return;
     }
     if (i < ROW_OFF || i >= ROW_OFF + NOFF) return;

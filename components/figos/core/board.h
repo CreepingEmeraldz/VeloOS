@@ -41,6 +41,17 @@ typedef struct {
     uint32_t largest_kb;   // largest free block or unclaimed tail (KB)
 } board_mem_stats_t;
 bool board_mem_stats(board_mem_stats_t *out);
+typedef struct {
+    uint32_t total_kb;      // /NAND: total capacity (KB), 0 if unavailable
+    uint32_t free_kb;       // /NAND: free space (KB)
+    uint32_t legacy_count;  // count of non-whitelisted legacy files in /NAND:/wp2apps/
+    uint32_t legacy_kb;     // reclaimable KB across legacy files
+} board_nand_info_t;
+/// Inspect /NAND: capacity and scan /NAND:/wp2apps/ for legacy files (false if unsupported).
+bool board_nand_scan(board_nand_info_t *out);
+/// Safely delete ONLY non-whitelisted legacy regular files in /NAND:/wp2apps/.
+/// Returns count deleted (>= 0) and writes freed KB to *freed_kb (if non-NULL); < 0 if unsupported.
+int board_nand_clean_legacy(uint32_t *freed_kb);
 /// The knob (a rotary encoder): detents turned since the last call, clockwise positive; 0 without one.
 int board_knob_take(void);
 /// The knob's own press (the CrowPanel's knob is also a button; the OS reads it as the top button: board_top).
@@ -154,6 +165,22 @@ int board_autobright_get(void);
 int board_autobright_set(bool on);
 bool board_media(fig_media_t *out);
 bool board_media_cmd(fig_media_cmd_t cmd);
+typedef struct {
+    char title[48];
+    char artist[40];
+} board_media_item_t;
+/// Companion media control/queue (R1M): cmd 1..6 = Play/Pause/Prev/Next/Vol+/Vol-, 7 = play queue idx `arg`, 8 = refresh.
+int board_media_r1_cmd(uint8_t cmd, uint8_t arg);
+int board_media_queue(board_media_item_t *out, int max_n);
+bool board_media_r1_now(fig_media_t *out);
+typedef struct {
+    char name[36];
+    char number[24];
+} board_contact_t;
+/// Companion dialer & favorites (R1D): dial a phone number over BLE companion, read synced favorites, or request sync.
+int board_dial(const char *number);
+int board_contacts_get(board_contact_t *out, int max_n);
+int board_contacts_req_sync(void);
 bool board_weather(fig_weather_t *out);
 /// The motor at strength 0…1 for ms, then off by itself (the board turns it off, even with figOS paused).
 void board_vibrate(float strength, int ms);

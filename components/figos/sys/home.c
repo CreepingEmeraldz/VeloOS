@@ -24,9 +24,11 @@
 #include "fig_notify.h"
 #include "figos.h"
 #include "fig_list.h"
+#include "fig_store_int.h"
 #include "net.h"
 #include "settings.h"
 #include "shapes.h"
+#include "store.h"
 #include "widgets.h"
 
 #define C 233.0f
@@ -62,29 +64,103 @@ static struct {
 } P = { .page = FIG_PAGE_FACE, .swipe = -1 };
 static bool inited;
 
+#define TILE_SLOTS 8                  // the pages whose app the user may choose; later ones keep their own
+#define TILES_NS "figos.tiles"
+typedef struct {
+    char slot[TILE_SLOTS][FIG_APP_ID_MAX + 1]; // settings "tile.N", the app chosen for page N ("": its own)
+    char off[128];                             // comma-separated disabled tile app IDs (FSTORE "figos.tiles"/"off")
+} tiles_cfg_t;
+static tiles_cfg_t *TC;                        // PSRAM (same 4 B .bss as before)
+
+static bool tile_enabled(const char *id)
+{
+    if (!id || !id[0] || !TC || !TC->off[0]) return true;
+    size_t len = strlen(id);
+    const char *p = TC->off;
+    while (*p) {
+        const char *c = strchr(p, ',');
+        size_t tl = c ? (size_t)(c - p) : strlen(p);
+        if (tl == len && !memcmp(p, id, len)) return false;
+        if (!c) break;
+        p = c + 1;
+    }
+    return true;
+}
+
+static void tiles_save_off(void)
+{
+    struct fstore *st = fig__store();
+    if (!st || !TC) return;
+    fstore_op_t op = { TC->off[0] ? FSTORE_PUT : FSTORE_DEL, "off", TC->off, (uint32_t)strlen(TC->off) };
+    fstore_commit(st, TILES_NS, 4096, &op, 1);
+}
+
+static void tile_toggle(const char *id)
+{
+    if (!TC || !id || !id[0]) return;
+    char next[128];
+    next[0] = 0;
+    size_t len = strlen(id), o = 0;
+    bool was_off = false;
+    const char *p = TC->off;
+    while (*p) {
+        const char *c = strchr(p, ',');
+        size_t tl = c ? (size_t)(c - p) : strlen(p);
+        if (tl == len && !memcmp(p, id, len)) {
+            was_off = true;
+        } else if (tl > 0 && o + tl + 2 < sizeof next) {
+            if (o > 0) next[o++] = ',';
+            memcpy(next + o, p, tl);
+            o += tl;
+            next[o] = 0;
+        }
+        if (!c) break;
+        p = c + 1;
+    }
+    if (!was_off && o + len + 2 < sizeof next) {
+        if (o > 0) next[o++] = ',';
+        memcpy(next + o, id, len);
+        o += len;
+        next[o] = 0;
+    }
+    memcpy(TC->off, next, sizeof TC->off);
+    tiles_save_off();
+}
+
 static int ntiles(void)
 {
     int n = 0;
-    for (int i = 0; i < fig_app_count(); i++) { const fig_app_t *a = fig_app_at(i); if (a->tile && a->tile->draw) n++; }
+    for (int i = 0; i < fig_app_count(); i++) {
+        const fig_app_t *a = fig_app_at(i);
+        if (a->tile && a->tile->draw && tile_enabled(a->id)) n++;
+    }
     return n;
 }
-#define TILE_SLOTS 8                  // the pages whose app the user may choose; later ones keep their own
-static char (*tileId)[FIG_APP_ID_MAX + 1];   // [TILE_SLOTS], PSRAM: settings "tile.N", the app chosen for page N ("": its own)
 static void tiles_load(void)
 {
-    if (!tileId) tileId = heap_caps_calloc(TILE_SLOTS, sizeof *tileId, MALLOC_CAP_SPIRAM);
-    if (!tileId) return;
+    if (!TC) TC = heap_caps_calloc(1, sizeof *TC, MALLOC_CAP_SPIRAM);
+    if (!TC) return;
     for (int k = 0; k < TILE_SLOTS; k++) {
         char key[16];
         snprintf(key, sizeof key, "tile.%d", k);
-        if (!settings_get(key, tileId[k], sizeof tileId[k])) tileId[k][0] = 0;
+        if (!settings_get(key, TC->slot[k], sizeof TC->slot[k])) TC->slot[k][0] = 0;
+    }
+    TC->off[0] = 0;
+    struct fstore *st = fig__store();
+    if (st) {
+        int n = fstore_get(st, TILES_NS, "off", TC->off, (int)sizeof TC->off - 1);
+        if (n > 0) TC->off[n] = 0;
+        else TC->off[0] = 0;
     }
 }
 static const fig_app_t *tile_app(int k)
 {
-    if (tileId && k >= 0 && k < TILE_SLOTS && tileId[k][0])               // the user's (gone since: the page's own again)
-        for (int i = 0; i < fig_app_count(); i++) if (!strcmp(fig_app_at(i)->id, tileId[k])) return fig_app_at(i);
-    for (int i = 0; i < fig_app_count(); i++) { const fig_app_t *a = fig_app_at(i); if (a->tile && a->tile->draw && k-- == 0) return a; }
+    if (TC && k >= 0 && k < TILE_SLOTS && TC->slot[k][0])               // the user's (gone since: the page's own again)
+        for (int i = 0; i < fig_app_count(); i++) if (!strcmp(fig_app_at(i)->id, TC->slot[k])) return fig_app_at(i);
+    for (int i = 0; i < fig_app_count(); i++) {
+        const fig_app_t *a = fig_app_at(i);
+        if (a->tile && a->tile->draw && tile_enabled(a->id) && k-- == 0) return a;
+    }
     return NULL;
 }
 static int npages(void) { return 2 + ntiles(); }
@@ -379,6 +455,68 @@ static void pick_tap(float x, float y)
 static bool pick_drag(int phase, int axis, float dx, float dy, float v) { return TL ? fig_list_drag(TL, phase, axis, dy) : false; }
 static const fig_screen_t TILE_APP = { .name = "tile app", .time = true, .enter = pick_enter, .step = pick_step, .draw = pick_draw,
                                        .press = pick_press, .tap = pick_tap, .drag = pick_drag };
+
+// ----- Settings › Display › Tiles: enable or hide home live tiles (reuses TL and TC, 0 B .bss) -----
+static const fig_app_t *mgr_app(int row)
+{
+    for (int i = 0; i < fig_app_count(); i++) {
+        const fig_app_t *a = fig_app_at(i);
+        if (a->tile && a->tile->draw && --row == 0) return a;
+    }
+    return NULL;
+}
+static fig_button_t mgr_row(const fig_app_t *app)
+{
+    bool on = app && tile_enabled(app->id);
+    return (fig_button_t){
+        .icon = -1, .draw_avatar = pick_avatar, .ctx = (void *)app,
+        .label = app ? app->name : "Tile",
+        .kind = on ? FIG_BTN_TONAL : FIG_BTN_CONTAINER,
+        .trailing = on ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF,
+    };
+}
+static void mgr_item(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, float h, float r, bool pressed)
+{
+    (void)L;
+    if (i == 0) { fig_list_header(f, a, "Tiles", w / 2, 32); return; }
+    const fig_app_t *app = mgr_app(i);
+    if (!app) return;
+    fig_button_t b = mgr_row(app);
+    fig_button_draw(f, a, &b, 0, 0, w, h, r, 1, pressed);
+}
+static void mgr_enter(void)
+{
+    init();
+    if (!TL) TL = fig_list_alloc();
+    if (!TL) return;
+    fig_button_t b = mgr_row(NULL);
+    TL->n = 1; TL->h[0] = FIG_LIST_HEADER_H; TL->w[0] = FIG_LIST_HEADER_W; TL->r0[0] = 0;
+    for (int i = 0; i < fig_app_count() && TL->n < FIG_LIST_MAX; i++) {
+        const fig_app_t *a = fig_app_at(i);
+        if (!a->tile || !a->tile->draw) continue;
+        TL->h[TL->n] = (int16_t)fig_button_height(&b, FIG_ROW_W);
+        TL->w[TL->n] = FIG_ROW_W;
+        TL->r0[TL->n] = FIG_RADIUS_L;
+        TL->n++;
+    }
+    TL->draw = mgr_item;
+    fig_list_reset(TL, FIG_LIST_PAD_TOP, FIG_LIST_PAD_BOTTOM, false);
+}
+static void mgr_step(float dt) { if (TL) fig_list_step(TL, dt); }
+static void mgr_draw(const fig_xf_t *f, float a) { if (TL) fig_list_draw(TL, f, a); }
+static void mgr_press(float x, float y, bool down) { if (TL) { fig_list_press(TL, x, y, down); if (TL->pressed == 0) TL->pressed = -1; } }
+static void mgr_tap(float x, float y)
+{
+    int i = TL ? fig_list_hit(TL, x, y) : -1;
+    const fig_app_t *app = i >= 1 ? mgr_app(i) : NULL;
+    if (!app) return;
+    tile_toggle(app->id);
+    fig_sfx(FIG_SFX_CLICK);
+    if (fig__home_page() > npages() - 1) go_page(npages() - 1, true);
+}
+static bool mgr_drag(int phase, int axis, float dx, float dy, float v) { return TL ? fig_list_drag(TL, phase, axis, dy) : false; }
+const fig_screen_t FIG_SCREEN_TILES = { .name = "tiles", .time = true, .enter = mgr_enter, .step = mgr_step, .draw = mgr_draw,
+                                        .press = mgr_press, .tap = mgr_tap, .drag = mgr_drag };
 
 // ----- the screen -----
 

@@ -277,6 +277,263 @@ int board_phone_assistant(void)
     return board_phone_rpc(pkt, (int)sizeof pkt);
 }
 
+// ----- Companion R1M (media/queue) and R1D (dialer/favorites) cache in PSRAM (4 B .bss) -----
+#define WP2_QUEUE_MAX 8
+#define WP2_FAV_MAX 12
+struct wp2_r1_ext {
+    fig_media_t media_now;
+    bool media_has;
+    board_media_item_t queue[WP2_QUEUE_MAX];
+    int queue_n;
+    board_contact_t favs[WP2_FAV_MAX];
+    int favs_n;
+};
+static struct wp2_r1_ext *r1_ext;
+
+static struct wp2_r1_ext *r1_ext_get(void)
+{
+    if (!r1_ext) r1_ext = heap_caps_calloc(1, sizeof *r1_ext, MALLOC_CAP_SPIRAM);
+    return r1_ext;
+}
+
+static void r1_split_pair(const char *src, int len, char *a, size_t acap, char *b, size_t bcap)
+{
+    const char *bar = NULL;
+    for (int i = 0; i < len; i++) {
+        if (src[i] == '|') { bar = src + i; break; }
+    }
+    int alen = bar ? (int)(bar - src) : len;
+    if (alen < 0) alen = 0;
+    if ((size_t)alen >= acap) alen = (int)acap - 1;
+    memcpy(a, src, (size_t)alen);
+    a[alen] = 0;
+    utf8_cut(a, acap);
+    if (bar) {
+        int blen = len - (int)(bar + 1 - src);
+        if (blen < 0) blen = 0;
+        if ((size_t)blen >= bcap) blen = (int)bcap - 1;
+        memcpy(b, bar + 1, (size_t)blen);
+        b[blen] = 0;
+        utf8_cut(b, bcap);
+    } else if (bcap) {
+        b[0] = 0;
+    }
+}
+
+static void r1_handle_media(const uint8_t *m, int n)
+{
+    struct wp2_r1_ext *e = r1_ext_get();
+    if (!e || n < 2) return;
+    if (m[0] == 0x10 && n >= 2) {
+        e->media_now.available = true;
+        e->media_now.playing = m[1] != 0;
+        r1_split_pair((const char *)m + 2, n - 2, e->media_now.title, sizeof e->media_now.title,
+                      e->media_now.artist, sizeof e->media_now.artist);
+        e->media_has = true;
+    } else if (m[0] == 0x11 && n >= 3) {
+        uint8_t idx = m[1], total = m[2];
+        if (total == 0) { e->queue_n = 0; return; }
+        if (total > WP2_QUEUE_MAX) total = WP2_QUEUE_MAX;
+        if (idx >= total) return;
+        r1_split_pair((const char *)m + 3, n - 3, e->queue[idx].title, sizeof e->queue[idx].title,
+                      e->queue[idx].artist, sizeof e->queue[idx].artist);
+        if (total < e->queue_n) e->queue_n = total;
+        if (idx + 1 > e->queue_n) e->queue_n = idx + 1;
+        if (e->queue_n > total) e->queue_n = total;
+    }
+}
+
+static void r1_handle_dialer(const uint8_t *m, int n)
+{
+    struct wp2_r1_ext *e = r1_ext_get();
+    if (!e || n < 3 || m[0] != 0x10) return;
+    uint8_t idx = m[1], total = m[2];
+    if (total == 0) { e->favs_n = 0; return; }
+    if (total > WP2_FAV_MAX) total = WP2_FAV_MAX;
+    if (idx >= total) return;
+    r1_split_pair((const char *)m + 3, n - 3, e->favs[idx].name, sizeof e->favs[idx].name,
+                  e->favs[idx].number, sizeof e->favs[idx].number);
+    if (total < e->favs_n) e->favs_n = total;
+    if (idx + 1 > e->favs_n) e->favs_n = idx + 1;
+    if (e->favs_n > total) e->favs_n = total;
+}
+
+int board_media_r1_cmd(uint8_t cmd, uint8_t arg)
+{
+    uint8_t pkt[5] = { 'R', '1', 'M', cmd, arg };
+    return board_phone_rpc(pkt, (int)sizeof pkt);
+}
+
+int board_media_queue(board_media_item_t *out, int max_n)
+{
+    if (!out || max_n <= 0 || !r1_ext) return 0;
+    int n = r1_ext->queue_n < max_n ? r1_ext->queue_n : max_n;
+    memcpy(out, r1_ext->queue, (size_t)n * sizeof *out);
+    return n;
+}
+
+bool board_media_r1_now(fig_media_t *out)
+{
+    if (!out || !r1_ext || !r1_ext->media_has) return false;
+    *out = r1_ext->media_now;
+    return out->available;
+}
+
+int board_dial(const char *number)
+{
+    if (!number || !number[0]) return FIG_ERR_ARG;
+    size_t nl = strlen(number);
+    if (nl > 24) nl = 24;
+    uint8_t pkt[4 + 24];
+    pkt[0] = 'R'; pkt[1] = '1'; pkt[2] = 'D'; pkt[3] = 0x01;
+    memcpy(pkt + 4, number, nl);
+    return board_phone_rpc(pkt, (int)(4 + nl));
+}
+
+int board_contacts_get(board_contact_t *out, int max_n)
+{
+    if (!out || max_n <= 0 || !r1_ext) return 0;
+    int n = r1_ext->favs_n < max_n ? r1_ext->favs_n : max_n;
+    memcpy(out, r1_ext->favs, (size_t)n * sizeof *out);
+    return n;
+}
+
+int board_contacts_req_sync(void)
+{
+    uint8_t pkt[4] = { 'R', '1', 'D', 0x02 };
+    return board_phone_rpc(pkt, (int)sizeof pkt);
+}
+
+// ----- Safe /NAND:/wp2apps/ legacy storage inspector & cleanup (0 B .bss) -----
+// Verified JX402 1.0.0.73 stock FS entry points (cmf-watch-sdk fw/wp2-core/src/stock.rs).
+#define WP2_FS_FIND_MOUNT 0x10106FA1u
+#define WP2_FS_STATVFS    0x101BF769u
+#define WP2_FS_OPENDIR    0x10107D09u
+#define WP2_FS_READDIR    0x10107E09u
+#define WP2_FS_CLOSEDIR   0x10107AE9u
+#define WP2_DIRENT_BYTES  264
+#define WP2_LEGACY_MAX    32
+
+static bool wp2_nand_is_protected(const char *name)
+{
+    if (!name || !name[0]) return true;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) return true;
+    for (const char *p = name; *p; p++) {
+        if (*p == '/' || *p == '\\') return true;
+    }
+    static const char *const KEEP[] = {
+        "S.pkg", "S.dat", "FSTORE.bin", "FREC.bin", "W.pkg", "M.pkg", "M.new",
+    };
+    for (size_t i = 0; i < sizeof KEEP / sizeof KEEP[0]; i++) {
+        if (!strcasecmp(name, KEEP[i])) return true;
+    }
+    return false;
+}
+
+static uint32_t le32(const uint8_t *p);
+
+bool board_nand_scan(board_nand_info_t *out)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof *out);
+
+    uint32_t mp = 0;
+    int (*fs_find_mount)(uint32_t *, const char *, size_t *) = (void *)(uintptr_t)WP2_FS_FIND_MOUNT;
+    if (fs_find_mount(&mp, "/NAND:", NULL) == 0 && mp >= 0x38000000u && mp < 0x38800000u) {
+        uint32_t sv[4] = { 0 };
+        int (*fs_statvfs)(uint32_t, const char *, uint32_t *) = (void *)(uintptr_t)WP2_FS_STATVFS;
+        if (fs_statvfs(mp, "/NAND:", sv) == 0 && sv[1] > 0 && sv[3] <= sv[2]) {
+            out->total_kb = (uint32_t)(((uint64_t)sv[1] * sv[2]) / 1024u);
+            out->free_kb = (uint32_t)(((uint64_t)sv[1] * sv[3]) / 1024u);
+        }
+    }
+
+    int (*fs_opendir)(uint32_t *, const char *) = (void *)(uintptr_t)WP2_FS_OPENDIR;
+    int (*fs_readdir)(uint32_t *, uint32_t *) = (void *)(uintptr_t)WP2_FS_READDIR;
+    int (*fs_closedir)(uint32_t *) = (void *)(uintptr_t)WP2_FS_CLOSEDIR;
+
+    uint32_t dir[4] = { 0 };
+    if (fs_opendir(dir, "/NAND:/wp2apps") < 0) return out->total_kb > 0;
+
+    uint32_t *entry = heap_caps_calloc(1, WP2_DIRENT_BYTES, MALLOC_CAP_SPIRAM);
+    if (!entry) { fs_closedir(dir); return out->total_kb > 0; }
+
+    uint64_t legacy_bytes = 0;
+    for (int iter = 0; iter < 128; iter++) {
+        memset(entry, 0, WP2_DIRENT_BYTES);
+        int rc = fs_readdir(dir, entry);
+        const uint8_t *raw = (const uint8_t *)entry;
+        if (rc < 0 || raw[1] == 0) break;
+        if (raw[0] != 0) continue;   // regular files only
+        char name[96];
+        snprintf(name, sizeof name, "%.95s", (const char *)(raw + 1));
+        if (wp2_nand_is_protected(name)) continue;
+        uint32_t sz = le32(raw + 0x104);
+        out->legacy_count++;
+        legacy_bytes += sz;
+    }
+    fs_closedir(dir);
+    heap_caps_free(entry);
+    out->legacy_kb = (uint32_t)((legacy_bytes + 1023u) / 1024u);
+    return true;
+}
+
+int board_nand_clean_legacy(uint32_t *freed_kb)
+{
+    if (freed_kb) *freed_kb = 0;
+    typedef struct { char name[64]; uint32_t size; } leg_t;
+    leg_t *list = heap_caps_calloc(WP2_LEGACY_MAX, sizeof *list, MALLOC_CAP_SPIRAM);
+    uint32_t *entry = heap_caps_calloc(1, WP2_DIRENT_BYTES, MALLOC_CAP_SPIRAM);
+    if (!list || !entry) {
+        heap_caps_free(list);
+        heap_caps_free(entry);
+        return -1;
+    }
+
+    int (*fs_opendir)(uint32_t *, const char *) = (void *)(uintptr_t)WP2_FS_OPENDIR;
+    int (*fs_readdir)(uint32_t *, uint32_t *) = (void *)(uintptr_t)WP2_FS_READDIR;
+    int (*fs_closedir)(uint32_t *) = (void *)(uintptr_t)WP2_FS_CLOSEDIR;
+
+    uint32_t dir[4] = { 0 };
+    if (fs_opendir(dir, "/NAND:/wp2apps") < 0) {
+        heap_caps_free(list);
+        heap_caps_free(entry);
+        return 0;
+    }
+
+    int found = 0;
+    for (int iter = 0; iter < 128 && found < WP2_LEGACY_MAX; iter++) {
+        memset(entry, 0, WP2_DIRENT_BYTES);
+        int rc = fs_readdir(dir, entry);
+        const uint8_t *raw = (const uint8_t *)entry;
+        if (rc < 0 || raw[1] == 0) break;
+        if (raw[0] != 0) continue;   // regular files only
+        char name[64];
+        snprintf(name, sizeof name, "%.63s", (const char *)(raw + 1));
+        if (wp2_nand_is_protected(name)) continue;
+        snprintf(list[found].name, sizeof list[found].name, "%s", name);
+        list[found].size = le32(raw + 0x104);
+        found++;
+    }
+    fs_closedir(dir);   // close directory BEFORE unlinking any FAT entry
+
+    int deleted = 0;
+    uint64_t freed_bytes = 0;
+    for (int i = 0; i < found; i++) {
+        if (wp2_nand_is_protected(list[i].name)) continue;
+        char path[96];
+        snprintf(path, sizeof path, "/NAND:/wp2apps/%s", list[i].name);
+        if (wp2_file_remove(path) == 0) {
+            deleted++;
+            freed_bytes += list[i].size;
+        }
+    }
+    heap_caps_free(list);
+    heap_caps_free(entry);
+    if (freed_kb) *freed_kb = (uint32_t)((freed_bytes + 1023u) / 1024u);
+    return deleted;
+}
+
 // ----- the console over BLE: each host message (MSG) is one line of figOS's console (fig_console_add's commands:
 // `app begin SIZE CRC [VERSION]`, `app data OFFSET BASE64`, `app end`, `app remove ID`, `app list`), run on figOS's thread; the
 // answers are the console's "@…" lines, sent back as EVENTs (syscalls.c _write). ponytail: a line is one message
@@ -314,6 +571,8 @@ static bool link_poll(void)
                             | ((uint32_t)(uint8_t)line[6] << 16) | ((uint32_t)(uint8_t)line[7] << 24);
                 printf("@R1R status=%u key=%08lx\n", (unsigned)(uint8_t)line[3], (unsigned long)rk);
             }
+            else if (n >= 5 && line[2] == 'M') r1_handle_media((const uint8_t *)line + 3, n - 3);
+            else if (n >= 6 && line[2] == 'D') r1_handle_dialer((const uint8_t *)line + 3, n - 3);
             else fig__wasm_phone(line, n);
             link_until = wp2_millis() + LINK_AWAKE_MS;
             continue;

@@ -305,11 +305,11 @@ static void kbd_build_keys(void)
         else dk->utf8[0] = EN_R2[pg][i];
     }
     RU->kbd.keys[k++] = (kbd_key_t){ 367.5f, 238.0f, 48.0f, 52.0f, { 0 }, 2 };
-    // Row 3: [123/abc] (64) + [AR/EN] (54) + [Space] (112) + [Send] (80), gap 4
-    RU->kbd.keys[k++] = (kbd_key_t){ 72.0f,  298.0f, 64.0f,  56.0f, { 0 }, 3 };
-    RU->kbd.keys[k++] = (kbd_key_t){ 140.0f, 298.0f, 54.0f,  56.0f, { 0 }, 6 };
-    RU->kbd.keys[k++] = (kbd_key_t){ 198.0f, 298.0f, 112.0f, 56.0f, { ' ', 0 }, 4 };
-    RU->kbd.keys[k++] = (kbd_key_t){ 314.0f, 298.0f, 80.0f,  56.0f, { 0 }, 5 };
+    // Row 3: [123/abc] (62) + [AR/EN] (52) + [Space] (108) + [Send] (88), gap 4
+    RU->kbd.keys[k++] = (kbd_key_t){ 71.0f,  298.0f, 62.0f,  56.0f, { 0 }, 3 };
+    RU->kbd.keys[k++] = (kbd_key_t){ 137.0f, 298.0f, 52.0f,  56.0f, { 0 }, 6 };
+    RU->kbd.keys[k++] = (kbd_key_t){ 193.0f, 298.0f, 108.0f, 56.0f, { ' ', 0 }, 4 };
+    RU->kbd.keys[k++] = (kbd_key_t){ 305.0f, 298.0f, 88.0f,  56.0f, { 0 }, 5 };
     RU->kbd.nkeys = k;
 }
 
@@ -387,7 +387,8 @@ static void kbd_draw(const fig_xf_t *f, float a)
         fig_rrect(f, k->x, k->y, k->w, k->h, r, bg, a);
 
         if (k->kind == 0) {
-            draw_text_center(&FIG_TYPE_TITLE_MEDIUM, k->utf8, f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
+            const fig_text_style_t *ks = (!RU->kbd.mode && RU->kbd.lang == 1) ? &FIG_TYPE_TITLE_SMALL : &FIG_TYPE_TITLE_MEDIUM;
+            draw_text_center(ks, k->utf8, f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
         } else if (k->kind == 1) {
             const char *lbl = (RU->kbd.mode || RU->kbd.lang)
                 ? ((RU->kbd.mode ? RU->kbd.sym_page : RU->kbd.shift) ? "2/2" : "1/2")
@@ -402,7 +403,7 @@ static void kbd_draw(const fig_xf_t *f, float a)
             draw_text_center(&FIG_TYPE_BODY_SMALL, "Space",
                              f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
         } else if (k->kind == 5) {
-            draw_text_center(&FIG_TYPE_LABEL_SMALL, "Send",
+            draw_text_center(&FIG_TYPE_BODY_SMALL, "Send",
                              f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
         } else if (k->kind == 6) {
             draw_text_center(&FIG_TYPE_LABEL_SMALL, RU->kbd.lang ? "EN" : "AR",

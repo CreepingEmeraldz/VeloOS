@@ -29,6 +29,14 @@ __attribute__((weak)) int board_measure_read(fig_measure_t what) { (void)what; r
 __attribute__((weak)) int board_phone_rpc(const void *msg, int n) { (void)msg; (void)n; return FIG_ERR_UNSUPPORTED; }
 __attribute__((weak)) bool board_media(fig_media_t *out) { (void)out; return false; }
 __attribute__((weak)) bool board_media_cmd(fig_media_cmd_t cmd) { (void)cmd; return false; }
+__attribute__((weak)) int board_media_r1_cmd(uint8_t cmd, uint8_t arg) { (void)cmd; (void)arg; return FIG_ERR_UNSUPPORTED; }
+__attribute__((weak)) int board_media_queue(board_media_item_t *out, int max_n) { (void)out; (void)max_n; return 0; }
+__attribute__((weak)) bool board_media_r1_now(fig_media_t *out) { (void)out; return false; }
+__attribute__((weak)) int board_dial(const char *number) { (void)number; return FIG_ERR_UNSUPPORTED; }
+__attribute__((weak)) int board_contacts_get(board_contact_t *out, int max_n) { (void)out; (void)max_n; return 0; }
+__attribute__((weak)) int board_contacts_req_sync(void) { return FIG_ERR_UNSUPPORTED; }
+__attribute__((weak)) bool board_nand_scan(board_nand_info_t *out) { (void)out; return false; }
+__attribute__((weak)) int board_nand_clean_legacy(uint32_t *freed_kb) { if (freed_kb) *freed_kb = 0; return -1; }
 __attribute__((weak)) bool board_weather(fig_weather_t *out) { (void)out; return false; }
 __attribute__((weak)) void board_vibrate(float strength, int ms) { (void)strength; (void)ms; }
 __attribute__((weak)) int board_raise_wake(int set) { (void)set; return -1; }

@@ -1,4 +1,4 @@
-# FMC Companion R1 Protocol Extensions (`R1R`, `R1Q`/`R1A`, `R1V` & `R1G`)
+# FMC Companion R1 Protocol Extensions (`R1R`, `R1Q`/`R1A`, `R1V`, `R1G`, `R1M` & `R1D`)
 
 Design specification for Phase 5 extensions on the CMF Watch Pro 2 (`boards/wp2`).
 All extensions ride on the existing stub host channel — **no changes to stock Nothing X BLE protocols, `stub/`, or `pack.py` are required**.
@@ -114,3 +114,62 @@ try {
 }
 ```
 With Bluetooth HFP connected to the watch, Android automatically routes voice input/output through the watch's microphone and speaker when Gemini listens.
+
+---
+
+## 5. `R1M` — Media Controls & Spotify Queue
+
+Complements stock Nothing X media (`ux2sys 0x4C..0x4F`) so `apps/media/` can control playback and show upcoming tracks (including Arabic RTL titles) when FMC Companion is connected.
+
+### Watch → Companion (`0xB0A6` EVENT, 5 bytes)
+```text
+[0..3]  "R1M"
+[3]     cmd (1=play, 2=pause, 3=prev, 4=next, 5=vol+, 6=vol-, 7=play queue index, 8=refresh queue)
+[4]     arg (queue index for cmd=7; 0 otherwise)
+```
+
+### Companion → Watch (`0x90A5` MSG, max 128 B)
+- **Now Playing (`0x10`):**
+```text
+[0..3]  "R1M"
+[3]     0x10
+[4]     playing (0=paused, 1=playing)
+[5..N]  "title|artist" (UTF-8, max 123 B)
+```
+- **Queue Item (`0x11`):**
+```text
+[0..3]  "R1M"
+[3]     0x11
+[4]     idx (0-based, max 7)
+[5]     total (0 clears queue, max 8)
+[6..N]  "title|artist" (UTF-8, max 122 B)
+```
+
+---
+
+## 6. `R1D` — Dialer & Favorites Sync
+
+Allows `apps/dialer/` to initiate calls on the paired phone and keep a small synced favorites list (cached in `FSTORE` on the watch, Arabic contact names supported).
+
+### Watch → Companion (`0xB0A6` EVENT, max 28 B)
+- **Dial number (`0x01`):**
+```text
+[0..3]  "R1D"
+[3]     0x01
+[4..N]  number_ascii (up to 24 bytes: '0'-'9', '+', '*', '#')
+```
+- **Request favorites sync (`0x02`):**
+```text
+[0..3]  "R1D"
+[3]     0x02
+```
+
+### Companion → Watch (`0x90A5` MSG, max 128 B)
+- **Favorite Contact (`0x10`):**
+```text
+[0..3]  "R1D"
+[3]     0x10
+[4]     idx (0-based, max 11)
+[5]     total (0 clears list, max 12)
+[6..N]  "name|number" (UTF-8, max 122 B)
+```

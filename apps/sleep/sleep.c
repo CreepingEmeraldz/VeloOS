@@ -9,6 +9,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "../../components/figos/core/board.h"
 #include "esp_heap_caps.h"
 #include "fig_list.h"
 #include "figos.h"
@@ -301,10 +302,105 @@ static const fig_screen_t MAIN = {
 
 static void on_open(void) { fig_nav_push(&MAIN, FIG_ENTER_PUSH); }
 
+// ----- Wear OS Live Tile (0 B .bss, y=110..340) -----
+static void fill_sample_sleep(fig_sleep_t *sl)
+{
+#ifdef HOST
+    static const struct { uint8_t kind; uint16_t min; } SAMPLE[] = {
+        { 2, 24 }, { 3, 42 }, { 2, 34 }, { 1, 20 }, { 0, 6 },
+        { 2, 30 }, { 3, 38 }, { 2, 32 }, { 1, 28 }, { 2, 28 },
+        { 0, 8 },  { 2, 36 }, { 1, 34 }, { 2, 24 },
+    };
+    const int ns = (int)(sizeof SAMPLE / sizeof SAMPLE[0]);
+    uint32_t total = 0;
+    memset(sl, 0, sizeof *sl);
+    for (int i = 0; i < ns && i < FIG_SLEEP_STAGES; i++) {
+        sl->stage[i].kind = SAMPLE[i].kind;
+        sl->stage[i].seconds = (uint32_t)SAMPLE[i].min * 60u;
+        total += sl->stage[i].seconds;
+    }
+    sl->valid = true;
+    sl->n = ns < FIG_SLEEP_STAGES ? ns : FIG_SLEEP_STAGES;
+    sl->end = (time_t)1700000000;
+    sl->start = sl->end - (time_t)total;
+#else
+    (void)sl;
+#endif
+}
+
+static void sleep_tile_draw(const fig_xf_t *f, float a)
+{
+    const fig_theme_t *th = fig_theme();
+    fig_sleep_t sl;
+    memset(&sl, 0, sizeof sl);
+    if (!fig_has(FIG_HW_HEALTH) || !board_health(NULL, &sl) || !sl.valid) {
+        fill_sample_sleep(&sl);
+    }
+    if (!sl.valid || sl.end <= sl.start) {
+        fig_text_mid(&FIG_TYPE_BODY_MEDIUM, "No sleep recorded yet", f, FIG_REF_C, 224.0f, th->onSurfaceVariant, a);
+        return;
+    }
+    uint32_t by_kind[4] = { 0, 0, 0, 0 };
+    uint32_t stage_sum = 0;
+    int nst = sl.n < FIG_SLEEP_STAGES ? sl.n : FIG_SLEEP_STAGES;
+    for (int i = 0; i < nst; i++) {
+        uint8_t k = sl.stage[i].kind & 3;
+        uint32_t sec = sl.stage[i].seconds <= 86400u ? sl.stage[i].seconds : 0;
+        by_kind[k] += sec;
+        stage_sum += sec;
+    }
+    uint32_t bed_s = (uint32_t)(sl.end - sl.start);
+    if (bed_s > 86400u) bed_s = 86400u;
+    uint32_t denom = stage_sum > 0 ? stage_sum : (bed_s > 0 ? bed_s : 1);
+    uint32_t asleep_s = stage_sum > 0 ? (by_kind[1] + by_kind[2] + by_kind[3]) : bed_s;
+    uint32_t eff = (uint32_t)((asleep_s * 100u + denom / 2) / denom);
+    if (eff > 100u) eff = 100u;
+
+    char dur[24], sub[40];
+    fmt_dur(dur, sizeof dur, asleep_s);
+    snprintf(sub, sizeof sub, "%lu%% efficiency", (unsigned long)eff);
+    fig_text_mid(&FIG_TYPE_NUMERAL_LARGE, dur, f, FIG_REF_C, 158.0f, th->onSurface, a);
+    fig_text_mid(&FIG_TYPE_BODY_SMALL, sub, f, FIG_REF_C, 208.0f, th->onSurfaceVariant, a);
+
+    // Compact stage breakdown card (y=232..320)
+    fig_rrect(f, 68.0f, 232.0f, 330.0f, 88.0f, 24.0f, th->surfaceContainer, a);
+    const float bx = 88.0f, bw = 290.0f, by = 250.0f, bh = 18.0f;
+    static const uint8_t ORDER[4] = { 3, 2, 1, 0 }; // Deep, Light, REM, Awake
+    static const char *const TAG[4] = { "Dp", "Lt", "RM", "Aw" };
+    float cx = bx;
+    for (int i = 0; i < 4; i++) {
+        uint8_t k = ORDER[i];
+        if (!by_kind[k]) continue;
+        float sw = bw * ((float)by_kind[k] / (float)denom);
+        if (i == 3 || cx + sw > bx + bw) sw = (bx + bw) - cx;
+        if (sw >= 2.0f) fig_rrect(f, cx, by, sw, bh, 6.0f, fig_hex(STAGE_RGB[k]), a);
+        cx += sw;
+    }
+    for (int i = 0; i < 4; i++) {
+        uint8_t k = ORDER[i];
+        float lx = 96.0f + i * 74.0f;
+        fig_circle(f, lx, 294.0f, 5.5f, fig_hex(STAGE_RGB[k]), a);
+        fig_text(&FIG_TYPE_LABEL_SMALL, TAG[i], f, lx + 10.0f, 282.0f, th->onSurfaceVariant, a);
+    }
+}
+
+static const char *sleep_tile_button(int *icon)
+{
+    if (icon) *icon = FIG_ICON_CLEAR_NIGHT;
+    return "Details";
+}
+
+static const fig_tile_t SLEEP_TILE = {
+    .title = "Sleep",
+    .draw = sleep_tile_draw,
+    .button = sleep_tile_button,
+};
+
 const fig_app_t SLEEP_APP = {
     .id = "sleep",
     .name = "Sleep",
     .icon = FIG_ICON_CLEAR_NIGHT,
     .seed = 0x8858F8,
     .on_open = on_open,
+    .tile = &SLEEP_TILE,
 };
