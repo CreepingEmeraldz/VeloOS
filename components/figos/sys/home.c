@@ -65,10 +65,15 @@ static struct {
 static bool inited;
 
 #define TILE_SLOTS 8                  // the pages whose app the user may choose; later ones keep their own
+#define TILE_ORDER_MAX 16
 #define TILES_NS "figos.tiles"
 typedef struct {
     char slot[TILE_SLOTS][FIG_APP_ID_MAX + 1]; // settings "tile.N", the app chosen for page N ("": its own)
+    char order[TILE_ORDER_MAX][FIG_APP_ID_MAX + 1]; // custom tile order (FSTORE "figos.tiles"/"order")
+    int order_n;
     char off[128];                             // comma-separated disabled tile app IDs (FSTORE "figos.tiles"/"off")
+    int editSlot;                              // slot index edited in TILE_EDIT / TILE_APP (saves 4 B .bss)
+    int editPressed;                           // 1:< 2:Hide 3:> 4:+Add 5:Done
 } tiles_cfg_t;
 static tiles_cfg_t *TC;                        // PSRAM (same 4 B .bss as before)
 
@@ -95,9 +100,65 @@ static void tiles_save_off(void)
     fstore_commit(st, TILES_NS, 4096, &op, 1);
 }
 
-static void tile_toggle(const char *id)
+static void tiles_save_order(void)
 {
-    if (!TC || !id || !id[0]) return;
+    struct fstore *st = fig__store();
+    if (!st || !TC) return;
+    char buf[192];
+    size_t o = 0;
+    buf[0] = 0;
+    for (int i = 0; i < TC->order_n; i++) {
+        size_t len = strlen(TC->order[i]);
+        if (!len || o + len + 2 >= sizeof buf) continue;
+        if (o > 0) buf[o++] = ',';
+        memcpy(buf + o, TC->order[i], len);
+        o += len;
+        buf[o] = 0;
+    }
+    fstore_op_t op = { buf[0] ? FSTORE_PUT : FSTORE_DEL, "order", buf, (uint32_t)o };
+    fstore_commit(st, TILES_NS, 4096, &op, 1);
+}
+
+static int tiles_collect(const fig_app_t **out, int max_n, bool visible_only)
+{
+    int n = 0;
+    if (TC && TC->order_n > 0) {
+        for (int k = 0; k < TC->order_n && n < max_n; k++) {
+            const char *id = TC->order[k];
+            if (!id[0]) continue;
+            for (int i = 0; i < fig_app_count(); i++) {
+                const fig_app_t *a = fig_app_at(i);
+                if (!a->tile || !a->tile->draw || strcmp(a->id, id)) continue;
+                if (visible_only && !tile_enabled(a->id)) break;
+                bool dup = false;
+                for (int j = 0; j < n; j++) if (out[j] == a) { dup = true; break; }
+                if (!dup) out[n++] = a;
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < fig_app_count() && n < max_n; i++) {
+        const fig_app_t *a = fig_app_at(i);
+        if (!a->tile || !a->tile->draw) continue;
+        if (visible_only && !tile_enabled(a->id)) continue;
+        bool dup = false;
+        for (int j = 0; j < n; j++) if (out[j] == a) { dup = true; break; }
+        if (!dup) out[n++] = a;
+    }
+    return n;
+}
+
+static int ntiles(void)
+{
+    const fig_app_t *list[TILE_ORDER_MAX];
+    return tiles_collect(list, TILE_ORDER_MAX, true);
+}
+
+static bool tile_toggle(const char *id)
+{
+    if (!TC || !id || !id[0]) return false;
+    bool was_on = tile_enabled(id);
+    if (was_on && ntiles() <= 1) return false;   // never allow 0 visible tiles
     char next[128];
     next[0] = 0;
     size_t len = strlen(id), o = 0;
@@ -125,17 +186,35 @@ static void tile_toggle(const char *id)
     }
     memcpy(TC->off, next, sizeof TC->off);
     tiles_save_off();
+    return true;
 }
 
-static int ntiles(void)
+static int tiles_move(const char *id, int dir)
 {
-    int n = 0;
-    for (int i = 0; i < fig_app_count(); i++) {
-        const fig_app_t *a = fig_app_at(i);
-        if (a->tile && a->tile->draw && tile_enabled(a->id)) n++;
+    if (!TC || !id || !id[0] || (dir != -1 && dir != 1)) return -1;
+    const fig_app_t *all[TILE_ORDER_MAX];
+    int na = tiles_collect(all, TILE_ORDER_MAX, false);
+    int cur = -1;
+    for (int i = 0; i < na; i++) if (!strcmp(all[i]->id, id)) { cur = i; break; }
+    if (cur < 0) return -1;
+    int target = -1;
+    for (int i = cur + dir; i >= 0 && i < na; i += dir) {
+        if (tile_enabled(all[i]->id)) { target = i; break; }
     }
-    return n;
+    if (target >= 0) {
+        const fig_app_t *tmp = all[cur];
+        all[cur] = all[target];
+        all[target] = tmp;
+        TC->order_n = na;
+        for (int i = 0; i < na; i++) snprintf(TC->order[i], sizeof TC->order[i], "%s", all[i]->id);
+        tiles_save_order();
+    }
+    const fig_app_t *vis[TILE_ORDER_MAX];
+    int nv = tiles_collect(vis, TILE_ORDER_MAX, true);
+    for (int i = 0; i < nv; i++) if (!strcmp(vis[i]->id, id)) return i;
+    return 0;
 }
+
 static void tiles_load(void)
 {
     if (!TC) TC = heap_caps_calloc(1, sizeof *TC, MALLOC_CAP_SPIRAM);
@@ -146,22 +225,38 @@ static void tiles_load(void)
         if (!settings_get(key, TC->slot[k], sizeof TC->slot[k])) TC->slot[k][0] = 0;
     }
     TC->off[0] = 0;
+    TC->order_n = 0;
     struct fstore *st = fig__store();
     if (st) {
         int n = fstore_get(st, TILES_NS, "off", TC->off, (int)sizeof TC->off - 1);
         if (n > 0) TC->off[n] = 0;
         else TC->off[0] = 0;
+        char obuf[192];
+        int on = fstore_get(st, TILES_NS, "order", obuf, (int)sizeof obuf - 1);
+        if (on > 0) {
+            obuf[on] = 0;
+            const char *p = obuf;
+            while (*p && TC->order_n < TILE_ORDER_MAX) {
+                const char *c = strchr(p, ',');
+                size_t tl = c ? (size_t)(c - p) : strlen(p);
+                if (tl > 0 && tl <= FIG_APP_ID_MAX) {
+                    memcpy(TC->order[TC->order_n], p, tl);
+                    TC->order[TC->order_n][tl] = 0;
+                    TC->order_n++;
+                }
+                if (!c) break;
+                p = c + 1;
+            }
+        }
     }
 }
 static const fig_app_t *tile_app(int k)
 {
     if (TC && k >= 0 && k < TILE_SLOTS && TC->slot[k][0])               // the user's (gone since: the page's own again)
         for (int i = 0; i < fig_app_count(); i++) if (!strcmp(fig_app_at(i)->id, TC->slot[k])) return fig_app_at(i);
-    for (int i = 0; i < fig_app_count(); i++) {
-        const fig_app_t *a = fig_app_at(i);
-        if (a->tile && a->tile->draw && tile_enabled(a->id) && k-- == 0) return a;
-    }
-    return NULL;
+    const fig_app_t *list[TILE_ORDER_MAX];
+    int n = tiles_collect(list, TILE_ORDER_MAX, true);
+    return (k >= 0 && k < n) ? list[k] : NULL;
 }
 static int npages(void) { return 2 + ntiles(); }
 int fig__home_tiles(void) { return ntiles(); }
@@ -402,7 +497,6 @@ static void tile_tap(int k, float x, float y)
 // ----- a tile's app: a tile held lists the apps the launcher lists; the one picked takes that page (settings "tile.N") -----
 
 static fig_list_t *TL;                // PSRAM
-static int tileSlot;                  // the page chosen for
 
 static const fig_app_t *pick_app(int row)
 {
@@ -412,7 +506,7 @@ static const fig_app_t *pick_app(int row)
 static void pick_avatar(const fig_xf_t *f, float a, float cx, float cy, float size, void *ctx) { app_icon(ctx, f, a, cx, cy, size); }
 static fig_button_t pick_row(const fig_app_t *app)
 {
-    bool cur = app && app == tile_app(tileSlot);
+    bool cur = app && TC && app == tile_app(TC->editSlot);
     return (fig_button_t){ .icon = -1, .draw_avatar = pick_avatar, .ctx = (void *)app, .label = app ? app->name : "Timer",
                            .kind = cur ? FIG_BTN_TONAL : FIG_BTN_CONTAINER, .trailing = cur ? FIG_TRAIL_CHECK : FIG_TRAIL_NONE };
 }
@@ -446,7 +540,7 @@ static void pick_tap(float x, float y)
     const fig_app_t *app = i >= 1 ? pick_app(i) : NULL;
     if (!app) return;
     char key[16];
-    snprintf(key, sizeof key, "tile.%d", tileSlot);
+    snprintf(key, sizeof key, "tile.%d", TC ? TC->editSlot : 0);
     fig_sfx(FIG_SFX_CLICK);
     settings_set(key, app->id);
     tiles_load();
@@ -459,11 +553,9 @@ static const fig_screen_t TILE_APP = { .name = "tile app", .time = true, .enter 
 // ----- Settings › Display › Tiles: enable or hide home live tiles (reuses TL and TC, 0 B .bss) -----
 static const fig_app_t *mgr_app(int row)
 {
-    for (int i = 0; i < fig_app_count(); i++) {
-        const fig_app_t *a = fig_app_at(i);
-        if (a->tile && a->tile->draw && --row == 0) return a;
-    }
-    return NULL;
+    const fig_app_t *list[TILE_ORDER_MAX];
+    int n = tiles_collect(list, TILE_ORDER_MAX, false);
+    return (row >= 1 && row <= n) ? list[row - 1] : NULL;
 }
 static fig_button_t mgr_row(const fig_app_t *app)
 {
@@ -510,13 +602,123 @@ static void mgr_tap(float x, float y)
     int i = TL ? fig_list_hit(TL, x, y) : -1;
     const fig_app_t *app = i >= 1 ? mgr_app(i) : NULL;
     if (!app) return;
-    tile_toggle(app->id);
+    if (!tile_toggle(app->id)) { fig_sfx(FIG_SFX_FAILURE); return; }
     fig_sfx(FIG_SFX_CLICK);
     if (fig__home_page() > npages() - 1) go_page(npages() - 1, true);
 }
 static bool mgr_drag(int phase, int axis, float dx, float dy, float v) { return TL ? fig_list_drag(TL, phase, axis, dy) : false; }
 const fig_screen_t FIG_SCREEN_TILES = { .name = "tiles", .time = true, .enter = mgr_enter, .step = mgr_step, .draw = mgr_draw,
                                         .press = mgr_press, .tap = mgr_tap, .drag = mgr_drag };
+
+// ----- Wear OS Long-Press Tile Edit Mode (PSRAM TC only, 0 B .bss) -----
+static int edit_hit(float x, float y)
+{
+    if (y >= 236 && y <= 296) {
+        if (x >= 56 && x <= 160) return 1;   // <
+        if (x >= 172 && x <= 294) return 2;  // Hide
+        if (x >= 306 && x <= 410) return 3;  // >
+    }
+    if (y >= 310 && y <= 366) {
+        if (x >= 86 && x <= 224) return 4;   // + Add
+        if (x >= 242 && x <= 380) return 5;  // Done
+    }
+    return 0;
+}
+static void edit_enter(void)
+{
+    init();
+    if (!TC) return;
+    int nt = ntiles();
+    if (TC->editSlot >= nt) TC->editSlot = nt > 0 ? nt - 1 : 0;
+    if (TC->editSlot < 0) TC->editSlot = 0;
+    TC->editPressed = 0;
+}
+static void edit_draw(const fig_xf_t *f, float a)
+{
+    const fig_theme_t *th = fig_theme();
+    int nt = ntiles();
+    if (!TC || nt <= 0) return;
+    if (TC->editSlot >= nt) TC->editSlot = nt - 1;
+    const fig_app_t *app = tile_app(TC->editSlot);
+    if (!app) return;
+    const char *title = app->tile && app->tile->title ? app->tile->title : app->name;
+
+    // Framed Wear OS card preview
+    fig_rrect(f, 71.0f, 82.0f, 324.0f, 140.0f, 30.0f, th->outlineVariant, a);
+    fig_rrect(f, 73.0f, 84.0f, 320.0f, 136.0f, 28.0f, th->surfaceContainer, a);
+    app_icon(app, f, a, C, 126.0f, 52.0f);
+    fig_text_mid(&FIG_TYPE_TITLE_MEDIUM, title, f, C, 172.0f, th->onSurface, a);
+    char pos[24];
+    snprintf(pos, sizeof pos, "%d / %d", TC->editSlot + 1, nt);
+    fig_text_mid(&FIG_TYPE_BODY_SMALL, pos, f, C, 202.0f, th->onSurfaceVariant, a);
+
+    // Row 1: < | Hide | >
+    bool can_l = TC->editSlot > 0, can_r = TC->editSlot < nt - 1, can_h = nt > 1;
+    int pr = TC->editPressed;
+    fig_rrect(f, 56.0f, 236.0f, 104.0f, 60.0f, 30.0f, can_l ? (pr == 1 ? th->primaryContainer : th->surfaceContainerHigh) : th->surfaceContainer, a * (can_l ? 1.0f : 0.45f));
+    fig_text_mid(&FIG_TYPE_TITLE_LARGE, "<", f, 108.0f, 266.0f, can_l ? th->onSurface : th->outline, a * (can_l ? 1.0f : 0.5f));
+
+    fig_rrect(f, 172.0f, 236.0f, 122.0f, 60.0f, 30.0f, can_h ? (pr == 2 ? th->errorContainer : th->surfaceContainerHigh) : th->surfaceContainer, a * (can_h ? 1.0f : 0.45f));
+    fig_text_mid(&FIG_TYPE_LABEL_LARGE, "Hide", f, 233.0f, 266.0f, can_h ? th->onSurface : th->outline, a * (can_h ? 1.0f : 0.5f));
+
+    fig_rrect(f, 306.0f, 236.0f, 104.0f, 60.0f, 30.0f, can_r ? (pr == 3 ? th->primaryContainer : th->surfaceContainerHigh) : th->surfaceContainer, a * (can_r ? 1.0f : 0.45f));
+    fig_text_mid(&FIG_TYPE_TITLE_LARGE, ">", f, 358.0f, 266.0f, can_r ? th->onSurface : th->outline, a * (can_r ? 1.0f : 0.5f));
+
+    // Row 2: + Add | Done
+    fig_rrect(f, 86.0f, 310.0f, 138.0f, 56.0f, 28.0f, pr == 4 ? th->surfaceContainer : th->surfaceContainerHigh, a);
+    fig_text_mid(&FIG_TYPE_LABEL_LARGE, "+ Add", f, 155.0f, 338.0f, th->onSurface, a);
+
+    fig_rrect(f, 242.0f, 310.0f, 138.0f, 56.0f, 28.0f, th->primaryContainer, a);
+    fig_text_mid(&FIG_TYPE_LABEL_LARGE, "Done", f, 311.0f, 338.0f, th->onPrimaryContainer, a);
+}
+static void edit_press(float x, float y, bool down)
+{
+    if (!TC) return;
+    TC->editPressed = down ? edit_hit(x, y) : 0;
+}
+static void edit_tap(float x, float y)
+{
+    if (!TC) return;
+    int nt = ntiles();
+    const fig_app_t *app = tile_app(TC->editSlot);
+    int hit = edit_hit(x, y);
+    if (hit == 1 && app && TC->editSlot > 0) {
+        int next = tiles_move(app->id, -1);
+        if (next >= 0) { TC->editSlot = next; go_page(2 + TC->editSlot, true); }
+        fig_sfx(FIG_SFX_CLICK);
+    } else if (hit == 3 && app && TC->editSlot < nt - 1) {
+        int next = tiles_move(app->id, +1);
+        if (next >= 0) { TC->editSlot = next; go_page(2 + TC->editSlot, true); }
+        fig_sfx(FIG_SFX_CLICK);
+    } else if (hit == 2 && app) {
+        if (tile_toggle(app->id)) {
+            int rem = ntiles();
+            if (TC->editSlot >= rem) TC->editSlot = rem > 0 ? rem - 1 : 0;
+            go_page(2 + TC->editSlot, true);
+            fig_sfx(FIG_SFX_CLICK);
+        } else {
+            fig_sfx(FIG_SFX_FAILURE);
+        }
+    } else if (hit == 4) {
+        fig_sfx(FIG_SFX_CLICK);
+        fig_nav_push(&FIG_SCREEN_TILES, FIG_ENTER_PUSH);
+    } else if (hit == 5) {
+        go_page(2 + TC->editSlot, true);
+        fig_sfx(FIG_SFX_CLICK);
+        fig_nav_back();
+    }
+}
+static bool edit_top_press(void)
+{
+    if (TC) go_page(2 + TC->editSlot, true);
+    fig_sfx(FIG_SFX_CLICK);
+    fig_nav_back();
+    return true;
+}
+static const fig_screen_t TILE_EDIT = {
+    .name = "tile edit", .time = true, .enter = edit_enter, .draw = edit_draw,
+    .press = edit_press, .tap = edit_tap, .top_press = edit_top_press,
+};
 
 // ----- the screen -----
 
@@ -543,11 +745,11 @@ static void home_step(float dt)
     fig_spring_step(&P.bounce, dt);
     int pg = fig__home_page();
     if (pg > npages() - 1) go_page(npages() - 1, true);
-    if (P.holdT > 0 && fig_now() - P.holdT >= 0.5) {            // a tile held: the apps, one of them for this page
+    if (P.holdT > 0 && fig_now() - P.holdT >= 0.6) {            // a tile held (~600 ms): Wear OS Tile Edit Mode
         P.holdT = 0; P.held = true;
-        tileSlot = pg - 2;
+        if (TC) TC->editSlot = pg - 2;
         fig_sfx(FIG_SFX_CLICK);
-        fig_nav_push(&TILE_APP, FIG_ENTER_PUSH);
+        fig_nav_push(&TILE_EDIT, FIG_ENTER_PUSH);
     }
     fig__face_step(dt, fig_nav_top() == &FIG_SCREEN_FACE && !fig_nav_moving() && pg == FIG_PAGE_FACE && !moving);
     bool notesVisible = fabsf(P.pos.value - FIG_PAGE_NOTES) < 1;

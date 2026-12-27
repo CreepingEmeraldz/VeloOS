@@ -5,6 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Base64
 
 class R1ProtocolTest {
 
@@ -65,6 +68,89 @@ class R1ProtocolTest {
         val dial = R1Protocol.parseR1D(byteArrayOf('R'.code.toByte(), '1'.code.toByte(), 'D'.code.toByte(), 1) + "+201001234567".toByteArray())
         assertEquals(R1Protocol.R1DRequest.Dial("+201001234567"), dial)
         assertEquals(R1Protocol.R1DRequest.SyncFavorites, R1Protocol.parseR1D(byteArrayOf('R'.code.toByte(), '1'.code.toByte(), 'D'.code.toByte(), 2)))
+    }
+
+    @Test
+    fun r1hTelemetryParsesAllThreeFrames() {
+        val p10 = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+            .put("R1H".toByteArray()).put(0x10).put(82).put(1)
+            .putInt(6420).putShort(312).array()
+        val t10 = R1Protocol.parseR1H(p10) as R1Protocol.R1HTelemetry.BatteryActivity
+        assertEquals(82, t10.batteryPct)
+        assertTrue(t10.charging)
+        assertEquals(6420L, t10.steps)
+        assertEquals(312, t10.kcal)
+
+        val p11 = ByteBuffer.allocate(15).order(ByteOrder.LITTLE_ENDIAN)
+            .put("R1H".toByteArray()).put(0x11)
+            .putShort(370).put(96).putShort(90).putShort(200).putShort(80).putShort(15).array()
+        val t11 = R1Protocol.parseR1H(p11) as R1Protocol.R1HTelemetry.SleepSummary
+        assertEquals(370, t11.asleepMin)
+        assertEquals(96, t11.efficiencyPct)
+        assertEquals(90, t11.deepMin)
+
+        val p12 = ByteBuffer.allocate(15).order(ByteOrder.LITTLE_ENDIAN)
+            .put("R1H".toByteArray()).put(0x12)
+            .putShort(1900).putShort(3584).putShort(9832).putShort(16384)
+            .put(2).put(7).put(72).array()
+        val t12 = R1Protocol.parseR1H(p12) as R1Protocol.R1HTelemetry.SystemStats
+        assertEquals(1900, t12.heapFreeKb)
+        assertEquals(9832, t12.nandFreeKb)
+        assertEquals(2, t12.legacyCount)
+        assertEquals(7, t12.wasmCount)
+        assertEquals(72, t12.hrBpm)
+    }
+
+    @Test
+    fun r1wWallpaperEncodesAndChunksWithinLimit() {
+        val pixels = IntArray(116 * 116) { 0xFF34A853.toInt() }
+        val rgb565 = R1Protocol.encodeRgb565(pixels)
+        assertEquals(116 * 116 * 2, rgb565.size)
+        val begin = R1Protocol.buildR1WBegin(116, 116)
+        assertEquals(8, begin.size)
+        val chunks = R1Protocol.buildR1WChunks(rgb565)
+        assertTrue(chunks.all { it.size <= R1Protocol.MSG_MAX })
+        val reassembled = ByteArray(rgb565.size)
+        for (pkt in chunks) {
+            val off = ByteBuffer.wrap(pkt, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            pkt.copyInto(reassembled, off, 8, pkt.size)
+        }
+        assertArrayEquals(rgb565, reassembled)
+    }
+
+    @Test
+    fun figLinkBridgeWasmLinesAndAppParserWork() {
+        val fake = ByteArray(300) { (it * 7 and 0xFF).toByte() }
+        val begin = FigLinkBridge.buildAppBegin(fake.size, FigLinkBridge.crc32Value(fake), 42).toString(Charsets.US_ASCII)
+        assertTrue(begin.startsWith("app begin 300 "))
+        val lines = FigLinkBridge.buildAppDataLines(fake)
+        assertTrue(lines.all { it.size <= R1Protocol.MSG_MAX })
+        val out = ByteArray(fake.size)
+        val dec = Base64.getDecoder()
+        for (line in lines) {
+            val parts = line.toString(Charsets.US_ASCII).split(" ")
+            val off = parts[2].toInt()
+            val bytes = dec.decode(parts[3])
+            bytes.copyInto(out, off)
+        }
+        assertArrayEquals(fake, out)
+
+        val app = FigLinkBridge.parseAppListLine("@APP ai \"AI Helper\" 48120 bytes v1024, running")
+        assertNotNull(app)
+        assertEquals("ai", app!!.id)
+        assertEquals("AI Helper", app.name)
+        assertEquals(48120, app.sizeBytes)
+        assertEquals(1024L, app.version)
+        assertTrue(app.running)
+    }
+
+    @Test
+    fun r1aChunksRespectUtf8AndLimit() {
+        val text = "مرحبا عمر! ".repeat(20)
+        val pkts = R1Protocol.buildR1AChunks(7, text)
+        assertTrue(pkts.size >= 2)
+        assertTrue(pkts.all { it.size <= R1Protocol.MSG_MAX })
+        assertTrue((pkts.last()[5].toInt() and 1) == 1)
     }
 
     @Test

@@ -6,6 +6,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 enum { RINGS, STEPS, KCAL, EXERCISE, STAND, NPAGES };
 
@@ -232,6 +233,56 @@ static bool dist_get(fig_comp_type_t type, fig_comp_data_t *d)
 }
 static void open_steps(void) { page = STEPS; on_open(); }                   // (the distance is on its page)
 static void open_kcal(void) { page = KCAL; on_open(); }
+
+// ----- Wear OS Activity Live Tile (stack only, 0 B .bss) -----
+static void activity_tile_draw(const fig_xf_t *f, float a)
+{
+    const fig_theme_t *th = fig_theme();
+    fig_health_day_t t;
+    memset(&t, 0, sizeof t);
+    bool ok = allowed() && fig_health_today(&ACTIVITY_APP, &t) == FIG_OK;
+    int steps = ok && t.steps >= 0 ? t.steps : -1;
+    int goal = ok && t.steps_goal > 0 ? t.steps_goal : 8000;
+    float frac = steps > 0 ? (float)steps / (float)goal : 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    int pct = steps > 0 ? (int)(frac * 100.0f + 0.5f) : 0;
+
+    float cx = FIG_X(f, FIG_REF_C), cy = FIG_Y(f, 200.0f);
+    float r = 82.0f * f->k, w = 11.0f * f->k;
+    fig_gfx_arc(cx, cy, r, w, 0, 2 * FIG_PI, fig_color_dim(th->vivid, FIG_RING_TRACK), a);
+    if (frac > 0.0f) fig_gfx_arc(cx, cy, r, w, -FIG_PI / 2, -FIG_PI / 2 + 2 * FIG_PI * frac, th->vivid, a);
+
+    char num[16], goal_s[16], sub[40], p1[24], p2[24];
+    fig_icon(f, FIG_ICON_STEPS, FIG_REF_C, 156.0f, 30.0f, th->vivid, a);
+    fig_text_mid(&FIG_TYPE_TITLE_LARGE, count(num, sizeof num, steps), f, FIG_REF_C, 198.0f, th->onSurface, a);
+    if (!allowed()) {
+        snprintf(sub, sizeof sub, "Health off");
+    } else if (steps >= 0) {
+        count(goal_s, sizeof goal_s, goal);
+        snprintf(sub, sizeof sub, "%s \xC2\xB7 %d%%", goal_s, pct);
+    } else {
+        snprintf(sub, sizeof sub, "of %s", count(goal_s, sizeof goal_s, goal));
+    }
+    fig_text_mid(&FIG_TYPE_BODY_SMALL, sub, f, FIG_REF_C, 232.0f, th->onSurfaceVariant, a);
+
+    // Compact dark pills below the ring: Calories & Distance/Active min
+    if (ok && t.kcal >= 0) snprintf(p1, sizeof p1, "%d kcal", t.kcal);
+    else snprintf(p1, sizeof p1, "-- kcal");
+    if (ok && t.dist_m > 0) snprintf(p2, sizeof p2, "%d.%d km", t.dist_m / 1000, (t.dist_m % 1000) / 100);
+    else if (ok && t.active_min >= 0) snprintf(p2, sizeof p2, "%d min", t.active_min);
+    else snprintf(p2, sizeof p2, "-- min");
+
+    fig_rrect(f, 70.0f, 298.0f, 156.0f, 40.0f, 20.0f, th->surfaceContainer, a);
+    fig_icon(f, FIG_ICON_FIRE, 92.0f, 318.0f, 20.0f, th->ringMove, a);
+    fig_text_mid(&FIG_TYPE_BODY_SMALL, p1, f, 160.0f, 318.0f, th->onSurface, a);
+
+    fig_rrect(f, 240.0f, 298.0f, 156.0f, 40.0f, 20.0f, th->surfaceContainer, a);
+    fig_icon(f, FIG_ICON_EXERCISE, 262.0f, 318.0f, 20.0f, th->ringExercise, a);
+    fig_text_mid(&FIG_TYPE_BODY_SMALL, p2, f, 330.0f, 318.0f, th->onSurface, a);
+}
+static const char *activity_tile_button(int *icon) { *icon = FIG_ICON_STEPS; return "Open"; }
+static const fig_tile_t ACTIVITY_TILE = { .title = "Activity", .draw = activity_tile_draw, .button = activity_tile_button };
+
 #define COUNTED (FIG_COMP_T(FIG_COMP_RANGED_VALUE) | FIG_COMP_T(FIG_COMP_SHORT_TEXT))
 static const fig_comp_provider_t C_STEPS = { .id = "activity.steps", .name = "Steps", .types = COUNTED, .get = steps_get, .on_tap = open_steps };
 static const fig_comp_provider_t C_DIST = { .id = "activity.dist", .name = "Distance", .types = FIG_COMP_T(FIG_COMP_SHORT_TEXT), .get = dist_get, .on_tap = open_steps };
@@ -241,5 +292,5 @@ static const fig_comp_provider_t *const ACTIVITY_COMPS[] = { &C_STEPS, &C_DIST, 
 extern const fig_app_icon_t ACTIVITY_ICON;     // activity_icon.c (tools/gen-app-icons.py, design/round-shell/icons/activity.svg)
 const fig_app_t ACTIVITY_APP = {
     .id = "activity", .name = "Activity", .icon = FIG_ICON_STEPS, .icon_image = &ACTIVITY_ICON, .seed = 0xF3AE07,
-    .needs = FIG_HW_HEALTH, .on_open = on_open, .complications = ACTIVITY_COMPS,
+    .needs = FIG_HW_HEALTH, .on_open = on_open, .tile = &ACTIVITY_TILE, .complications = ACTIVITY_COMPS,
 };

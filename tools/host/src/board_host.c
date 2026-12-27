@@ -136,6 +136,33 @@ int board_contacts_req_sync(void)
     return FIG_OK;
 }
 
+bool board_health(fig_health_day_t *day, fig_sleep_t *sleep)
+{
+    if (day) {
+        memset(day, 0, sizeof *day);
+        day->steps = 6420;
+        day->steps_goal = 8000;
+        day->kcal = 312;
+        day->kcal_goal = 500;
+        day->dist_m = 4800;
+        day->active_min = 38;
+        day->active_goal = 45;
+        day->stand = 9;
+        day->stand_goal = 12;
+        day->hr_min = 58;
+        day->hr_max = 134;
+        day->hr_last = 72;
+        for (int h = 7; h <= 18; h++) {
+            day->steps_h[h] = (h == 8 || h == 12 || h == 17) ? 920 : 380;
+            day->kcal_h[h] = (h == 8 || h == 12 || h == 17) ? 45 : 18;
+            day->active_h[h] = (h == 8 || h == 12 || h == 17) ? 8 : 2;
+            day->stand_h[h] = (h <= 15) ? 1 : 0;
+        }
+    }
+    if (sleep) memset(sleep, 0, sizeof *sleep);
+    return true;
+}
+
 static bool host_legacy_cleaned = false;
 bool board_nand_scan(board_nand_info_t *out)
 {
