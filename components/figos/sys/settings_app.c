@@ -480,13 +480,21 @@ static const char *const AB[][2] = {
     { "System", "" },
     { "Apps", "" },
     { "Diagnostics", "" },
+    { "Port", "" },
 };
 static char appsLine[16], screenLine[48], *diagLine;
+static bool aboutHasDiag;
 #define DIAG_MAX 400
 __attribute__((weak)) bool board_diag(char *out, int n) { (void)out; (void)n; return false; }
 /// Row i's value (the board's own: board.h)
+static const char *about_title(int i)
+{
+    if (i == (aboutHasDiag ? 7 : 6)) return "Port";
+    return AB[i - 1][0];
+}
 static const char *about_value(int i)
 {
+    if (i == (aboutHasDiag ? 7 : 6)) return "Made By IDK";
     switch (i) {
     case 1: return nameLine;
     case 2: return board_name();
@@ -502,8 +510,8 @@ static void about_item(fig_list_t *L, int i, const fig_xf_t *f, float a, float w
     const fig_theme_t *th = fig_theme();
     if (i == 0) { fig_list_header(f, a, "About", w / 2, 32); return; }
     fig_rrect(f, 0, 0, w, h, r, th->surfaceContainer, a);
-    fig_text(&FIG_TYPE_TITLE_MEDIUM, AB[i - 1][0], f, 28, 24, th->onSurface, a);
-    fig_layer(fig_text_layer(&FIG_TYPE_BODY_LARGE, about_value(i), 358, i == 6 ? 16 : 4, FIG_TEXT_LEFT), f, 28, 24 + 36 + 4, th->onSurfaceVariant, a);
+    fig_text(&FIG_TYPE_TITLE_MEDIUM, about_title(i), f, 28, 24, th->onSurface, a);
+    fig_layer(fig_text_layer(&FIG_TYPE_BODY_LARGE, about_value(i), 358, (aboutHasDiag && i == 6) ? 16 : 4, FIG_TEXT_LEFT), f, 28, 24 + 36 + 4, th->onSurfaceVariant, a);
 }
 static void about_enter(void)
 {
@@ -516,10 +524,11 @@ static void about_enter(void)
     snprintf(screenLine, sizeof screenLine, "%d \xC3\x97 %d px %s", FIG_W, FIG_H,
              board_caps() & BOARD_CAP_EMISSIVE ? "AMOLED, CO5300" : "IPS LCD, GC9A01");
     if (!diagLine) diagLine = heap_caps_calloc(1, DIAG_MAX, MALLOC_CAP_SPIRAM);
-    ab.n = diagLine && board_diag(diagLine, DIAG_MAX) ? 7 : 6; ab.draw = about_item;
+    aboutHasDiag = diagLine && board_diag(diagLine, DIAG_MAX);
+    ab.n = aboutHasDiag ? 8 : 7; ab.draw = about_item;
     ab.h[0] = FIG_LIST_HEADER_H; ab.w[0] = FIG_LIST_HEADER_W; ab.r0[0] = 0;
     for (int i = 1; i < ab.n; i++) {
-        const fig_text_layer_t *t = fig_text_layer(&FIG_TYPE_BODY_LARGE, about_value(i), 358, i == 6 ? 16 : 4, FIG_TEXT_LEFT);
+        const fig_text_layer_t *t = fig_text_layer(&FIG_TYPE_BODY_LARGE, about_value(i), 358, (aboutHasDiag && i == 6) ? 16 : 4, FIG_TEXT_LEFT);
         ab.h[i] = (int16_t)(24 + 36 + 4 + (t ? t->box_h : 36) + 24); ab.w[i] = FIG_ROW_W; ab.r0[i] = FIG_RADIUS_L;
     }
     fig_list_reset(&ab, FIG_LIST_PAD_TOP, FIG_LIST_PAD_BOTTOM, false);

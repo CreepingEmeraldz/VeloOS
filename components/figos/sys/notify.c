@@ -128,7 +128,9 @@ typedef struct {
     struct {
         char text[REPLY_TEXT_MAX + 1];
         int len;
-        uint8_t page;     // 0:lower, 1:upper, 2:123/sym
+        uint8_t mode;     // 0:letters, 1:symbols
+        uint8_t shift;    // letters mode: 0:lower, 1:upper
+        uint8_t sym_page; // symbols mode: 0:page 1 (1/2), 1:page 2 (2/2)
         int down_key;     // -1 none
         kbd_key_t keys[32];
         int nkeys;
@@ -213,10 +215,10 @@ static size_t encode_adpcm_8k(const int16_t *pcm16k, size_t n16k, uint8_t *out, 
 static void kbd_build_keys(void)
 {
     if (!RU) return;
-    static const char *const R0[3] = { "qwertyuiop", "QWERTYUIOP", "1234567890" };
-    static const char *const R1[3] = { "asdfghjkl",  "ASDFGHJKL",  "@#%&-+()/"  };
-    static const char *const R2[3] = { "zxcvbnm",    "ZXCVBNM",    "!?.,;:'"    };
-    uint8_t pg = RU->kbd.page > 2 ? 0 : RU->kbd.page;
+    static const char *const R0[4] = { "qwertyuiop", "QWERTYUIOP", "1234567890", "*_=<>[]{}~" };
+    static const char *const R1[4] = { "asdfghjkl",  "ASDFGHJKL",  "@#$%&-+()",  "^|\\/`\"%$#" };
+    static const char *const R2[4] = { "zxcvbnm",    "ZXCVBNM",    "!?.,;:'",    ";:!?'/."    };
+    uint8_t pg = RU->kbd.mode ? (uint8_t)(2 + (RU->kbd.sym_page & 1)) : (uint8_t)(RU->kbd.shift & 1);
     int k = 0;
     // Row 0: 10 keys, centered around x=233 (36px + 3px gap)
     for (int i = 0; i < 10; i++) {
@@ -255,7 +257,9 @@ static void kbd_enter(void)
     if (!RU) return;
     RU->kbd.text[0] = 0;
     RU->kbd.len = 0;
-    RU->kbd.page = 0;
+    RU->kbd.mode = 0;
+    RU->kbd.shift = 0;
+    RU->kbd.sym_page = 0;
     RU->kbd.down_key = -1;
     kbd_build_keys();
 }
@@ -288,9 +292,11 @@ static void kbd_draw(const fig_xf_t *f, float a)
         bool pressed = (i == RU->kbd.down_key);
         fig_color_t bg = th->surfaceContainerHigh;
         fig_color_t fg = th->onSurface;
-        if (k->kind == 1 && RU->kbd.page == 1) { bg = th->primaryContainer; fg = th->onPrimaryContainer; }
-        else if (k->kind == 3 && RU->kbd.page == 2) { bg = th->primaryContainer; fg = th->onPrimaryContainer; }
-        else if (k->kind == 5) {
+        if (k->kind == 1 && ((RU->kbd.mode == 0 && RU->kbd.shift) || (RU->kbd.mode == 1 && RU->kbd.sym_page))) {
+            bg = th->primaryContainer; fg = th->onPrimaryContainer;
+        } else if (k->kind == 3 && RU->kbd.mode == 1) {
+            bg = th->primaryContainer; fg = th->onPrimaryContainer;
+        } else if (k->kind == 5) {
             if (RU->kbd.len > 0) { bg = th->primary; fg = th->onPrimary; }
             else { bg = th->surfaceContainer; fg = th->onSurfaceVariant; }
         }
@@ -303,12 +309,12 @@ static void kbd_draw(const fig_xf_t *f, float a)
             s[0] = k->ch;
             draw_text_center(&FIG_TYPE_TITLE_MEDIUM, s, f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
         } else if (k->kind == 1) {
-            draw_text_center(&FIG_TYPE_LABEL_SMALL, RU->kbd.page == 2 ? "1/2" : (RU->kbd.page == 1 ? "AA" : "Aa"),
-                             f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
+            const char *lbl = RU->kbd.mode ? (RU->kbd.sym_page ? "2/2" : "1/2") : (RU->kbd.shift ? "AA" : "Aa");
+            draw_text_center(&FIG_TYPE_LABEL_SMALL, lbl, f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
         } else if (k->kind == 2) {
             fig_icon(f, FIG_ICON_BACKSPACE, k->x + k->w * 0.5f, k->y + k->h * 0.5f, 22, fg, a);
         } else if (k->kind == 3) {
-            draw_text_center(&FIG_TYPE_BODY_SMALL, RU->kbd.page == 2 ? "abc" : "123",
+            draw_text_center(&FIG_TYPE_BODY_SMALL, RU->kbd.mode ? "abc" : "123",
                              f, k->x + k->w * 0.5f, k->y + k->h * 0.5f, fg, a);
         } else if (k->kind == 4) {
             draw_text_center(&FIG_TYPE_BODY_SMALL, "Space",
@@ -339,7 +345,8 @@ static void kbd_tap(float x, float y)
             fig_sfx(FIG_SFX_CLICK);
         }
     } else if (k->kind == 1) {
-        RU->kbd.page = (RU->kbd.page == 1) ? 0 : 1;
+        if (RU->kbd.mode) RU->kbd.sym_page ^= 1;
+        else RU->kbd.shift ^= 1;
         kbd_build_keys();
         fig_sfx(FIG_SFX_CLICK);
     } else if (k->kind == 2) {
@@ -348,7 +355,8 @@ static void kbd_tap(float x, float y)
             fig_sfx(FIG_SFX_CLICK);
         }
     } else if (k->kind == 3) {
-        RU->kbd.page = (RU->kbd.page == 2) ? 0 : 2;
+        RU->kbd.mode ^= 1;
+        if (RU->kbd.mode) RU->kbd.sym_page = 0;
         kbd_build_keys();
         fig_sfx(FIG_SFX_CLICK);
     } else if (k->kind == 4) {
