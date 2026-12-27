@@ -654,7 +654,7 @@ static bool home_drag(int phase, int axis, float dx, float dy, float v)
         P.swipeDx = dx > 0 ? dx : 0;
         if (phase == FIG_DRAG_END) {
             P.swipeDrag = false;
-            P.swipeGo = P.swipeDx > 140 || v > 800;
+            P.swipeGo = P.swipeDx > 92 || v > 450;
             fig_spring_init(&P.swipeX, P.swipeDx, FIG_SPRING_WEAR_STANDARD_FAST_SPATIAL, 0.3f);
             P.swipeX.velocity = v;
             fig_spring_to(&P.swipeX, P.swipeGo ? W : 0);
@@ -700,6 +700,10 @@ static bool home_rotary(int d)
         if (d < 0 && !l->at_bottom) { sl_step_items(l, -d); NL->idle = 0; return true; }
         if (d > 0 && !l->at_top) { sl_step_items(l, -d); NL->idle = 0; return true; }
         if (d < 0) return false;                             // the oldest: a bump
+    }
+    if (page >= 2) {
+        const fig_app_t *ta = tile_app(page - 2);
+        if (ta && ta->tile && ta->tile->rotary && ta->tile->rotary(d)) return true;
     }
     int to = page + (d > 0 ? 1 : -1);
     if (to < 0 || to > npages() - 1) return false;

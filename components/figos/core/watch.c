@@ -37,6 +37,7 @@ __attribute__((weak)) int board_contacts_get(board_contact_t *out, int max_n) { 
 __attribute__((weak)) int board_contacts_req_sync(void) { return FIG_ERR_UNSUPPORTED; }
 __attribute__((weak)) bool board_nand_scan(board_nand_info_t *out) { (void)out; return false; }
 __attribute__((weak)) int board_nand_clean_legacy(uint32_t *freed_kb) { if (freed_kb) *freed_kb = 0; return -1; }
+__attribute__((weak)) bool board_wallpaper_get(const uint16_t **rgb565, int *w, int *h) { (void)rgb565; (void)w; (void)h; return false; }
 __attribute__((weak)) bool board_weather(fig_weather_t *out) { (void)out; return false; }
 __attribute__((weak)) void board_vibrate(float strength, int ms) { (void)strength; (void)ms; }
 __attribute__((weak)) int board_raise_wake(int set) { (void)set; return -1; }

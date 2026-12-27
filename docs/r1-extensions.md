@@ -173,3 +173,33 @@ Allows `apps/dialer/` to initiate calls on the paired phone and keep a small syn
 [5]     total (0 clears list, max 12)
 [6..N]  "name|number" (UTF-8, max 122 B)
 ```
+
+---
+
+## 7. `R1H` — Health & Watch Telemetry Sync
+
+### Companion → Watch (`0x90A5` MSG, 4 bytes)
+```text
+[0..3]  "R1H"
+[3]     0x01 (request telemetry burst)
+```
+
+### Watch → Companion (`0xB0A6` EVENT, 3 compact packets)
+- **`0x10` Battery & Activity (12 B):**
+  `"R1H" <0x10> <battery_pct:u8> <charging:u8> <steps:u32le> <kcal:u16le>`
+- **`0x11` Last Sleep Summary (15 B):**
+  `"R1H" <0x11> <asleep_min:u16le> <eff_pct:u8> <deep_m:u16le> <light_m:u16le> <rem_m:u16le> <awake_m:u16le>`
+- **`0x12` Memory, Storage & HR (15 B):**
+  `"R1H" <0x12> <heap_free_kb:u16le> <heap_total_kb:u16le> <nand_free_kb:u16le> <nand_total_kb:u16le> <legacy_cnt:u8> <wasm_cnt:u8> <hr_bpm:u8>`
+
+---
+
+## 8. `R1W` — Custom Watch Face Wallpaper (`RGB565`)
+
+Uploads a cropped RGB565 background (max `116×116`, PSRAM-backed) shown dimmed behind the `Minimal` face in active mode only (AOD stays pure `#000000`).
+
+### Companion → Watch (`0x90A5` MSG, max 128 B)
+- **`0x01` Begin:** `"R1W" <0x01> <w:u16le> <h:u16le>`
+- **`0x02` Chunk:** `"R1W" <0x02> <byte_offset:u32le> <rgb565_bytes[<=119]>`
+- **`0x03` Commit:** `"R1W" <0x03>` → Watch replies `"R1W" <0x01>` ACK
+- **`0x04` Clear:** `"R1W" <0x04>` → Watch replies `"R1W" <0x00>` ACK

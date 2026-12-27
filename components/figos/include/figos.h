@@ -132,6 +132,8 @@ typedef struct fig_tile {
     const char *(*button)(int *icon);
     /// The EdgeButton tapped (NULL: the app's on_open, grown out of the button).
     void (*on_button)(void);
+    /// Optional rotary crown handler while this tile is shown (returns true if consumed).
+    bool (*rotary)(int detents);
 } fig_tile_t;
 
 #define FIG_APP_ID_MAX 23

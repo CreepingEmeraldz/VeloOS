@@ -114,6 +114,31 @@ def build_r1d_contact(idx: int, total: int, name: str, number: str) -> bytes:
     return b"R1D" + bytes([0x10, idx & 0xFF, total & 0xFF]) + payload
 
 
+def parse_r1h(data: bytes) -> dict | None:
+    if len(data) < 4 or data[:3] != b"R1H":
+        return None
+    op = data[3]
+    if op == 0x10 and len(data) >= 12:
+        bat, chg, steps, kcal = struct.unpack_from("<BBIH", data, 4)
+        return {"op": "activity", "battery": bat, "charging": bool(chg), "steps": steps, "kcal": kcal}
+    if op == 0x11 and len(data) >= 15:
+        am, eff, dm, lm, rm, wm = struct.unpack_from("<HBHHHH", data, 4)
+        return {"op": "sleep", "asleep_min": am, "eff_pct": eff, "deep_min": dm, "light_min": lm, "rem_min": rm, "awake_min": wm}
+    if op == 0x12 and len(data) >= 15:
+        hf, ht, nf, nt, leg, wcnt, hr = struct.unpack_from("<HHHHBBB", data, 4)
+        return {"op": "system", "heap_free_kb": hf, "heap_total_kb": ht, "nand_free_kb": nf, "nand_total_kb": nt, "legacy_cnt": leg, "wasm_cnt": wcnt, "hr_bpm": hr}
+    return None
+
+
+def build_r1w_chunks(w: int, h: int, rgb565: bytes) -> list[bytes]:
+    pkts = [b"R1W\x01" + struct.pack("<HH", w, h)]
+    max_chunk = MSG_MAX - 8
+    for off in range(0, len(rgb565), max_chunk):
+        pkts.append(b"R1W\x02" + struct.pack("<I", off) + rgb565[off : off + max_chunk])
+    pkts.append(b"R1W\x03")
+    return pkts
+
+
 def _post_json(url: str, body: dict, headers: dict[str, str], timeout: float = 12.0) -> dict:
     req = urllib.request.Request(
         url,
@@ -223,6 +248,15 @@ def run_mock() -> int:
     d_fav = build_r1d_contact(0, 2, "أحمد", "+201001234567")
     assert len(d_fav) <= MSG_MAX
     print(f"RX R1D dial={parsed_d[1]!r} sync={d_sync[0]} -> TX fav={len(d_fav)} B")
+
+    h10 = parse_r1h(b"R1H\x10" + struct.pack("<BBIH", 82, 0, 5420, 245))
+    h11 = parse_r1h(b"R1H\x11" + struct.pack("<HBHHHH", 370, 96, 80, 198, 92, 14))
+    h12 = parse_r1h(b"R1H\x12" + struct.pack("<HHHHBBB", 2400, 3584, 9420, 16384, 3, 2, 72))
+    assert h10 and h11 and h12
+    print(f"RX R1H activity={h10} sleep_min={h11['asleep_min']} heap_free={h12['heap_free_kb']}KB")
+    w_pkts = build_r1w_chunks(16, 16, b"\x00\x1f" * 256)
+    assert all(len(p) <= MSG_MAX for p in w_pkts)
+    print(f"TX R1W wallpaper chunks: {len(w_pkts)} (max {max(len(p) for p in w_pkts)} B)")
     print("OK")
     return 0
 

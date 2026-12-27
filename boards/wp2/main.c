@@ -14,6 +14,7 @@
 #include "sleep.h"
 #include "stress.h"
 #include "timer.h"
+#include "workout.h"
 
 void wp2_figos_main(void *arg)
 {
@@ -29,5 +30,6 @@ void wp2_figos_main(void *arg)
     fig_app_register(&SLEEP_APP);
     fig_app_register(&MEDIA_APP);
     fig_app_register(&DIALER_APP);
+    fig_app_register(&WORKOUT_APP);
     fig_run();
 }

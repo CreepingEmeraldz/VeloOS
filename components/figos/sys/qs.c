@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "esp_heap_caps.h"
 #include "fig_os.h"
 #include "fig_hw.h"
 #include "curved_text.h"
@@ -177,12 +178,108 @@ static bool qs_rotary(int d)
     return true;
 }
 static const char *qs_edge(int *icon, bool *tonal) { *icon = FIG_ICON_MIC; *tonal = true; return "Assistant"; }
+
+// ----- Real-time Gemini Assistant Visualizer (PSRAM allocated on enter, freed on exit) -----
+extern float audio_level(void);
+typedef struct {
+    float phase;
+    float bars[7];
+    bool online;
+    bool close_down;
+} asst_ui_t;
+static asst_ui_t *AS;
+
+static void asst_enter(void)
+{
+    if (!AS) AS = heap_caps_calloc(1, sizeof *AS, MALLOC_CAP_SPIRAM);
+    if (!AS) return;
+    AS->phase = 0;
+    AS->close_down = false;
+    for (int i = 0; i < 7; i++) AS->bars[i] = 16.0f;
+    int rc = board_phone_assistant();
+    AS->online = (rc == FIG_OK);
+    fig_sfx(AS->online ? FIG_SFX_START : FIG_SFX_FAILURE);
+}
+
+static void asst_step(float dt)
+{
+    if (!AS) return;
+    AS->phase += dt * 4.8f;
+    float mic = audio_level();
+    float amp = (mic >= 0.0f) ? fmaxf(mic, 0.25f) : (AS->online ? 0.55f : 0.08f);
+    for (int i = 0; i < 7; i++) {
+        float env = 1.0f - fabsf((float)i - 3.0f) * 0.19f;
+        float wave = 0.5f + 0.5f * sinf(AS->phase + (float)i * 0.85f);
+        float target = 14.0f + 98.0f * env * (0.25f + 0.75f * wave) * amp;
+        AS->bars[i] += (target - AS->bars[i]) * fminf(1.0f, dt * 12.0f);
+    }
+}
+
+static void asst_draw(const fig_xf_t *f, float a)
+{
+    if (!AS) return;
+    const fig_theme_t *th = fig_theme();
+    static const uint32_t GEM_COL[7] = {
+        0x4285F4u, 0x669DF6u, 0x9B72CBu, 0xC58AF9u, 0xD96570u, 0x9B72CBu, 0x4285F4u,
+    };
+    fig_text_mid(&FIG_TYPE_TITLE_SMALL, "Gemini", f, C, 96.0f, th->onSurface, a);
+
+    // 7 animated waveform bars centered around (233, 212)
+    const float bw = 18.0f, gap = 12.0f;
+    const float x0 = C - (7.0f * bw + 6.0f * gap) * 0.5f;
+    for (int i = 0; i < 7; i++) {
+        float h = AS->bars[i];
+        fig_rrect(f, x0 + i * (bw + gap), 212.0f - h * 0.5f, bw, h, bw * 0.5f, fig_hex(GEM_COL[i]), a);
+    }
+
+    fig_text_mid(&FIG_TYPE_BODY_MEDIUM,
+                 AS->online ? "Listening on Gemini..." : "Phone offline",
+                 f, C, 302.0f, AS->online ? th->onSurfaceVariant : th->error, a);
+
+    fig_color_t cbg = AS->close_down ? th->surfaceContainerHigh : th->surfaceContainer;
+    fig_rrect(f, 163.0f, 340.0f, 140.0f, 48.0f, 24.0f, cbg, a);
+    fig_text_mid(&FIG_TYPE_BODY_SMALL, "Close", f, C, 364.0f, th->onSurface, a);
+}
+
+static void asst_close(void)
+{
+    if (AS) {
+        heap_caps_free(AS);
+        AS = NULL;
+    }
+    fig_sfx(FIG_SFX_CLICK);
+    fig_nav_back();
+}
+
+static void asst_press(float x, float y, bool d)
+{
+    if (AS) AS->close_down = d && (x >= 163 && x <= 303 && y >= 340 && y <= 388);
+}
+
+static void asst_tap(float x, float y)
+{
+    (void)x; (void)y;
+    asst_close();
+}
+
+static bool asst_top_press(void) { asst_close(); return true; }
+static bool asst_rotary(int d) { (void)d; asst_close(); return true; }
+
+static const fig_screen_t FIG_SCREEN_ASSISTANT = {
+    .name = "assistant",
+    .time = true,
+    .enter = asst_enter,
+    .step = asst_step,
+    .draw = asst_draw,
+    .press = asst_press,
+    .tap = asst_tap,
+    .top_press = asst_top_press,
+    .rotary = asst_rotary,
+};
+
 static void qs_edge_tap(void)
 {
-    int rc = board_phone_assistant();
-    bool ok = (rc == FIG_OK);
-    fig_sfx(ok ? FIG_SFX_CLICK : FIG_SFX_FAILURE);
-    fig_confirm_show(ok, ok ? "Opening assistant" : "Phone offline", NULL);
+    fig_nav_push(&FIG_SCREEN_ASSISTANT, FIG_ENTER_PUSH);
 }
 const fig_screen_t FIG_SCREEN_QS = { .name = "quick settings", .time = false, .enter = qs_enter, .step = qs_step, .draw = qs_draw,
                                    .press = qs_press, .tap = qs_tap, .drag = qs_drag,

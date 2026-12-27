@@ -153,7 +153,7 @@ static const char *const QUICK_REPLIES[] = {
 #define NREPLIES (int)(sizeof QUICK_REPLIES / sizeof QUICK_REPLIES[0])
 #define REPLY_HUB_ROWS (4 + NREPLIES)   // 0:hdr, 1:Keyboard, 2:Voice, 3:subhdr, 4..10:presets
 #define REPLY_TEXT_MAX 120
-#define VOICE_CAP_S 6.0f
+#define VOICE_CAP_S 20.0f
 
 typedef struct {
     float x, y, w, h;
@@ -496,7 +496,7 @@ static void voice_finish_send(void)
     const int16_t *pcm = audio_recording() ? audio_rec_stop(&n) : NULL;
     RU->voice.active = false;
 
-    size_t max_bytes = 24000;   // <= 6 s @ 8 kHz IMA ADPCM (4 KB/s)
+    size_t max_bytes = 80000;   // <= 20 s @ 8 kHz IMA ADPCM (4 KB/s), freed immediately after send
     uint8_t *adpcm = heap_caps_malloc(max_bytes, MALLOC_CAP_SPIRAM);
     size_t out_len = 0;
     if (adpcm && pcm && n >= 4) {
@@ -568,8 +568,8 @@ static void voice_draw(const fig_xf_t *f, float a)
 
     char tbuf[24];
     int sec = (int)RU->voice.elapsed;
-    if (sec > 6) sec = 6;
-    snprintf(tbuf, sizeof tbuf, "0:%02d / 0:06", sec);
+    if (sec > 20) sec = 20;
+    snprintf(tbuf, sizeof tbuf, "0:%02d / 0:20", sec);
     draw_text_center(&FIG_TYPE_TITLE_MEDIUM, tbuf, f, C, 286, th->onSurface, a);
     draw_text_center(&FIG_TYPE_BODY_MEDIUM,
                      RU->voice.active ? "Tap to stop & send" : "Tap mic to record",

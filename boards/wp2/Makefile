@@ -36,8 +36,8 @@ CFLAGS += -DFIG_FRAME_HZ=$(FRAME_HZ)
 CFLAGS += -Dgfx_trunc=1
 # opt-in span profiler (SPAN_PROF=1): disabled by default to avoid per-span cycle-counter overhead on the watch
 CFLAGS += $(if $(SPAN_PROF),-DFIG_SPAN_PROF)
-# the text layers' cache: 384 KB on WP2 (within ~2.5-2.9 MiB live heap) to avoid re-rasterization churn while scrolling
-CFLAGS += -D'TEXT_LAYER_BUDGET=(384 * 1024)'
+# the text layers' cache: 256 KB on WP2 to preserve contiguous PSRAM for WAMR linear memory and avoid OOM
+CFLAGS += -D'TEXT_LAYER_BUDGET=(256 * 1024)'
 # Wear OS-style neutral surfaces on black (core/theme.c): charcoal #0F1A21 and slate #20272C cards and pills
 CFLAGS += -DFIG_WEAR_SURFACES=1
 
@@ -52,7 +52,7 @@ OS_SRCS = core/gfx.c core/imu.c core/watch.c core/place.c core/shapes.c core/sha
           sys/recovery_ui.c sys/storage_ui.c sys/recents_ui.c sys/store_api.c sys/fig_err.c sys/wasm_apps.c \
           core/recstore.c core/store.c core/logring.c core/hwinfo.c core/cdinfo.c
 # the apps that need nothing the watch lacks (Weather and Controller need the network, Lamp the LEDs)
-APPS = timer level notes flashlight heart activity stress oxygen sleep media dialer
+APPS = timer level notes flashlight heart activity stress oxygen sleep media dialer workout
 APP_DIRS = $(addprefix $(FIGOS)/apps/,$(APPS))
 APP_SRCS = $(foreach d,$(APP_DIRS),$(wildcard $(d)/*.c))
 PLATFORM_SRCS = $(wildcard $(CURDIR)/*.c)

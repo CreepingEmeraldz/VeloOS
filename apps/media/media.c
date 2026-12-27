@@ -3,6 +3,7 @@
 // with a scrollable upcoming Spotify Queue view (supports Arabic RTL titles via text.c).
 #include "media.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,7 @@
 #include "../../components/figos/core/arabic.h"
 #include "../../components/figos/core/board.h"
 #include "esp_heap_caps.h"
+#include "fig_hw.h"
 #include "fig_list.h"
 #include "fig_phone.h"
 #include "figos.h"
@@ -36,6 +38,7 @@ typedef struct {
     board_media_item_t q[QUEUE_MAX];
     int qn;
     int down_btn;
+    float vol_lvl;
     double status_until;
     char status[36];
 } media_ui_t;
@@ -46,7 +49,10 @@ static void media_ensure(void)
 {
     if (!M) {
         M = heap_caps_calloc(1, sizeof *M, MALLOC_CAP_SPIRAM);
-        if (M) M->down_btn = -1;
+        if (M) {
+            M->down_btn = -1;
+            M->vol_lvl = 0.5f;
+        }
     }
 }
 
@@ -301,6 +307,26 @@ static void main_tap(float x, float y)
     }
 }
 
+static bool media_volume_rotary(int detents)
+{
+    if (detents == 0) return false;
+    media_ensure();
+    if (!M) return false;
+    fig_media_cmd_t cmd = detents > 0 ? FIG_MEDIA_VOLUME_UP : FIG_MEDIA_VOLUME_DOWN;
+    int steps = detents > 0 ? detents : -detents;
+    if (steps > 4) steps = 4;
+    for (int i = 0; i < steps; i++) {
+        fig_media_cmd(cmd);
+        board_media_r1_cmd((uint8_t)cmd, 0);
+    }
+    M->vol_lvl += (float)detents * 0.1f;
+    if (M->vol_lvl < 0.0f) M->vol_lvl = 0.0f;
+    if (M->vol_lvl > 1.0f) M->vol_lvl = 1.0f;
+    fig_rotary_level(M->vol_lvl);
+    fig_sfx(FIG_SFX_CLICK);
+    return true;
+}
+
 static const fig_screen_t MEDIA_MAIN = {
     .name = "media",
     .app = &MEDIA_APP,
@@ -310,6 +336,7 @@ static const fig_screen_t MEDIA_MAIN = {
     .draw = main_draw,
     .press = main_press,
     .tap = main_tap,
+    .rotary = media_volume_rotary,
     .edge_action = main_edge_action,
     .edge_tap = main_edge_tap,
 };
@@ -397,6 +424,7 @@ static const fig_tile_t MEDIA_TILE = {
     .draw = media_tile_draw,
     .tap = media_tile_tap,
     .button = media_tile_button,
+    .rotary = media_volume_rotary,
 };
 
 const fig_app_t MEDIA_APP = {

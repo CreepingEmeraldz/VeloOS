@@ -1257,6 +1257,34 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
     }
     case F_MINIMAL: {
         fig_xf_t g = about(f, tk, C, 200);
+        if (!ambient) {
+            const uint16_t *wp = NULL;
+            int ww = 0, wh = 0;
+            if (board_wallpaper_get(&wp, &ww, &wh) && wp && ww > 0 && wh > 0 && !gfx_probing()) {
+                uint8_t row[FIG_REF_W * 4];
+                int alpha = (int)(clamp01(a * 0.45f) * 256.0f);
+                for (int y = 0; y < FIG_REF_H; y++) {
+                    int sy = (y * wh) / FIG_REF_H;
+                    int dy = y - (int)C;
+                    int max_dx2 = (int)(C * C) - dy * dy;
+                    if (max_dx2 <= 0) continue;
+                    int dx = (int)sqrtf((float)max_dx2);
+                    int x0 = (int)C - dx, x1 = (int)C + dx;
+                    if (x0 < 0) x0 = 0;
+                    if (x1 > FIG_REF_W) x1 = FIG_REF_W;
+                    const uint16_t *src = wp + sy * ww;
+                    for (int x = x0; x < x1; x++) {
+                        uint16_t p = src[(x * ww) / FIG_REF_W];
+                        int o = (x - x0) * 4;
+                        row[o + 0] = (uint8_t)(((p >> 11) & 0x1F) * 255 / 31);
+                        row[o + 1] = (uint8_t)(((p >> 5) & 0x3F) * 255 / 63);
+                        row[o + 2] = (uint8_t)((p & 0x1F) * 255 / 31);
+                        row[o + 3] = 255;
+                    }
+                    gfx_rgba_row(x0, y, row, x1 - x0, alpha);
+                }
+            }
+        }
         draw_date(&g, a * (ambient ? 0.7f : 0.9f), 112);
         draw_time(&g, a, &FIG_TYPE_FACE_MODULAR, R0, 156, ink);
         break;

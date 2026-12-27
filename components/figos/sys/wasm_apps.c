@@ -1289,6 +1289,7 @@ static void make_room(void)
 }
 static bool load_room(slot_t *s)
 {
+    if (!s->inst) make_room();   // proactively reclaim idle WASM + text cache before allocating module & linear memory
     if (load(s) || !s->noMem) return s->inst != NULL;
     make_room();
     return load(s);

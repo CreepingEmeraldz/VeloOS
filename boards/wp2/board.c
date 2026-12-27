@@ -287,6 +287,10 @@ struct wp2_r1_ext {
     int queue_n;
     board_contact_t favs[WP2_FAV_MAX];
     int favs_n;
+    uint16_t *wall_px;
+    int wall_w, wall_h;
+    bool wall_ready;
+    bool wall_loaded;
 };
 static struct wp2_r1_ext *r1_ext;
 
@@ -404,6 +408,118 @@ int board_contacts_req_sync(void)
     return board_phone_rpc(pkt, (int)sizeof pkt);
 }
 
+// ----- R1H (Health + Watch Telemetry Sync) & R1W (Custom Wallpaper) — 0 B extra .bss -----
+#define WP2_WALL_MAX 116
+static void r1_send_telemetry(void)
+{
+    bool chg = false, usb = false;
+    int bat = board_battery(&usb, &chg);
+    if (bat < 0) bat = 0;
+    if (bat > 100) bat = 100;
+
+    fig_health_day_t d;
+    fig_sleep_t sl;
+    memset(&d, 0, sizeof d);
+    memset(&sl, 0, sizeof sl);
+    board_health(&d, &sl);
+    uint32_t steps = d.steps > 0 ? (uint32_t)d.steps : 0;
+    uint16_t kcal = d.kcal > 0 ? (uint16_t)(d.kcal > 65535 ? 65535 : d.kcal) : 0;
+    bool worn = false;
+    int hr = board_hr_read(&worn);
+    if (hr <= 0 && d.hr_last > 0) hr = d.hr_last;
+    if (hr < 0) hr = 0;
+    if (hr > 255) hr = 255;
+
+    uint8_t p10[12] = { 'R', '1', 'H', 0x10, (uint8_t)bat, (uint8_t)(chg ? 1 : 0),
+                        (uint8_t)(steps & 0xFF), (uint8_t)((steps >> 8) & 0xFF),
+                        (uint8_t)((steps >> 16) & 0xFF), (uint8_t)((steps >> 24) & 0xFF),
+                        (uint8_t)(kcal & 0xFF), (uint8_t)((kcal >> 8) & 0xFF) };
+    board_phone_rpc(p10, (int)sizeof p10);
+
+    uint32_t by_k[4] = { 0, 0, 0, 0 }, sum_s = 0;
+    if (sl.valid) {
+        int ns = sl.n < FIG_SLEEP_STAGES ? sl.n : FIG_SLEEP_STAGES;
+        for (int i = 0; i < ns; i++) {
+            uint32_t sec = sl.stage[i].seconds <= 86400u ? sl.stage[i].seconds : 0;
+            by_k[sl.stage[i].kind & 3] += sec;
+            sum_s += sec;
+        }
+    }
+    uint32_t asleep_s = by_k[1] + by_k[2] + by_k[3];
+    uint8_t eff = sum_s > 0 ? (uint8_t)((asleep_s * 100u + sum_s / 2) / sum_s) : 0;
+    uint16_t am = (uint16_t)(asleep_s / 60u);
+    uint16_t dm = (uint16_t)(by_k[3] / 60u), lm = (uint16_t)(by_k[2] / 60u);
+    uint16_t rm = (uint16_t)(by_k[1] / 60u), wm = (uint16_t)(by_k[0] / 60u);
+    uint8_t p11[15] = { 'R', '1', 'H', 0x11,
+                        (uint8_t)(am & 0xFF), (uint8_t)((am >> 8) & 0xFF), eff,
+                        (uint8_t)(dm & 0xFF), (uint8_t)((dm >> 8) & 0xFF),
+                        (uint8_t)(lm & 0xFF), (uint8_t)((lm >> 8) & 0xFF),
+                        (uint8_t)(rm & 0xFF), (uint8_t)((rm >> 8) & 0xFF),
+                        (uint8_t)(wm & 0xFF), (uint8_t)((wm >> 8) & 0xFF) };
+    board_phone_rpc(p11, (int)sizeof p11);
+
+    board_mem_stats_t ms = { 0 };
+    board_mem_stats(&ms);
+    board_nand_info_t ni = { 0 };
+    board_nand_scan(&ni);
+    uint8_t wcnt = (uint8_t)fig__wasm_count();
+    uint8_t leg = ni.legacy_count > 255 ? 255 : (uint8_t)ni.legacy_count;
+    uint16_t hf = (uint16_t)(ms.free_kb > 65535 ? 65535 : ms.free_kb);
+    uint16_t ht = (uint16_t)(ms.total_kb > 65535 ? 65535 : ms.total_kb);
+    uint16_t nf = (uint16_t)(ni.free_kb > 65535 ? 65535 : ni.free_kb);
+    uint16_t nt = (uint16_t)(ni.total_kb > 65535 ? 65535 : ni.total_kb);
+    uint8_t p12[15] = { 'R', '1', 'H', 0x12,
+                        (uint8_t)(hf & 0xFF), (uint8_t)((hf >> 8) & 0xFF),
+                        (uint8_t)(ht & 0xFF), (uint8_t)((ht >> 8) & 0xFF),
+                        (uint8_t)(nf & 0xFF), (uint8_t)((nf >> 8) & 0xFF),
+                        (uint8_t)(nt & 0xFF), (uint8_t)((nt >> 8) & 0xFF),
+                        leg, wcnt, (uint8_t)hr };
+    board_phone_rpc(p12, (int)sizeof p12);
+}
+
+static uint32_t le32(const uint8_t *p);
+
+static void r1_handle_wallpaper(const uint8_t *m, int n)
+{
+    struct wp2_r1_ext *e = r1_ext_get();
+    if (!e || n < 1) return;
+    uint8_t op = m[0];
+    if (op == 0x01 && n >= 5) {
+        int w = (int)(m[1] | (m[2] << 8));
+        int h = (int)(m[3] | (m[4] << 8));
+        if (w < 16 || h < 16 || w > WP2_WALL_MAX || h > WP2_WALL_MAX) return;
+        e->wall_ready = false;
+        heap_caps_free(e->wall_px);
+        e->wall_px = heap_caps_calloc((size_t)(w * h), sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+        if (!e->wall_px) { e->wall_w = e->wall_h = 0; return; }
+        e->wall_w = w; e->wall_h = h;
+    } else if (op == 0x02 && n >= 5 && e->wall_px) {
+        uint32_t off = le32(m + 1);
+        uint32_t cap = (uint32_t)(e->wall_w * e->wall_h * 2);
+        uint32_t len = (uint32_t)(n - 5);
+        if (off + len <= cap) memcpy((uint8_t *)e->wall_px + off, m + 5, len);
+    } else if (op == 0x03 && e->wall_px) {
+        e->wall_ready = true;
+        uint8_t ack[4] = { 'R', '1', 'W', 0x01 };
+        board_phone_rpc(ack, (int)sizeof ack);
+    } else if (op == 0x04) {
+        e->wall_ready = false;
+        heap_caps_free(e->wall_px);
+        e->wall_px = NULL; e->wall_w = e->wall_h = 0;
+        uint8_t ack[4] = { 'R', '1', 'W', 0x00 };
+        board_phone_rpc(ack, (int)sizeof ack);
+    }
+}
+
+bool board_wallpaper_get(const uint16_t **rgb565, int *w, int *h)
+{
+    if (!r1_ext || !r1_ext->wall_ready || !r1_ext->wall_px) return false;
+    if (rgb565) *rgb565 = r1_ext->wall_px;
+    if (w) *w = r1_ext->wall_w;
+    if (h) *h = r1_ext->wall_h;
+    return true;
+}
+
 // ----- Safe /NAND:/wp2apps/ legacy storage inspector & cleanup (0 B .bss) -----
 // Verified JX402 1.0.0.73 stock FS entry points (cmf-watch-sdk fw/wp2-core/src/stock.rs).
 #define WP2_FS_FIND_MOUNT 0x10106FA1u
@@ -429,8 +545,6 @@ static bool wp2_nand_is_protected(const char *name)
     }
     return false;
 }
-
-static uint32_t le32(const uint8_t *p);
 
 bool board_nand_scan(board_nand_info_t *out)
 {
@@ -573,6 +687,8 @@ static bool link_poll(void)
             }
             else if (n >= 5 && line[2] == 'M') r1_handle_media((const uint8_t *)line + 3, n - 3);
             else if (n >= 6 && line[2] == 'D') r1_handle_dialer((const uint8_t *)line + 3, n - 3);
+            else if (n >= 4 && line[2] == 'H' && line[3] == 0x01) r1_send_telemetry();
+            else if (n >= 4 && line[2] == 'W') r1_handle_wallpaper((const uint8_t *)line + 3, n - 3);
             else fig__wasm_phone(line, n);
             link_until = wp2_millis() + LINK_AWAKE_MS;
             continue;

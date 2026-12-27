@@ -31,11 +31,13 @@ typedef struct {
     int len;
     board_contact_t favs[FAV_MAX];
     int nfavs;
+    bool favs_loaded;
     char status[36];
     double status_until;
 } dialer_ui_t;
 
 static dialer_ui_t *D;
+static void load_favs_store(void);
 
 static void build_keys(void)
 {
@@ -62,6 +64,12 @@ static void dialer_ensure(void)
             D->down_key = -1;
             build_keys();
         }
+    }
+    if (D && !D->favs_loaded) {
+        D->favs_loaded = true;
+        int got = board_contacts_get(D->favs, FAV_MAX);
+        if (got > 0) D->nfavs = got;
+        else load_favs_store();
     }
 }
 
@@ -356,6 +364,7 @@ static int tile_get_favs(board_contact_t out[3])
 {
     int n = board_contacts_get(out, 3);
     if (n > 0) return n;
+    dialer_ensure();
     if (D && D->nfavs > 0) {
         n = D->nfavs < 3 ? D->nfavs : 3;
         memcpy(out, D->favs, (size_t)n * sizeof *out);
@@ -431,10 +440,24 @@ static const fig_tile_t DIALER_TILE = {
     .button = dialer_tile_button,
 };
 
+// Crisp dedicated green Wear OS Phone icon (0 B .bss, 0 B font cost)
+static void dialer_draw_icon(const fig_xf_t *f, float a, float cx, float cy, float size)
+{
+    const float r = size * 0.5f;
+    fig_circle(f, cx, cy, r, fig_hex(0x34A853u), a);
+    // Stylized white handset silhouette (earpiece + bridge + mouthpiece)
+    fig_color_t w = fig_hex(0xFFFFFFu);
+    fig_rrect(f, cx - r * 0.42f, cy - r * 0.44f, r * 0.28f, r * 0.34f, r * 0.12f, w, a);
+    fig_rrect(f, cx - r * 0.34f, cy - r * 0.18f, r * 0.20f, r * 0.46f, r * 0.08f, w, a);
+    fig_rrect(f, cx - r * 0.34f, cy + r * 0.16f, r * 0.72f, r * 0.20f, r * 0.09f, w, a);
+    fig_rrect(f, cx + r * 0.12f, cy + r * 0.10f, r * 0.32f, r * 0.30f, r * 0.12f, w, a);
+}
+
 const fig_app_t DIALER_APP = {
     .id = "dialer",
     .name = "Phone",
     .icon = FIG_ICON_SMARTPHONE,
+    .draw_icon = dialer_draw_icon,
     .seed = 0x34A853,
     .on_open = on_open,
     .tile = &DIALER_TILE,
