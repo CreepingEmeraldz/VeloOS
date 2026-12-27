@@ -89,6 +89,17 @@
                         app:cornerRadius="16dp" />
                 </LinearLayout>
 
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnPickDevice"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:backgroundTint="@color/surface_slate"
+                    android:text="Pick Paired / Nearby Device"
+                    android:textColor="@color/text_primary"
+                    android:textSize="13sp"
+                    app:cornerRadius="16dp" />
+
                 <com.google.android.material.switchmaterial.SwitchMaterial
                     android:id="@+id/swAutoReconnect"
                     android:layout_width="match_parent"

@@ -11,15 +11,19 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.ArrayAdapter
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.idk.companion.databinding.ActivityMainBinding
 import com.idk.companion.protocol.ConnectionState
+import com.idk.companion.protocol.DiscoveredWatch
 import com.idk.companion.protocol.PacketLogBus
 import com.idk.companion.service.BleWatchService
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -45,6 +49,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         b.btnConnect.setOnClickListener { sendServiceAction(BleWatchService.ACTION_CONNECT) }
+        b.btnPickDevice.setOnClickListener { openDevicePicker() }
         b.btnDisconnect.setOnClickListener { sendServiceAction(BleWatchService.ACTION_DISCONNECT) }
         b.btnGrantPerms.setOnClickListener { requestMissingRuntimePerms() }
         b.btnNotifAccess.setOnClickListener {
@@ -155,6 +160,45 @@ class MainActivity : AppCompatActivity() {
             "Contacts (R1D): ${ok(contactsOk)}\n" +
             "Calls (R1D)   : ${ok(callOk)}\n" +
             "Battery Unres.: ${ok(battOk)}"
+    }
+
+    private fun openDevicePicker() {
+        sendServiceAction(BleWatchService.ACTION_SCAN_ONLY)
+        val shownDevices = mutableListOf<DiscoveredWatch>()
+        val labels = mutableListOf("Searching paired & nearby devices...")
+        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Pick Paired / Nearby Device")
+            .setAdapter(adapter) { d, which ->
+                val chosen = shownDevices.getOrNull(which) ?: return@setAdapter
+                d.dismiss()
+                val intent = Intent(this, BleWatchService::class.java)
+                    .setAction(BleWatchService.ACTION_CONNECT_MAC)
+                    .putExtra(BleWatchService.EXTRA_MAC, chosen.address)
+                ContextCompat.startForegroundService(this, intent)
+            }
+            .setNegativeButton("Close", null)
+            .create()
+
+        val watchJob: Job = lifecycleScope.launch {
+            PacketLogBus.discoveredDevices.collectLatest { list ->
+                shownDevices.clear()
+                labels.clear()
+                if (list.isEmpty()) {
+                    labels.add("Searching paired & nearby devices...")
+                } else {
+                    shownDevices.addAll(list)
+                    for (item in list) {
+                        val rssiPart = if (item.rssi != null) " (${item.rssi} dBm)" else ""
+                        labels.add("${item.name} [${item.source}]$rssiPart\n${item.address}")
+                    }
+                }
+                adapter.notifyDataSetChanged()
+            }
+        }
+        dialog.setOnDismissListener { watchJob.cancel() }
+        dialog.show()
     }
 
     private fun playLastVoice() {

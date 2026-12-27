@@ -10,6 +10,13 @@ import java.util.Locale
 
 enum class ConnectionState { DISCONNECTED, SCANNING, CONNECTING, CONNECTED }
 
+data class DiscoveredWatch(
+    val name: String,
+    val address: String,
+    val source: String,
+    val rssi: Int? = null
+)
+
 object PacketLogBus {
     private const val MAX_LINES = 120
     private val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -25,6 +32,44 @@ object PacketLogBus {
 
     private val _lastVoiceWav = MutableStateFlow<File?>(null)
     val lastVoiceWav: StateFlow<File?> = _lastVoiceWav.asStateFlow()
+
+    private val _discoveredDevices = MutableStateFlow<List<DiscoveredWatch>>(emptyList())
+    val discoveredDevices: StateFlow<List<DiscoveredWatch>> = _discoveredDevices.asStateFlow()
+
+    private fun sourceRank(source: String): Int = when (source) {
+        "Connected" -> 0
+        "Paired" -> 1
+        else -> 2
+    }
+
+    @Synchronized
+    fun clearDiscovered() {
+        _discoveredDevices.value = emptyList()
+    }
+
+    @Synchronized
+    fun upsertDiscovered(device: DiscoveredWatch) {
+        val current = _discoveredDevices.value.toMutableList()
+        val idx = current.indexOfFirst { it.address.equals(device.address, ignoreCase = true) }
+        if (idx >= 0) {
+            val prev = current[idx]
+            val bestSource = if (sourceRank(device.source) <= sourceRank(prev.source)) device.source else prev.source
+            val bestName = when {
+                device.name.isNotBlank() && device.name != "Unnamed" -> device.name
+                else -> prev.name
+            }
+            current[idx] = DiscoveredWatch(
+                name = bestName,
+                address = prev.address,
+                source = bestSource,
+                rssi = device.rssi ?: prev.rssi
+            )
+        } else {
+            current.add(device)
+        }
+        current.sortWith(compareBy<DiscoveredWatch>({ sourceRank(it.source) }, { it.name.lowercase(Locale.US) }))
+        _discoveredDevices.value = current
+    }
 
     fun setState(newState: ConnectionState, label: String? = null) {
         _state.value = newState

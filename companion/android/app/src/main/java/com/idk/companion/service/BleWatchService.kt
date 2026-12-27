@@ -1,5 +1,6 @@
 package com.idk.companion.service
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -13,16 +14,21 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.idk.companion.protocol.ConnectionState
+import com.idk.companion.protocol.DiscoveredWatch
 import com.idk.companion.protocol.ImaAdpcmDecoder
 import com.idk.companion.protocol.PacketLogBus
 import com.idk.companion.protocol.R1Protocol
@@ -46,6 +52,9 @@ import java.util.Locale
 class BleWatchService : Service() {
     companion object {
         const val ACTION_CONNECT = "com.idk.companion.ACTION_CONNECT"
+        const val ACTION_CONNECT_MAC = "com.idk.companion.ACTION_CONNECT_MAC"
+        const val ACTION_SCAN_ONLY = "com.idk.companion.ACTION_SCAN_ONLY"
+        const val EXTRA_MAC = "extra_mac"
         const val ACTION_DISCONNECT = "com.idk.companion.ACTION_DISCONNECT"
         const val ACTION_SYNC_FAVS = "com.idk.companion.ACTION_SYNC_FAVS"
         const val ACTION_PUSH_MEDIA = "com.idk.companion.ACTION_PUSH_MEDIA"
@@ -80,6 +89,8 @@ class BleWatchService : Service() {
     private var loopJob: Job? = null
     private var scanJob: Job? = null
     private var reconnectJob: Job? = null
+    private var activeScanner: BluetoothLeScanner? = null
+    private var activeScanCallback: ScanCallback? = null
     private var voiceBoostUntil = 0L
 
     private data class VoiceAsm(val noteKey: Long, var rate: Int, val buf: ByteArrayOutputStream = ByteArrayOutputStream())
@@ -98,10 +109,20 @@ class BleWatchService : Service() {
         when (intent?.action) {
             ACTION_CONNECT -> {
                 reconnectJob?.cancel()
-                startScanOrConnect()
+                startScanOrConnect(scanOnly = false)
+            }
+            ACTION_SCAN_ONLY -> {
+                reconnectJob?.cancel()
+                startScanOrConnect(scanOnly = true)
+            }
+            ACTION_CONNECT_MAC -> {
+                val mac = intent.getStringExtra(EXTRA_MAC)
+                reconnectJob?.cancel()
+                if (!mac.isNullOrBlank()) connectByMac(mac)
             }
             ACTION_DISCONNECT -> {
                 reconnectJob?.cancel()
+                stopActiveScan()
                 closeGatt()
                 PacketLogBus.setState(ConnectionState.DISCONNECTED, "Disconnected")
                 PacketLogBus.log("BLE", "Disconnected by user")
@@ -111,7 +132,7 @@ class BleWatchService : Service() {
             ACTION_TEST_GEMINI -> scope.launch { launchPhoneAssistant() }
             else -> {
                 if (autoReconnectEnabled() && PacketLogBus.state.value == ConnectionState.DISCONNECTED) {
-                    startScanOrConnect()
+                    startScanOrConnect(scanOnly = false)
                 }
             }
         }
@@ -121,7 +142,7 @@ class BleWatchService : Service() {
     override fun onDestroy() {
         instance = null
         reconnectJob?.cancel()
-        scanJob?.cancel()
+        stopActiveScan()
         loopJob?.cancel()
         closeGatt()
         scope.cancel()
@@ -159,8 +180,125 @@ class BleWatchService : Service() {
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification(text))
     }
 
+    private fun hasConnectPerm(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
+    private fun hasScanPerm(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        }
+
+    private fun isWatchNameMatch(name: String): Boolean {
+        val lower = name.lowercase(Locale.US)
+        return lower.contains("cmf") ||
+            lower.contains("watch") ||
+            lower.contains("wp2") ||
+            lower.contains("nothing") ||
+            lower.contains("figos")
+    }
+
+    private fun scanErrorLabel(code: Int): String = when (code) {
+        ScanCallback.SCAN_FAILED_ALREADY_STARTED -> "ALREADY_STARTED"
+        ScanCallback.SCAN_FAILED_APPLICATION_REGISTRATION_FAILED -> "APP_REG_FAILED"
+        ScanCallback.SCAN_FAILED_INTERNAL_ERROR -> "INTERNAL_ERROR"
+        ScanCallback.SCAN_FAILED_FEATURE_UNSUPPORTED -> "FEATURE_UNSUPPORTED"
+        else -> "CODE_$code"
+    }
+
     @SuppressLint("MissingPermission")
-    private fun startScanOrConnect() {
+    private fun stopActiveScan() {
+        scanJob?.cancel()
+        scanJob = null
+        val cb = activeScanCallback
+        val sc = activeScanner
+        activeScanCallback = null
+        activeScanner = null
+        if (cb != null && sc != null) {
+            runCatching { sc.stopScan(cb) }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectByMac(mac: String) {
+        val btMgr = getSystemService(BluetoothManager::class.java)
+        val adapter: BluetoothAdapter? = btMgr?.adapter
+        if (adapter == null || !adapter.isEnabled) {
+            PacketLogBus.setState(ConnectionState.DISCONNECTED, "Bluetooth is off")
+            PacketLogBus.log("BLE", "Bluetooth adapter unavailable or off")
+            return
+        }
+        if (!hasConnectPerm()) {
+            PacketLogBus.setState(ConnectionState.DISCONNECTED, "Bluetooth connect permission missing")
+            PacketLogBus.log("BLE", "Missing BLUETOOTH_CONNECT permission")
+            return
+        }
+        stopActiveScan()
+        try {
+            val dev = adapter.getRemoteDevice(mac)
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_MAC, mac)
+                .apply()
+            PacketLogBus.log("BLE", "Direct connect chosen watch $mac")
+            connectDevice(dev)
+        } catch (e: Exception) {
+            PacketLogBus.setState(ConnectionState.DISCONNECTED, "Invalid MAC address")
+            PacketLogBus.log("BLE", "Direct connect failed for $mac: ${e.message}")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun collectKnownDevices(btMgr: BluetoothManager, adapter: BluetoothAdapter): BluetoothDevice? {
+        var matchedConnected: BluetoothDevice? = null
+        var matchedBonded: BluetoothDevice? = null
+
+        if (!hasConnectPerm()) {
+            PacketLogBus.log("BLE", "Missing BLUETOOTH_CONNECT; cannot read connected/paired devices")
+            return null
+        }
+
+        val connectedList = try {
+            btMgr.getConnectedDevices(BluetoothProfile.GATT)
+        } catch (sec: SecurityException) {
+            PacketLogBus.log("BLE", "getConnectedDevices denied: ${sec.message}")
+            emptyList()
+        }
+        PacketLogBus.log("BLE", "GATT connected devices: ${connectedList.size}")
+        for (dev in connectedList) {
+            val name = runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Unnamed" }
+            PacketLogBus.log("GATT", "$name (${dev.address})")
+            PacketLogBus.upsertDiscovered(DiscoveredWatch(name, dev.address, "Connected"))
+            if (matchedConnected == null && isWatchNameMatch(name)) {
+                matchedConnected = dev
+            }
+        }
+
+        val bondedSet = try {
+            adapter.bondedDevices ?: emptySet()
+        } catch (sec: SecurityException) {
+            PacketLogBus.log("BLE", "bondedDevices denied: ${sec.message}")
+            emptySet()
+        }
+        PacketLogBus.log("BLE", "Bonded BT devices: ${bondedSet.size}")
+        for (dev in bondedSet) {
+            val name = runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Unnamed" }
+            PacketLogBus.log("PAIR", "$name (${dev.address})")
+            PacketLogBus.upsertDiscovered(DiscoveredWatch(name, dev.address, "Paired"))
+            if (matchedBonded == null && isWatchNameMatch(name)) {
+                matchedBonded = dev
+            }
+        }
+
+        return matchedConnected ?: matchedBonded
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startScanOrConnect(scanOnly: Boolean = false) {
         val btMgr = getSystemService(BluetoothManager::class.java)
         val adapter: BluetoothAdapter? = btMgr?.adapter
         if (adapter == null || !adapter.isEnabled) {
@@ -169,62 +307,108 @@ class BleWatchService : Service() {
             return
         }
 
-        val savedMac = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MAC, null)
-        if (!savedMac.isNullOrBlank()) {
-            try {
-                val dev = adapter.getRemoteDevice(savedMac)
-                PacketLogBus.log("BLE", "Connecting saved watch $savedMac")
-                connectDevice(dev)
-                return
-            } catch (_: IllegalArgumentException) {
-                // Fall through to scan
+        stopActiveScan()
+        if (scanOnly) {
+            PacketLogBus.clearDiscovered()
+        }
+
+        // 1. Try saved watch MAC directly (zero advertising needed)
+        if (!scanOnly) {
+            val savedMac = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MAC, null)
+            if (!savedMac.isNullOrBlank() && hasConnectPerm()) {
+                try {
+                    val dev = adapter.getRemoteDevice(savedMac)
+                    PacketLogBus.log("BLE", "Connecting saved watch $savedMac")
+                    connectDevice(dev)
+                    return
+                } catch (e: Exception) {
+                    PacketLogBus.log("BLE", "Saved MAC failed ($savedMac): ${e.message}")
+                }
             }
+        }
+
+        // 2. Check GATT-connected and bonded Bluetooth devices first
+        val matchedKnown = collectKnownDevices(btMgr, adapter)
+        if (!scanOnly && matchedKnown != null) {
+            val name = runCatching { matchedKnown.name }.getOrNull().orEmpty().ifBlank { "Watch" }
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_MAC, matchedKnown.address)
+                .apply()
+            PacketLogBus.log("BLE", "Auto-matched known device $name (${matchedKnown.address})")
+            connectDevice(matchedKnown)
+            return
+        }
+
+        // 3. Unfiltered low-latency BLE scan (no ScanFilter so nothing is silently dropped)
+        if (!hasScanPerm()) {
+            val missing = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "BLUETOOTH_SCAN" else "ACCESS_FINE_LOCATION"
+            if (!scanOnly) PacketLogBus.setState(ConnectionState.DISCONNECTED, "Missing $missing")
+            PacketLogBus.log("BLE", "Cannot start BLE scan: missing $missing")
+            return
         }
 
         val scanner = adapter.bluetoothLeScanner ?: run {
             PacketLogBus.log("BLE", "BLE scanner unavailable")
             return
         }
-        scanJob?.cancel()
-        PacketLogBus.setState(ConnectionState.SCANNING, "Scanning for CMF Watch Pro 2...")
-        PacketLogBus.log("BLE", "Scanning for CMF Watch Pro 2")
-        updateNotification("Scanning...")
 
+        val loggedAddrs = HashSet<String>()
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val name = result.device.name ?: result.scanRecord?.deviceName ?: ""
-                if (name.lowercase(Locale.US).contains("cmf")) {
-                    scanner.stopScan(this)
-                    scanJob?.cancel()
+                val dev = result.device
+                val addr = dev.address
+                val name = (runCatching { dev.name }.getOrNull() ?: result.scanRecord?.deviceName).orEmpty().ifBlank { "Unnamed" }
+                PacketLogBus.upsertDiscovered(DiscoveredWatch(name, addr, "BLE Scan", result.rssi))
+                if (loggedAddrs.add(addr)) {
+                    PacketLogBus.log("SCAN", "$name ($addr) rssi=${result.rssi}")
+                }
+                if (!scanOnly && isWatchNameMatch(name)) {
+                    stopActiveScan()
                     getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                        .putString(KEY_MAC, result.device.address)
+                        .putString(KEY_MAC, addr)
                         .apply()
-                    PacketLogBus.log("BLE", "Found $name (${result.device.address})")
-                    connectDevice(result.device)
+                    PacketLogBus.log("BLE", "Matched BLE device $name ($addr)")
+                    connectDevice(dev)
                 }
             }
 
             override fun onScanFailed(errorCode: Int) {
-                PacketLogBus.setState(ConnectionState.DISCONNECTED, "Scan failed ($errorCode)")
-                PacketLogBus.log("BLE", "Scan failed code=$errorCode")
-                scheduleReconnect()
+                val label = scanErrorLabel(errorCode)
+                stopActiveScan()
+                if (!scanOnly) PacketLogBus.setState(ConnectionState.DISCONNECTED, "Scan failed ($label)")
+                PacketLogBus.log("BLE", "onScanFailed($errorCode: $label)")
+                if (!scanOnly) scheduleReconnect()
             }
         }
 
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+
+        if (!scanOnly) {
+            PacketLogBus.setState(ConnectionState.SCANNING, "Scanning nearby BLE...")
+            updateNotification("Scanning...")
+        }
+
         try {
-            scanner.startScan(cb)
+            activeScanner = scanner
+            activeScanCallback = cb
+            scanner.startScan(null, settings, cb)
+            PacketLogBus.log("BLE", "Unfiltered LOW_LATENCY BLE scan started")
         } catch (sec: SecurityException) {
-            PacketLogBus.setState(ConnectionState.DISCONNECTED, "Bluetooth permission missing")
-            PacketLogBus.log("BLE", "Missing scan permission: ${sec.message}")
+            activeScanner = null
+            activeScanCallback = null
+            if (!scanOnly) PacketLogBus.setState(ConnectionState.DISCONNECTED, "Bluetooth scan permission missing")
+            PacketLogBus.log("BLE", "startScan denied: ${sec.message}")
             return
         }
 
         scanJob = scope.launch {
             delay(15_000)
-            runCatching { scanner.stopScan(cb) }
-            if (PacketLogBus.state.value == ConnectionState.SCANNING) {
+            stopActiveScan()
+            PacketLogBus.log("BLE", "BLE scan finished (${loggedAddrs.size} unique nearby)")
+            if (!scanOnly && PacketLogBus.state.value == ConnectionState.SCANNING) {
                 PacketLogBus.setState(ConnectionState.DISCONNECTED, "Watch not found")
-                PacketLogBus.log("BLE", "Scan timeout")
                 scheduleReconnect()
             }
         }
