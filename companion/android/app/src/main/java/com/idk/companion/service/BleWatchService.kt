@@ -316,11 +316,11 @@ class BleWatchService : Service() {
         }
 
         @Deprecated("Deprecated in Java")
-        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothCharacteristic) {
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
             handleNotify(characteristic, characteristic.value ?: return)
         }
 
-        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothCharacteristic, value: ByteArray) {
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
             handleNotify(characteristic, value)
         }
     }
