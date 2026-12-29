@@ -12,6 +12,10 @@ object R1Protocol {
     const val WALL_MAX = 116
     const val R1W_CHUNK_MAX = 119 // 128 - ("R1W" + 0x02 + u32le offset = 8) -> keep <= 119 for safe margin
 
+    /** R1V's note key for a question to Gemini, not a reply (core/companion.h CP_ASK). */
+    const val ASK_KEY = 0xFFFFFFFFL
+
+    data class R1NNote(val noteKey: Long, val title: String, val text: String)
     data class R1RReply(val flags: Int, val noteKey: Long, val text: String)
     data class R1VChunk(val flags: Int, val noteKey: Long, val seq: Int, val rate: Int, val adpcm: ByteArray) {
         val isStart: Boolean get() = (flags and 1) != 0
@@ -19,7 +23,8 @@ object R1Protocol {
     }
     data class R1MCmd(val cmd: Int, val arg: Int)
     data class R1QRequest(val reqId: Int, val cmd: Int, val prompt: String)
-    data class R1FSos(val kind: Int, val reason: Int) {
+    /** id: the same on every resend of one SOS (0: an older watch, which gave none). */
+    data class R1FSos(val kind: Int, val id: Int) {
         val isFall: Boolean get() = kind == 0x10
     }
 
@@ -82,6 +87,16 @@ object R1Protocol {
         return R1RReply(flags, key, text)
     }
 
+    /** R1N <key:u32> <title> 0 <text>: the message the next reply with this key is for (their beginnings). */
+    fun parseR1N(data: ByteArray): R1NNote? {
+        if (data.size < 8 || !hasPrefix(data, "R1N")) return null
+        val key = ByteBuffer.wrap(data, 3, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+        val nul = (7 until data.size).firstOrNull { data[it] == 0.toByte() } ?: data.size
+        val title = String(data, 7, nul - 7, Charsets.UTF_8)
+        val text = if (nul + 1 < data.size) String(data, nul + 1, data.size - nul - 1, Charsets.UTF_8) else ""
+        return R1NNote(key, title, text)
+    }
+
     fun parseR1V(data: ByteArray): R1VChunk? {
         if (data.size < 10 || !hasPrefix(data, "R1V")) return null
         val flags = data[3].toInt() and 0xFF
@@ -100,7 +115,7 @@ object R1Protocol {
         return data[3].toInt() and 0xFF
     }
 
-    /** 5-byte R1F Emergency SOS: "R1F" <0x10=fall | 0x11=manual> <reason> (ignores 4-byte Find Phone). */
+    /** 5-byte R1F Emergency SOS: "R1F" <0x10=fall | 0x11=manual> <id> (ignores 4-byte Find Phone). */
     fun parseR1FSos(data: ByteArray): R1FSos? {
         if (data.size != 5 || !hasPrefix(data, "R1F")) return null
         val kind = data[3].toInt() and 0xFF
@@ -177,7 +192,7 @@ object R1Protocol {
         }
     }
 
-    /** R1W ACK: "R1W" <status:u8> (1 = committed, 0 = cleared). */
+    /** R1W ACK: "R1W" <status:u8> (1 = committed, 0 = cleared, 2 = a part is missing: send it again). */
     fun parseR1WAck(data: ByteArray): Int? {
         if (data.size < 4 || !hasPrefix(data, "R1W")) return null
         return data[3].toInt() and 0xFF
@@ -197,7 +212,7 @@ object R1Protocol {
         return bb.array()
     }
 
-    /** R1R ACK: status 1=sent, 0=failed, 2=no RemoteInput. */
+    /** R1R ACK: status 1=sent, 0=no such message, 2=it takes no reply. */
     fun buildR1RAck(noteKey: Long, status: Int): ByteArray =
         ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
             .put('R'.code.toByte()).put('1'.code.toByte()).put('R'.code.toByte())
@@ -205,7 +220,10 @@ object R1Protocol {
             .putInt((noteKey and 0xFFFFFFFFL).toInt())
             .array()
 
-    /** R1V ACK: status 1=saved/handled, 0=failed. */
+    /**
+     * R1V ACK: 1 its words are sent, 0 they couldn't be, 2 the whole clip is here (the watch then waits for the words),
+     * 3 nobody spoke, 4 no Gemini key, 5 a part is missing (the watch sends it again), 6 no internet.
+     */
     fun buildR1VAck(noteKey: Long, status: Int): ByteArray =
         ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
             .put('R'.code.toByte()).put('1'.code.toByte()).put('V'.code.toByte())
@@ -213,11 +231,29 @@ object R1Protocol {
             .putInt((noteKey and 0xFFFFFFFFL).toInt())
             .array()
 
+    /** R1G 0x20: what was heard, in as many messages as it takes. */
+    fun buildR1GHeard(text: String): List<ByteArray> {
+        val parts = splitUtf8(text, MSG_MAX - 5)
+        return parts.mapIndexed { i, b -> head('G', 0x20, if (i == parts.lastIndex) 1 else 0) + b }
+    }
+
+    /** R1G 0x21: the answer (the watch keeps 2,047 bytes of it). */
+    fun buildR1GAnswer(text: String): List<ByteArray> {
+        val parts = splitUtf8(String(truncateUtf8(text, 2047), Charsets.UTF_8), MSG_MAX - 6)
+        return parts.mapIndexed { i, b -> head('G', 0x21, i, if (i == parts.lastIndex) 1 else 0) + b }
+    }
+
+    /** R1G 0x2F: no answer, and why: 1 no key, 2 nobody spoke, 3 no internet, 4 refused. */
+    fun buildR1GError(code: Int): ByteArray = head('G', 0x2F, code)
+
     /** R1G ACK: status 1=launched, 0=failed. */
     fun buildR1GAck(status: Int): ByteArray =
         byteArrayOf('R'.code.toByte(), '1'.code.toByte(), 'G'.code.toByte(), status.toByte())
 
-    /** R1F Emergency SOS ACK: 5 bytes "R1F" <0x10> <status: 1=dialed, 2=dry-run, 0=disabled>. */
+    /**
+     * R1F Emergency SOS ACK: 1 the phone calls, 2 only its alarm rings, 3 the alarm rings and the number is on the dial
+     * screen (a public emergency number: Android has the user press Call), 0 nothing worked.
+     */
     fun buildR1FSosAck(status: Int): ByteArray =
         byteArrayOf('R'.code.toByte(), '1'.code.toByte(), 'F'.code.toByte(), 0x10, status.toByte())
 
@@ -254,6 +290,19 @@ object R1Protocol {
         return out
     }
 
+    /** R1M 0x12: nothing to show: 0 nothing plays, 1 no notification access, 2 this player shares no queue. */
+    fun buildR1MState(code: Int): ByteArray = head('M', 0x12, code)
+
+    /** R1M 0x13: where the song is, how long it is (seconds), and the volume (0…100). */
+    fun buildR1MProgress(posSec: Int, durSec: Int, volume: Int): ByteArray {
+        val p = posSec.coerceIn(0, 0xFFFF)
+        val d = durSec.coerceIn(0, 0xFFFF)
+        return head('M', 0x13, p and 0xFF, p shr 8, d and 0xFF, d shr 8, volume.coerceIn(0, 100))
+    }
+
+    /** R1D 0x11: what became of a call: 1 it dials, 2 it may not (the number is shown on the phone), 0 failed. */
+    fun buildR1DStatus(status: Int): ByteArray = head('D', 0x11, status)
+
     /** R1D Favorite Contact: "R1D" <0x10> <idx> <total> <name|number> (total=0 clears list). */
     fun buildR1DContact(idx: Int, total: Int, name: String, number: String): ByteArray {
         val payload = if (total == 0) ByteArray(0) else truncateUtf8("${name.replace('|', ' ')}|${number.replace('|', ' ')}", MSG_MAX - 6)
@@ -268,23 +317,7 @@ object R1Protocol {
 
     /** R1A chunked UTF-8 reply for WASM apps (<= 122 B text per packet). */
     fun buildR1AChunks(reqId: Int, text: String, isError: Boolean = false): List<ByteArray> {
-        val maxPayload = MSG_MAX - 6 // 122 bytes
-        val safeText = text.ifEmpty { " " }
-        val parts = ArrayList<ByteArray>()
-        var idx = 0
-        while (idx < safeText.length) {
-            val out = ArrayList<Byte>(maxPayload)
-            while (idx < safeText.length) {
-                val cp = safeText.codePointAt(idx)
-                val b = String(Character.toChars(cp)).toByteArray(Charsets.UTF_8)
-                if (out.size + b.size > maxPayload) break
-                for (byte in b) out.add(byte)
-                idx += Character.charCount(cp)
-            }
-            if (out.isEmpty()) break
-            parts.add(out.toByteArray())
-        }
-        if (parts.isEmpty()) parts.add(byteArrayOf(' '.code.toByte()))
+        val parts = splitUtf8(text.ifEmpty { " " }, MSG_MAX - 6)
         return parts.mapIndexed { chunkIdx, chunk ->
             val last = chunkIdx == parts.lastIndex
             val flags = (if (last) 1 else 0) or (if (isError) 2 else 0)
@@ -361,6 +394,23 @@ object R1Protocol {
         }
         return out.toByteArray()
     }
+
+    /** The text in pieces of at most maxBytes, none of them ending inside a letter; one empty piece for no text. */
+    fun splitUtf8(text: String, maxBytes: Int): List<ByteArray> {
+        val all = text.toByteArray(Charsets.UTF_8)
+        val out = ArrayList<ByteArray>()
+        var at = 0
+        while (at < all.size) {
+            var end = minOf(at + maxBytes, all.size)
+            while (end < all.size && end > at && (all[end].toInt() and 0xC0) == 0x80) end--
+            out.add(all.copyOfRange(at, end))
+            at = end
+        }
+        return out.ifEmpty { listOf(ByteArray(0)) }
+    }
+
+    private fun head(kind: Char, vararg bytes: Int): ByteArray =
+        byteArrayOf('R'.code.toByte(), '1'.code.toByte(), kind.code.toByte()) + ByteArray(bytes.size) { bytes[it].toByte() }
 
     private fun hasPrefix(data: ByteArray, prefix: String): Boolean {
         for (i in prefix.indices) if (data[i] != prefix[i].code.toByte()) return false

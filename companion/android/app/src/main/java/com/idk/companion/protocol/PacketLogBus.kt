@@ -60,7 +60,6 @@ data class ChatThread(
     val appLabel: String,
     val title: String,
     val lastMessage: String,
-    val noteKey: Long,
     val timestampSec: Long,
     val canReply: Boolean
 )
@@ -223,7 +222,7 @@ object PacketLogBus {
 
     @Synchronized
     fun log(tag: String, msg: String) {
-        val line = "[${fmt.format(Date())}] $tag: $msg"
+        val line = "[${fmt.format(Date())}] $tag: ${msg.take(300)}"
         val next = (_logs.value + line).takeLast(MAX_LINES)
         _logs.value = next
     }

@@ -4,41 +4,43 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.app.RemoteInput
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
-import android.media.session.MediaSessionManager
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.idk.companion.protocol.ChatThread
 import com.idk.companion.protocol.EmojiCleaner
+import com.idk.companion.protocol.NoteMatch
 import com.idk.companion.protocol.PacketLogBus
 import com.idk.companion.protocol.R1Protocol
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Caches active chat notifications with RemoteInput indexed by the EXACT FNV-1a note_key
- * computed by components/figos/sys/notify.c, mirrors safe chat threads to the app inbox,
- * and binds MediaSessionManager for Spotify/Media sync.
+ * Keeps the last chat messages that can be answered from their notification, so a reply from the watch goes to the chat
+ * it was written for (NoteMatch); lists the chats in the app; and gives MediaBridge its access to the players.
  */
 class WatchNotificationListener : NotificationListenerService() {
-    data class ReplyTarget(
+    private class ReplyTarget(
         val pkg: String,
         val title: String,
         val text: String,
-        val pendingIntent: PendingIntent,
-        val remoteInput: RemoteInput,
-        val postedAtSec: Long
+        val intent: PendingIntent,
+        val input: RemoteInput
     )
 
     companion object {
+        private const val KEEP = 60
+
         @Volatile
         private var instance: WatchNotificationListener? = null
 
-        private val byKey = ConcurrentHashMap<Long, ReplyTarget>()
-        private val byContent = ConcurrentHashMap<Long, ReplyTarget>()
-        private val byPkg = ConcurrentHashMap<String, ReplyTarget>()
+        // by Android's key for the notification: the newest message of each chat, the latest last
+        private val targets = LinkedHashMap<String, ReplyTarget>()
+
+        // the messages the watch is replying to: its key for each, and their first words (R1N)
+        private val notes = object : LinkedHashMap<Long, R1Protocol.R1NNote>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, R1Protocol.R1NNote>?) = size > 16
+        }
 
         private val CHAT_LABELS = mapOf(
             "com.whatsapp" to "WhatsApp",
@@ -54,106 +56,107 @@ class WatchNotificationListener : NotificationListenerService() {
             "com.viber.voip" to "Viber"
         )
 
-        fun componentName(ctx: Context): ComponentName =
-            ComponentName(ctx, WatchNotificationListener::class.java)
+        fun about(note: R1Protocol.R1NNote) {
+            synchronized(targets) { notes[note.noteKey] = note }
+        }
 
-        /** Status: 1 = sent, 0 = failed, 2 = RemoteInput unavailable. */
-        fun sendReply(noteKey: Long, replyText: String): Int {
-            val ctx = instance ?: return 0
-            val target = byKey[noteKey] ?: byPkg.values.maxByOrNull { it.postedAtSec } ?: return 2
+        /**
+         * 1 sent, 0 this message isn't here any more, 2 it takes no reply. A reply whose chat isn't known for certain is
+         * not sent: the wrong person must never get it.
+         */
+        fun sendReply(noteKey: Long, words: String): Int {
+            val ctx = instance
+            if (ctx == null) {
+                PacketLogBus.log("REPLY", "Notification access is off")
+                return 0
+            }
+            val target = synchronized(targets) {
+                val note = notes[noteKey]
+                if (note == null) null
+                else targets.values.reversed().map { it to NoteMatch.score(note.title, note.text, it.title, it.text) }
+                    .filter { it.second > 0 }.maxByOrNull { it.second }?.first
+            }
+            if (target == null) {
+                PacketLogBus.log("REPLY", "The message isn't among the phone's notifications")
+                return 0
+            }
             return try {
                 val fill = Intent()
-                val bundle = Bundle().apply {
-                    putCharSequence(target.remoteInput.resultKey, replyText)
-                }
-                RemoteInput.addResultsToIntent(arrayOf(target.remoteInput), fill, bundle)
-                target.pendingIntent.send(ctx, 0, fill)
-                PacketLogBus.log("REPLY", "Sent via ${target.pkg} to \"${target.title}\"")
+                RemoteInput.addResultsToIntent(
+                    arrayOf(target.input), fill, Bundle().apply { putCharSequence(target.input.resultKey, words) }
+                )
+                target.intent.send(ctx, 0, fill)
+                PacketLogBus.log("REPLY", "Sent through ${label(target.pkg)}")
                 1
-            } catch (e: Exception) {
-                PacketLogBus.log("REPLY-ERR", "${e.message}")
-                0
+            } catch (e: PendingIntent.CanceledException) {
+                PacketLogBus.log("REPLY", "${label(target.pkg)} took its reply button back")
+                2
             }
         }
+
+        private fun label(pkg: String): String =
+            CHAT_LABELS[pkg] ?: pkg.substringAfterLast('.').replaceFirstChar { it.uppercase(Locale.US) }
     }
 
     override fun onListenerConnected() {
-        super.onListenerConnected()
         instance = this
         PacketLogBus.log("NOTIF", "Listener connected")
-        runCatching {
-            activeNotifications?.forEach { cacheNotification(it) }
-            val msm = getSystemService(MediaSessionManager::class.java)
-            MediaBridge.attach(this, msm, componentName(this))
-        }.onFailure {
-            PacketLogBus.log("NOTIF-ERR", "${it.message}")
-        }
+        runCatching { activeNotifications?.sortedBy { it.postTime }?.forEach { keep(it) } }
+            .onFailure { PacketLogBus.log("NOTIF", "${it.javaClass.simpleName}: ${it.message}") }
+        MediaBridge.attach(this, ComponentName(this, WatchNotificationListener::class.java))
     }
 
     override fun onListenerDisconnected() {
         MediaBridge.detach()
         instance = null
         PacketLogBus.log("NOTIF", "Listener disconnected")
-        super.onListenerDisconnected()
+        // (Android drops it now and then, after an update of the app for one, and never comes back on its own)
+        runCatching { requestRebind(ComponentName(this, WatchNotificationListener::class.java)) }
     }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification) {
-        cacheNotification(sbn)
+    override fun onDestroy() {
+        MediaBridge.detach()
+        instance = null
+        super.onDestroy()
     }
 
-    private fun isChatPackage(pkg: String): Boolean {
-        if (CHAT_LABELS.containsKey(pkg)) return true
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        // (another app's extras can be anything: a class we don't have makes reading them throw)
+        runCatching { keep(sbn ?: return) }
+            .onFailure { PacketLogBus.log("NOTIF", "Unreadable notification: ${it.javaClass.simpleName}") }
+    }
+
+    private fun isChat(pkg: String): Boolean {
         val low = pkg.lowercase(Locale.US)
-        return low.contains("whatsapp") || low.contains("telegram") ||
-            low.contains("discord") || low.contains("messaging") || low.contains("sms")
+        return pkg in CHAT_LABELS || listOf("whatsapp", "telegram", "discord", "messaging", "sms").any { it in low }
     }
 
-    private fun appLabel(pkg: String): String =
-        CHAT_LABELS[pkg] ?: pkg.substringAfterLast('.').replaceFirstChar { it.uppercase(Locale.US) }
-
-    private fun cacheNotification(sbn: StatusBarNotification) {
+    private fun keep(sbn: StatusBarNotification) {
+        if (sbn.packageName == packageName) return
         val n = sbn.notification ?: return
-        val extras = n.extras
-        val rawTitle = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val rawText = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-        val title = EmojiCleaner.clean(rawTitle)
-        val text = EmojiCleaner.clean(rawText)
-        val wallSec = sbn.postTime / 1000L
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return // ("5 messages from 2 chats": no chat to answer)
+        val title = n.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = n.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        if (title.isBlank() || text.isBlank()) return
 
-        var chosenIntent: PendingIntent? = null
-        var chosenInput: RemoteInput? = null
-        val actions = n.actions
-        if (actions != null) {
-            for (act in actions) {
-                val inputs = act.remoteInputs ?: continue
-                val ri = inputs.firstOrNull { it.allowFreeFormInput } ?: inputs.firstOrNull()
-                if (ri != null && act.actionIntent != null) {
-                    chosenIntent = act.actionIntent
-                    chosenInput = ri
-                    break
-                }
+        val action = n.actions?.firstOrNull { a -> a.actionIntent != null && a.remoteInputs?.any { it.allowFreeFormInput } == true }
+        val input = action?.remoteInputs?.firstOrNull { it.allowFreeFormInput }
+        if (action != null && input != null) {
+            synchronized(targets) {
+                targets.remove(sbn.key)
+                targets[sbn.key] = ReplyTarget(sbn.packageName, title, text, action.actionIntent, input)
+                while (targets.size > KEEP) targets.remove(targets.keys.first())
             }
         }
-
-        val key = R1Protocol.computeNoteKey(title, text, wallSec).toLong() and 0xFFFFFFFFL
-        if (chosenIntent != null && chosenInput != null) {
-            val target = ReplyTarget(sbn.packageName, title, text, chosenIntent, chosenInput, wallSec)
-            val contentHash = R1Protocol.fnv1aContent(title, text).toLong() and 0xFFFFFFFFL
-            byKey[key] = target
-            byContent[contentHash] = target
-            byPkg[sbn.packageName] = target
-        }
-
-        if ((chosenInput != null || isChatPackage(sbn.packageName)) && title.isNotBlank() && text.isNotBlank()) {
+        if (input != null || isChat(sbn.packageName)) {
             PacketLogBus.upsertChatThread(
                 ChatThread(
                     pkg = sbn.packageName,
-                    appLabel = appLabel(sbn.packageName),
-                    title = title,
-                    lastMessage = text,
-                    noteKey = key,
-                    timestampSec = wallSec,
-                    canReply = chosenInput != null
+                    appLabel = label(sbn.packageName),
+                    title = EmojiCleaner.clean(title),
+                    lastMessage = EmojiCleaner.clean(text),
+                    timestampSec = sbn.postTime / 1000L,
+                    canReply = input != null
                 )
             )
         }

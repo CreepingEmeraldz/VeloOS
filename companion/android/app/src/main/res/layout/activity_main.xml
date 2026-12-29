@@ -960,13 +960,22 @@
                             android:textSize="15sp"
                             android:textStyle="bold" />
 
+                        <TextView
+                            android:id="@+id/tvSosSummary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="13sp" />
+
                         <EditText
                             android:id="@+id/etSosNumber"
+                            android:importantForAutofill="no"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
                             android:backgroundTint="@color/surface_slate"
-                            android:hint="Emergency contact (e.g. family or 123)"
+                            android:hint="Number to call, e.g. a family member"
                             android:inputType="phone"
                             android:textColor="@color/text_primary"
                             android:textColorHint="@color/text_secondary"
@@ -977,16 +986,16 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
-                            android:checked="false"
-                            android:text="Enable Auto-Call on SOS"
+                            android:checked="true"
+                            android:text="Call this number on a fall or SOS"
                             android:textColor="@color/text_primary" />
 
                         <com.google.android.material.materialswitch.MaterialSwitch
                             android:id="@+id/swSosDryRun"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:checked="true"
-                            android:text="Dry-Run Test Mode (alert only, no dial)"
+                            android:checked="false"
+                            android:text="Test mode (rings here, calls nobody)"
                             android:textColor="@color/text_secondary" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>

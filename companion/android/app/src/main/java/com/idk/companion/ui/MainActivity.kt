@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.net.Uri
@@ -25,7 +26,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.idk.companion.R
@@ -35,14 +38,20 @@ import com.idk.companion.protocol.DiscoveredWatch
 import com.idk.companion.protocol.FigLinkBridge
 import com.idk.companion.protocol.PacketLogBus
 import com.idk.companion.service.BleWatchService
+import com.idk.companion.service.DialerBridge
+import com.idk.companion.service.SosAlarm
 import com.idk.companion.service.WatchNotificationListener
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.NumberFormat
@@ -65,11 +74,15 @@ class MainActivity : AppCompatActivity() {
         val versionCode: Int
     )
 
+    private var afterPermissions: (() -> Unit)? = null
+
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         updatePermissionsChecklist()
-        PacketLogBus.log("PERM", "Runtime permissions updated")
+        val next = afterPermissions
+        afterPermissions = null
+        next?.invoke()
     }
 
     private val photoPicker = registerForActivityResult(
@@ -78,9 +91,7 @@ class MainActivity : AppCompatActivity() {
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch {
             val bmp = withContext(Dispatchers.IO) {
-                runCatching {
-                    contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-                }.getOrNull()
+                runCatching { decodeSmall(uri) }.getOrNull()
             }
             if (bmp != null) {
                 b.cropWallpaper.setBitmap(bmp)
@@ -97,18 +108,15 @@ class MainActivity : AppCompatActivity() {
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch {
             val bytes = withContext(Dispatchers.IO) {
-                runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                runCatching { contentResolver.openInputStream(uri)?.use { it.readAtMost(FigLinkBridge.WASM_SIZE_MAX) } }.getOrNull()
             }
             if (bytes == null || bytes.size < 8 || bytes[0] != 0.toByte() || bytes[1] != 'a'.code.toByte()) {
                 toast("Not a valid .wasm module")
                 return@launch
             }
-            val svc = BleWatchService.instance
-            if (svc == null) {
-                toast("Connect watch first")
-                return@launch
-            }
-            withContext(Dispatchers.IO) { svc.installWasm(bytes, 1) }
+            val svc = connectedService() ?: return@launch
+            val ok = withContext(Dispatchers.IO) { svc.installWasm(bytes, 1) }
+            toast(if (ok) "Installed on the watch" else "Install failed: see the log in System")
         }
     }
 
@@ -124,8 +132,8 @@ class MainActivity : AppCompatActivity() {
         b.etStoreUrl.setText(savedStoreUrl)
         updateStoreInfo(savedStoreUrl)
         b.etSosNumber.setText(prefs.getString(BleWatchService.KEY_SOS_NUMBER, "").orEmpty())
-        b.swSosAutoCall.isChecked = prefs.getBoolean(BleWatchService.KEY_SOS_AUTO_CALL, false)
-        b.swSosDryRun.isChecked = prefs.getBoolean(BleWatchService.KEY_SOS_DRY_RUN, true)
+        b.swSosAutoCall.isChecked = SosAlarm.autoCall(this)
+        b.swSosDryRun.isChecked = SosAlarm.testMode(this)
 
         setupTabs()
         setupWatchActions()
@@ -135,6 +143,12 @@ class MainActivity : AppCompatActivity() {
         setupSystemActions()
         observeFlows()
         updatePermissionsChecklist()
+        updateSosSummary()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        BleWatchService.startIfWanted(this)
     }
 
     override fun onResume() {
@@ -156,6 +170,7 @@ class MainActivity : AppCompatActivity() {
             b.tabApps.visibility = if (item.itemId == R.id.nav_apps) View.VISIBLE else View.GONE
             b.tabStore.visibility = if (item.itemId == R.id.nav_store) View.VISIBLE else View.GONE
             b.tabSystem.visibility = if (item.itemId == R.id.nav_system) View.VISIBLE else View.GONE
+            renderLogs(PacketLogBus.logs.value)
             true
         }
     }
@@ -167,17 +182,16 @@ class MainActivity : AppCompatActivity() {
                 .apply()
         }
         b.btnConnect.setOnClickListener {
-            requestNeededRuntimePermissions()
-            startServiceAction(BleWatchService.ACTION_CONNECT)
+            withPermissions { startServiceAction(BleWatchService.ACTION_CONNECT) }
         }
         b.btnPickDevice.setOnClickListener {
-            requestNeededRuntimePermissions()
-            startServiceAction(BleWatchService.ACTION_SCAN_ONLY)
-            showDevicePickerDialog()
+            withPermissions { if (startServiceAction(BleWatchService.ACTION_SCAN_ONLY)) showDevicePickerDialog() }
         }
-        b.btnDisconnect.setOnClickListener { startServiceAction(BleWatchService.ACTION_DISCONNECT) }
-        b.btnSyncFavs.setOnClickListener { startServiceAction(BleWatchService.ACTION_SYNC_FAVS) }
-        b.btnPushMedia.setOnClickListener { startServiceAction(BleWatchService.ACTION_PUSH_MEDIA) }
+        b.btnDisconnect.setOnClickListener {
+            if (BleWatchService.instance != null) startServiceAction(BleWatchService.ACTION_DISCONNECT)
+        }
+        b.btnSyncFavs.setOnClickListener { watchAction(BleWatchService.ACTION_SYNC_FAVS) }
+        b.btnPushMedia.setOnClickListener { watchAction(BleWatchService.ACTION_PUSH_MEDIA) }
         b.btnTestGemini.setOnClickListener { startServiceAction(BleWatchService.ACTION_TEST_GEMINI) }
 
         b.btnPickPhoto.setOnClickListener {
@@ -189,11 +203,7 @@ class MainActivity : AppCompatActivity() {
                 toast("Pick a photo first")
                 return@setOnClickListener
             }
-            val svc = BleWatchService.instance
-            if (svc == null) {
-                toast("Connect watch first")
-                return@setOnClickListener
-            }
+            val svc = connectedService() ?: return@setOnClickListener
             lifecycleScope.launch(Dispatchers.IO) {
                 val ok = svc.uploadWallpaper(rgb565, 116, 116)
                 withContext(Dispatchers.Main) {
@@ -202,19 +212,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
         b.btnClearWallpaper.setOnClickListener {
-            startServiceAction(BleWatchService.ACTION_CLEAR_WALLPAPER)
+            watchAction(BleWatchService.ACTION_CLEAR_WALLPAPER)
         }
     }
 
     private fun setupHealthActions() {
         b.btnRefreshHealth.setOnClickListener {
-            startServiceAction(BleWatchService.ACTION_REFRESH_HEALTH)
+            watchAction(BleWatchService.ACTION_REFRESH_HEALTH)
         }
     }
 
     private fun setupAppsActions() {
         b.btnRefreshApps.setOnClickListener {
-            startServiceAction(BleWatchService.ACTION_REFRESH_APPS)
+            watchAction(BleWatchService.ACTION_REFRESH_APPS)
         }
         b.btnInstallLocalWasm.setOnClickListener {
             wasmPicker.launch(arrayOf("*/*"))
@@ -242,7 +252,7 @@ class MainActivity : AppCompatActivity() {
             }
             runCatching { startActivity(intent) }
         }
-        b.btnGrantRuntime.setOnClickListener { requestNeededRuntimePermissions() }
+        b.btnGrantRuntime.setOnClickListener { withPermissions { } }
 
         b.btnSaveSettings.setOnClickListener {
             val key = b.etGeminiKey.text?.toString().orEmpty().trim()
@@ -258,16 +268,18 @@ class MainActivity : AppCompatActivity() {
                 .putBoolean(BleWatchService.KEY_SOS_DRY_RUN, sosDry)
                 .apply()
             updateStoreInfo(url)
+            updateSosSummary()
             toast("Settings saved")
-            PacketLogBus.log("CFG", "Saved settings (SOS auto=$sosAuto dry=$sosDry)")
         }
         b.swSosAutoCall.setOnCheckedChangeListener { _, checked ->
             getSharedPreferences(BleWatchService.PREFS_NAME, Context.MODE_PRIVATE).edit()
                 .putBoolean(BleWatchService.KEY_SOS_AUTO_CALL, checked).apply()
+            updateSosSummary()
         }
         b.swSosDryRun.setOnCheckedChangeListener { _, checked ->
             getSharedPreferences(BleWatchService.PREFS_NAME, Context.MODE_PRIVATE).edit()
                 .putBoolean(BleWatchService.KEY_SOS_DRY_RUN, checked).apply()
+            updateSosSummary()
         }
 
         b.etLogFilter.addTextChangedListener(object : TextWatcher {
@@ -290,8 +302,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Only while the screen shows: the rest of the day nobody sees it. */
     private fun observeFlows() {
-        lifecycleScope.launch {
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { showFlows() } }
+    }
+
+    private fun CoroutineScope.showFlows() {
+        launch {
             combine(PacketLogBus.state, PacketLogBus.deviceLabel) { st, label -> st to label }
                 .collect { (st, label) ->
                     b.tvStatus.text = label
@@ -303,14 +320,14 @@ class MainActivity : AppCompatActivity() {
                     b.tvStatus.setTextColor(ContextCompat.getColor(this@MainActivity, colorRes))
                 }
         }
-        lifecycleScope.launch {
+        launch {
             PacketLogBus.transferStatus.collect { tr ->
                 b.layoutTransfer.visibility = if (tr.active) View.VISIBLE else View.GONE
                 b.tvTransferLabel.text = tr.label
                 b.pbTransfer.progress = tr.progressPct
             }
         }
-        lifecycleScope.launch {
+        launch {
             PacketLogBus.telemetry.collect { t ->
                 val nf = NumberFormat.getIntegerInstance(Locale.US)
                 b.tvHeaderBattery.text = if (t.batteryPct >= 0) {
@@ -340,25 +357,28 @@ class MainActivity : AppCompatActivity() {
                     "Legacy files: ${t.legacyCount} · WASM: ${t.wasmCount} / ${FigLinkBridge.WASM_MAX_SLOTS}"
             }
         }
-        lifecycleScope.launch {
+        launch {
             PacketLogBus.installedApps.collect { apps ->
                 b.tvWasmQuota.text = "${apps.size} / ${FigLinkBridge.WASM_MAX_SLOTS} slots · FSTORE 2 MiB max · 256 KiB/app"
                 renderInstalledApps(apps)
             }
         }
-        lifecycleScope.launch {
+        launch {
             PacketLogBus.pendingRequests.collect { reqs ->
                 b.tvPendingEmpty.visibility = if (reqs.isEmpty()) View.VISIBLE else View.GONE
                 renderPendingRequests(reqs)
             }
         }
-        lifecycleScope.launch {
+        launch {
             PacketLogBus.chatThreads.collect { threads -> renderChatThreads(threads) }
         }
-        lifecycleScope.launch {
-            PacketLogBus.logs.collect { lines -> renderLogs(lines) }
+        launch {
+            PacketLogBus.logs.collect { lines ->
+                renderLogs(lines)
+                delay(250) // (a transfer writes many lines a second)
+            }
         }
-        lifecycleScope.launch {
+        launch {
             combine(PacketLogBus.lastVoiceWav, PacketLogBus.lastTranscript) { f, tr -> f to tr }
                 .collect { (file, tr) ->
                     val show = file != null
@@ -379,6 +399,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderLogs(lines: List<String>) {
+        if (b.tabSystem.visibility != View.VISIBLE) return // (laying out 160 lines nobody sees)
         val shown = if (logFilterText.isBlank()) lines else lines.filter {
             it.contains(logFilterText, ignoreCase = true)
         }
@@ -558,14 +579,10 @@ class MainActivity : AppCompatActivity() {
                 text = "Install to Watch"
                 setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.accent_green))
                 setOnClickListener {
-                    val svc = BleWatchService.instance
-                    if (svc == null) {
-                        toast("Connect watch first")
-                        return@setOnClickListener
-                    }
+                    val svc = connectedService() ?: return@setOnClickListener
                     lifecycleScope.launch(Dispatchers.IO) {
                         val bytes = runCatching {
-                            URL(app.downloadUrl).openStream().use { it.readBytes() }
+                            URL(app.downloadUrl).openStream().use { it.readAtMost(FigLinkBridge.WASM_SIZE_MAX) }
                         }.getOrNull()
                         if (bytes == null) {
                             withContext(Dispatchers.Main) { toast("Download failed") }
@@ -583,18 +600,65 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startServiceAction(action: String) {
-        val intent = Intent(this, BleWatchService::class.java).apply { this.action = action }
-        ContextCompat.startForegroundService(this, intent)
+    private fun startServiceAction(action: String): Boolean {
+        val ok = BleWatchService.start(this, action)
+        if (!ok) toast("Allow Bluetooth (Nearby devices) first")
+        return ok
+    }
+
+    /** What only a connected watch can do. */
+    private fun watchAction(action: String) {
+        if (connectedService() != null) startServiceAction(action)
+    }
+
+    private fun connectedService(): BleWatchService? {
+        val svc = BleWatchService.instance?.takeIf { it.isReady }
+        if (svc == null) toast("Connect the watch first")
+        return svc
+    }
+
+    /** What the phone does on a fall, with the settings as they are now. */
+    private fun updateSosSummary() {
+        val number = SosAlarm.number(this)
+        val callOk = ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        val (text, color) = when {
+            SosAlarm.testMode(this) -> "Test mode is on: a fall only rings this phone. Nobody is called." to R.color.status_warn
+            number.isEmpty() -> "No number yet: a fall only rings this phone. Write one and tap Save." to R.color.status_warn
+            !SosAlarm.autoCall(this) -> "Auto-call is off: a fall only rings this phone. Nobody is called." to R.color.status_warn
+            !callOk -> "The Phone permission is missing: this app can't call $number." to R.color.status_err
+            DialerBridge.isEmergency(this, number) ->
+                "On a fall $number opens on the dial screen with an alarm: Android lets no app call an emergency number " +
+                    "by itself, so someone must press Call. A family member's number is called directly." to R.color.status_warn
+            else -> "On a fall this phone calls $number by itself." to R.color.accent_green
+        }
+        b.tvSosSummary.text = text
+        b.tvSosSummary.setTextColor(ContextCompat.getColor(this, color))
+    }
+
+    /** A camera's photo is 50 MB or more once decoded, and too big to draw; the watch needs 116 pixels of it. */
+    private fun decodeSmall(uri: Uri): Bitmap? {
+        val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, size) }
+        val opts = BitmapFactory.Options().apply { inSampleSize = 1 }
+        while (maxOf(size.outWidth, size.outHeight) / opts.inSampleSize > 1600) opts.inSampleSize *= 2
+        return contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    }
+
+    /** All of it, or null when it is bigger than that. */
+    private fun InputStream.readAtMost(max: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+            val n = read(buf)
+            if (n < 0) return out.toByteArray()
+            out.write(buf, 0, n)
+            if (out.size() > max) return null
+        }
     }
 
     private fun connectSpecificMac(mac: String, label: String) {
-        PacketLogBus.log("UI", "Selected watch $label ($mac)")
-        val intent = Intent(this, BleWatchService::class.java).apply {
-            action = BleWatchService.ACTION_CONNECT_MAC
-            putExtra(BleWatchService.EXTRA_MAC, mac)
-        }
-        ContextCompat.startForegroundService(this, intent)
+        PacketLogBus.log("UI", "Selected $label")
+        if (!BleWatchService.start(this, BleWatchService.ACTION_CONNECT_MAC, mac)) toast("Allow Bluetooth (Nearby devices) first")
     }
 
     private fun showDevicePickerDialog() {
@@ -637,8 +701,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun requestNeededRuntimePermissions() {
-        val req = mutableListOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)
+    /** Asks for what is missing, then runs [then]: the service can't start before the answer. */
+    private fun withPermissions(then: () -> Unit) {
+        val req = mutableListOf(
+            Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             req.add(Manifest.permission.BLUETOOTH_SCAN)
             req.add(Manifest.permission.BLUETOOTH_CONNECT)
@@ -651,7 +718,9 @@ class MainActivity : AppCompatActivity() {
         val missing = req.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
-        if (missing.isNotEmpty()) permLauncher.launch(missing.toTypedArray())
+        if (missing.isEmpty()) return then()
+        afterPermissions = then
+        permLauncher.launch(missing.toTypedArray())
     }
 
     private fun isNotifListenerEnabled(): Boolean {
@@ -679,16 +748,22 @@ class MainActivity : AppCompatActivity() {
             "Overlay (Gemini & Calls): ${mark(overlayOk)} · Notif Access: ${mark(notifOk)}\n" +
             "Bluetooth: ${mark(btOk)} · Contacts: ${mark(contactsOk)} · Calls: ${mark(callOk)}\n" +
             "Battery Unrestricted: ${mark(batOk)}"
+        updateSosSummary()
     }
 
     private fun playWav(file: File) {
         mediaPlayer?.release()
-        mediaPlayer = MediaPlayer().apply {
-            setDataSource(file.absolutePath)
-            prepare()
-            start()
+        mediaPlayer = null
+        val p = MediaPlayer()
+        try {
+            p.setDataSource(file.absolutePath)
+            p.prepare()
+            p.start()
+            mediaPlayer = p
+        } catch (e: Exception) { // Android emptied the cache, or the clip was cut
+            p.release()
+            toast("The recording isn't there any more")
         }
-        PacketLogBus.log("AUDIO", "Playing ${file.name}")
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()

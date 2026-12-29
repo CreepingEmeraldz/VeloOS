@@ -30,6 +30,14 @@ object Wp2LinkCodec {
     const val STUB_EVENT = 0xB0A6
     const val SLOT_ANY: Byte = 0xFF.toByte()
     const val MSG_MAX = 128
+    private const val BODY_MAX = 4096
+
+    // the statuses of a MSG_REPLY and a PING_REPLY (cmf-watch-sdk install.py Status)
+    const val ST_OK = 0
+    const val ST_BUSY = 5
+    const val ST_NO_APP = 7
+    const val ST_FULL = 8
+    const val ST_PAUSED = 9
 
     private val IV: ByteArray = hexToBytes("5051525354555657606162636465665A")
 
@@ -118,13 +126,16 @@ object Wp2LinkCodec {
         )
     }
 
+    /** Frames out of the notifications' bytes. A frame longer than any the watch sends is noise: the search goes on after it. */
     class FrameParser {
         private var buf = ByteArray(0)
 
+        @Synchronized
         fun reset() {
             buf = ByteArray(0)
         }
 
+        @Synchronized
         fun feed(chunk: ByteArray): List<Frame> {
             buf = if (buf.isEmpty()) chunk.copyOf() else buf + chunk
             val out = mutableListOf<Frame>()
@@ -144,6 +155,10 @@ object Wp2LinkCodec {
                 bb.short // seq/sub
                 val c2 = bb.short.toInt() and 0xFFFF
                 val size = if (c1 == SYSTEM && c2 == 0x0048 && length >= 4) length - 4 else length
+                if (size > BODY_MAX) {
+                    buf = buf.copyOfRange(1, buf.size)
+                    continue
+                }
                 if (buf.size < HEADER_SIZE + size) break
                 out.add(Frame(c1, c2, buf.copyOfRange(HEADER_SIZE, HEADER_SIZE + size)))
                 buf = buf.copyOfRange(HEADER_SIZE + size, buf.size)

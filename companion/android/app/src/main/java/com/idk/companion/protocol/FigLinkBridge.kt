@@ -1,9 +1,6 @@
 package com.idk.companion.protocol
 
 import android.content.Context
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
@@ -96,50 +93,27 @@ object FigLinkBridge {
                 }
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { r ->
+                    val b = CharArray(800)
+                    var n = 0
+                    while (n < b.size) { val k = r.read(b, n, b.size - n); if (k < 0) break; n += k }
+                    String(b, 0, n)
+                }.orEmpty()
                 conn.disconnect()
-                body.take(800).ifBlank { "HTTP $code" }
+                body.ifBlank { "HTTP $code" }
             }.getOrElse { "Error: ${it.message ?: "network"}" }
         }
         if (apiKey.isNullOrBlank()) {
             return "Set Gemini API Key in System tab to answer $appId prompts."
         }
-        return runCatching {
-            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$apiKey")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 10_000
-                readTimeout = 15_000
-                setRequestProperty("Content-Type", "application/json")
+        return try {
+            GeminiClient.ask(apiKey, trimmed)
+        } catch (e: GeminiClient.GeminiException) {
+            when (e.why) {
+                GeminiClient.Failure.NO_KEY -> "Check the Gemini API key in the System tab."
+                GeminiClient.Failure.NO_INTERNET -> "The phone has no internet."
+                else -> "Gemini couldn't answer. Try again in a moment."
             }
-            val payload = JSONObject().put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(
-                            JSONObject().put(
-                                "text",
-                                "Reply briefly (max 3 short sentences, plain text, no markdown) for a round smartwatch screen.\n$trimmed"
-                            )
-                        )
-                    )
-                )
-            )
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
-            val body = (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            conn.disconnect()
-            val root = JSONObject(body)
-            val text = root.optJSONArray("candidates")
-                ?.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?.optJSONObject(0)
-                ?.optString("text")
-                .orEmpty()
-            text.trim().ifBlank { "No response" }
-        }.getOrElse { "AI error: ${it.message ?: "failed"}" }
+        }
     }
 }

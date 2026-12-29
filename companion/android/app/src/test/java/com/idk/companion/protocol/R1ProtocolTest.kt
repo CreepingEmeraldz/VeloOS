@@ -167,6 +167,86 @@ class R1ProtocolTest {
         assertEquals(2, ack[4].toInt())
     }
 
+    private fun r1(kind: Char, vararg b: Int) =
+        byteArrayOf('R'.code.toByte(), '1'.code.toByte(), kind.code.toByte()) + ByteArray(b.size) { b[it].toByte() }
+
+    @Test
+    fun r1nTellsWhichMessageAReplyIsFor() {
+        val n = R1Protocol.parseR1N(r1('N', 0x78, 0x56, 0x34, 0xF2) + "Omar".toByteArray() + byteArrayOf(0) + "أهلا".toByteArray())
+        assertNotNull(n)
+        assertEquals(0xF2345678L, n!!.noteKey)
+        assertEquals("Omar", n.title)
+        assertEquals("أهلا", n.text)
+        assertEquals("", R1Protocol.parseR1N(r1('N', 1, 0, 0, 0) + "Omar".toByteArray())!!.text)
+    }
+
+    @Test
+    fun longAnswersAreCutBetweenLettersAndPutTogetherAgain() {
+        val text = "مرحبا، ده رد طويل من جيميناي. ".repeat(12)
+        val parts = R1Protocol.buildR1GAnswer(text)
+        assertTrue(parts.size > 2)
+        assertTrue(parts.all { it.size <= R1Protocol.MSG_MAX })
+        parts.forEachIndexed { i, p ->
+            assertEquals(0x21, p[3].toInt())
+            assertEquals(i, p[4].toInt())
+            assertEquals(if (i == parts.lastIndex) 1 else 0, p[5].toInt())
+            assertTrue(!String(p, 6, p.size - 6, Charsets.UTF_8).contains('\uFFFD'))
+        }
+        assertEquals(text, parts.joinToString("") { String(it, 6, it.size - 6, Charsets.UTF_8) })
+        assertEquals(1, R1Protocol.buildR1GHeard("").size)
+        assertEquals(1, R1Protocol.buildR1GHeard("").single()[4].toInt())
+    }
+
+    @Test
+    fun mediaAndCallStatusesHaveTheWatchsLayout() {
+        assertArrayEquals(r1('M', 0x13, 0x2C, 0x01, 0xE8, 0x03, 40), R1Protocol.buildR1MProgress(300, 1000, 40))
+        assertArrayEquals(r1('M', 0x13, 0, 0, 0xFF, 0xFF, 100), R1Protocol.buildR1MProgress(-5, 90_000, 140))
+        assertArrayEquals(r1('M', 0x12, 1), R1Protocol.buildR1MState(1))
+        assertArrayEquals(r1('D', 0x11, 2), R1Protocol.buildR1DStatus(2))
+        assertArrayEquals(r1('G', 0x2F, 3), R1Protocol.buildR1GError(3))
+    }
+
+    private fun part(seq: Int, flags: Int, key: Long = 7L) = R1Protocol.R1VChunk(flags, key, seq, 8000, byteArrayOf(seq.toByte()))
+
+    @Test
+    fun aRecordingIsWholeOnlyWithAllItsParts() {
+        val c = VoiceClip()
+        assertEquals(VoiceClip.State.MORE, c.add(part(0, 1)))
+        assertEquals(VoiceClip.State.MORE, c.add(part(1, 0)))
+        assertEquals(VoiceClip.State.WHOLE, c.add(part(2, 2)))
+        assertArrayEquals(byteArrayOf(0, 1, 2), c.take())
+
+        c.add(part(0, 1))
+        assertEquals(VoiceClip.State.PART_MISSING, c.add(part(2, 2))) // 1 never came
+        c.add(part(0, 1)) // the watch sends all of it again
+        c.add(part(1, 0))
+        assertEquals(VoiceClip.State.WHOLE, c.add(part(2, 2)))
+        assertArrayEquals(byteArrayOf(0, 1, 2), c.take())
+
+        assertEquals(VoiceClip.State.PART_MISSING, c.add(part(3, 2))) // its start never came
+    }
+
+    @Test
+    fun aReplyGoesToItsOwnChatOnly() {
+        assertEquals(2, NoteMatch.score("Omar", "On my way 🚗", "Omar", "On my way 🚗"))
+        assertEquals(2, NoteMatch.score("WhatsApp", "Omar: On my way", "Omar", "On my way"))
+        assertEquals(1, NoteMatch.score("Omar", "On my way", "Omar", "Where are you?"))
+        assertEquals(0, NoteMatch.score("Omar", "On my way", "Mona", "On my way"))
+        assertEquals(2, NoteMatch.score("مجموعة العائ", "الغدا الساعة تلاتة", "مجموعة العائلة", "الغدا الساعة تلاتة النهارده"))
+        assertEquals(0, NoteMatch.score("", "", "Omar", "Hi"))
+    }
+
+    @Test
+    fun frameParserFindsTheNextFrameAfterNoise() {
+        val key = Wp2LinkCodec.hexToBytes("00112233445566778899aabbccddeeff")
+        val frame = Wp2LinkCodec.buildMsgFrame(r1('G', 0), key)
+        val noise = byteArrayOf(0xF5.toByte(), 0x7F, 0x7F, 1, 2, 3, 4, 5, 6, 7, 8, 9) // a length no frame has
+        val parser = Wp2LinkCodec.FrameParser()
+        val frames = parser.feed(noise + frame)
+        assertEquals(1, frames.size)
+        assertEquals(Wp2LinkCodec.MSG, frames[0].c2)
+    }
+
     @Test
     fun emojiCleanerMapsCommonEmojis() {
         assertEquals("Hi [heart] :D [ok]", EmojiCleaner.clean("Hi ❤️ 😂 👍"))
