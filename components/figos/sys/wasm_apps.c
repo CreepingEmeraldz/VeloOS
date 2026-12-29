@@ -49,7 +49,7 @@ static const char *TAG = "apps";
 #define BUDGET_MS 250                      // figos_app.h FIG_BUDGET_MS
 #define BUDGET_OPS 1500000                 // figos_app.h FIG_BUDGET_OPS
 #define MEM_PAGES_MAX 4                    // its linear memory, at most (64 KB pages): 256 KB
-#define IDLE_UNLOAD_S 30.0                 // an app with no frame() export is unloaded this long after its screen went
+#define IDLE_UNLOAD_S 5.0                  // an app with no frame() export is unloaded this long after its screen went
 #define FACE_UNLOAD_S 1.0                  // a face the picker no longer draws: only the ones that show stay loaded
 
 // ----- the app's exports (ABI 1) -----
@@ -1279,12 +1279,16 @@ static bool load(slot_t *s)
 }
 /// Memory given back for an app: the installed ones only waiting for IDLE_UNLOAD_S, and the text cache (made again as it's
 /// drawn). Never inside a draw: a layer being drawn may be in that cache.
-static void make_room(void)
+void fig__wasm_screen_off(void)
 {
     for (int i = 0; S && i < FIG_WASM_MAX; i++) {
         slot_t *s = &S[i];
         if (s->used && s->inst && !s->trapped && !s->fn[X_FRAME] && !fig_nav_on_stack(&s->scr) && fig_face_app() != &s->app && !(s->drewAt && fig_now() - s->drewAt <= 1)) unload(s);
     }
+}
+static void make_room(void)
+{
+    fig__wasm_screen_off();
     text_flush();
 }
 static bool load_room(slot_t *s)

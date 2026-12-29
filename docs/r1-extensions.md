@@ -1,11 +1,24 @@
-# FMC Companion R1 Protocol Extensions (`R1R`, `R1Q`/`R1A`, `R1V`, `R1G`, `R1M` & `R1D`)
+# R1 messages between the watch and IDK Companion
 
-Design specification for Phase 5 extensions on the CMF Watch Pro 2 (`boards/wp2`).
-All extensions ride on the existing stub host channel — **no changes to stock Nothing X BLE protocols, `stub/`, or `pack.py` are required**.
+The watch's side is `components/figos/core/companion.c` (`R1H`, `R1W`, `R1T`: `boards/wp2/board.c`), the phone's
+`companion/android/…/protocol/R1Protocol.kt`. All of it rides on the stub's host channel: no change to the stock Nothing X
+protocol, `stub/` or `pack.py`.
+
+| Message | What for |
+| --- | --- |
+| `R1N` `R1R` | a reply to a notification: which one, and the words |
+| `R1V` | recorded speech, for a reply or a question to Gemini |
+| `R1G` | Gemini's answer on the watch; the phone's own assistant |
+| `R1M` | the player, its queue, the volume |
+| `R1D` | a call, the favourite contacts |
+| `R1F` (5 bytes) | a fall or an SOS |
+| `R1H` `R1W` `R1T` | telemetry, the wallpaper, the time |
+| `R1I` `R1Q` `R1A` | an installed app's own questions |
 
 ## 1. Transport Constraints (Verified)
 - **Host → Watch (`0x90A5` MSG):** `slot: u8`, `data[1..=128]` (`MSG_MAX = 128` bytes in `wp2-core/src/chan.rs`). Reply `0xB0A5` status.
-- **Watch → Host (`0xB0A6` EVENT):** `seq: u8`, `slot: u8`, `data[1..=128]`. Delivered on the next host frame (`PING` poll, default **250 ms** ≈ ~480–512 B/s effective throughput).
+- **Watch → Host (`0xB0A6` EVENT):** `seq: u8`, `slot: u8`, `data[1..=128]`. The watch sends one only after a frame from the phone, so the phone polls with `PING` (`0x90A7`): every 10 ms while a clip comes, 200 ms while an answer is awaited, 1 s at rest.
+- **Queues:** 4 messages each way. `0xB0A5` says 0 OK, 5 BUSY, 7 no app, 8 full, 9 paused: the phone sends a BUSY or full one again.
 - **Existing `R1` prefixes in `boards/wp2/board.c` (`link_poll`) & `sys/wasm_apps.c`:**
   - `R1T` (11 B): Companion time & timezone sync.
   - `R1F` (4 B): Find my phone request/answer (`findphone.c`).
@@ -15,32 +28,20 @@ All extensions ride on the existing stub host channel — **no changes to stock 
 
 ---
 
-## 2. `R1R` — Notification Quick Replies (Wear OS-Style)
+## 2. `R1N` and `R1R`: a reply to a notification
 
-### Watch → Companion (`0xB0A6` EVENT, max 128 B)
+Watch → phone, `R1N` before each reply (once a key), so the phone finds the notification by its words:
 ```text
-[0..3]  "R1R"
-[3]     flags (0 = reply text, 1 = dismiss notification)
-[4..8]  note_key (u32 LE: FNV-1a hash of app_type + timestamp + title prefix)
-[8..N]  reply_utf8 (1..120 bytes UTF-8, no NUL terminator)
+"R1N" key:u32le title (≤ 44 bytes) 0 text (≤ 76 bytes)
 ```
-
-### Companion → Watch (`0x90A5` MSG, ACK)
+Watch → phone, the reply in words, or the notification dismissed:
 ```text
-[0..3]  "R1R"
-[3]     status (1 = sent, 0 = failed/not found, 2 = RemoteInput unavailable)
-[4..8]  note_key (u32 LE echo)
+"R1R" flags (0 reply, 1 dismiss) key:u32le text (1…120 bytes of UTF-8)
 ```
+Phone → watch: `"R1R" status key:u32le`, status 1 sent, 0 not found, 2 it takes no reply.
 
-### Requirements
-- **Watch (`boards/wp2/board.c` + `components/figos/sys/notify.c`):**
-  - Store `note_key` computed inside `board.c` `post()` when pushing a phone notification into `notify.c`.
-  - In `notify.c` detail view (`read_note`), add a compact `Reply` action button opening a preset list (`"OK"`, `"On my way"`, `"Yes"`, `"No"`, `"Call later"`, `"Thanks"`).
-  - Route `n == 8 && line[2] == 'R'` in `link_poll()` to a `wp2_reply_answer()` handler for subtle haptic/visual feedback.
-- **Android / FMC Companion:**
-  - Requires `NotificationListenerService` permission to cache active `StatusBarNotification` entries with `Notification.Action` / `RemoteInput`.
-  - Matches `note_key` (or falls back to most recent active notification from that app), attaches reply text via `RemoteInput.addResultsToIntent()`, and fires `PendingIntent.send()`.
-  - Works only while FMC Companion is connected with BLE polling active (not Nothing X alone).
+The phone replies through the notification's own `RemoteInput` (`WatchNotificationListener`, which needs notification
+access). A key it can't match to one notification is "not found": it never falls back to another chat.
 
 ---
 
@@ -50,7 +51,7 @@ All extensions ride on the existing stub host channel — **no changes to stock 
 Implement as a **WASM app (`wasm-apps/ai/`)** rather than adding native C firmware code:
 - Reuses the existing `R1Q` / `fig__wasm_phone()` bridge in `sys/wasm_apps.c`.
 - **0 bytes** added to the OS's 15 KB static RAM ceiling.
-- Loads ~85 KB from the 3.5 MB heap only while open; can be manually unloaded in `Settings › System › Memory & storage`.
+- Loads ~85 KB from the 3.5 MB heap only while open; unloaded 5 s after its screen goes, and at once when the watch's screen turns off (`sys/wasm_apps.c`).
 
 ### Text / Preset Prompt (`R1Q`, Watch → Companion, max 128 B)
 ```text
@@ -71,55 +72,42 @@ Implement as a **WASM app (`wasm-apps/ai/`)** rather than adding native C firmwa
 ```
 A 400-character concise answer fits in **4 chunks (~1.0 s at default 250 ms polling)**. Companion should instruct the LLM to keep watch replies short (≤ 3–4 sentences, plain text, no markdown).
 
-### Optional Future Voice Extension (`R1V` — IMA ADPCM)
-WP2's mic (`boards/wp2/board.c`) records 16 kHz mono PCM (`REC_MAX = 30 s`), and `apps/notes/adpcm.c` already implements IMA ADPCM WAV encoding (**8 KB/s**).
-- At 250 ms polling (~500 B/s), 16 kHz ADPCM is too slow (~65 s for a 4 s clip).
-- To support push-to-talk voice later:
-  1. Downsample to **8 kHz mono IMA ADPCM** (4 KB/s → 16 KB for 4 s).
-  2. Have Companion temporarily drop `PING` poll interval to **20–30 ms** during active `R1V` transfer (~3–5 KB/s → 4 s clip in ~3–5 s).
-  3. Frame chunks as `"R1V" <req_id:u8> <seq:u8> <flags:u8> <adpcm[<=122]>` (Companion transcribes via STT → forwards to Gemini/Claude → streams `R1A` back).
-  4. Either add a small `fig_voice_send` hostcall to `wasm_apps.c` or implement voice capture in a tiny PSRAM-backed native app.
-
 ---
 
-## 4. `R1G` — Phone Voice Assistant / Gemini Trigger (Zero AI on Watch)
+## 4. `R1V` and `R1G`: speech and Gemini
 
-Allows launching **Gemini** (or the default Android voice assistant) directly on the paired phone without storing API keys or running an LLM on the watch.
-
-### Watch → Companion (`0xB0A6` EVENT, 4 bytes)
+Watch → phone, a clip of 8 kHz mono IMA ADPCM (4 KB a second):
 ```text
-[0..3]  "R1G"
-[3]     flags (0 = launch default phone voice assistant / Gemini)
+"R1V" flags (bit 0 first, bit 1 last) key:u32le seq:u16le [rate:u16le, in the first] adpcm
 ```
+`key` is the notification's, or `0xFFFFFFFF` for a question to Gemini. Phone → watch: `"R1V" status key:u32le`
 
-### Companion → Watch (`0x90A5` MSG, optional 4-byte ACK)
+| Status | |
+| --- | --- |
+| 2 | it has the whole clip and works on it |
+| 1 | the words were sent as the reply |
+| 0 | that didn't work |
+| 3 | nobody spoke |
+| 4 | no Gemini key in IDK Companion |
+| 5 | a part is missing: the watch sends the clip once more |
+| 6 | the phone has no internet |
+
+A reply goes as text: Android's notifications take no audio.
+
+`R1G`, watch → phone: `0x00` open the phone's own assistant (answered by the 4 bytes `"R1G" ok`), `0x03` stop asking.
+Phone → watch, for the question of an `R1V` clip:
 ```text
-[0..3]  "R1G"
-[3]     status (1 = launched, 0 = failed/unavailable)
+"R1G" 0x20 flags (bit 0 last) text          what was heard
+"R1G" 0x21 part flags (bit 0 last) text     the answer, in parts from 0, cut between characters
+"R1G" 0x2F code                             1 no key, 2 nobody spoke, 3 no internet, 4 refused
 ```
-
-### Android Companion Intent Hook
-When FMC Companion (or a lightweight Android helper) receives `"R1G"`:
-```kotlin
-val intent = Intent(Intent.ACTION_VOICE_COMMAND).apply {
-    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-}
-try {
-    context.startActivity(intent)
-} catch (_: ActivityNotFoundException) {
-    val fallback = Intent(Intent.ACTION_ASSIST).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    context.startActivity(fallback)
-}
-```
-With Bluetooth HFP connected to the watch, Android automatically routes voice input/output through the watch's microphone and speaker when Gemini listens.
+The key lives on the phone only (`GeminiClient`); the watch never sees it.
 
 ---
 
 ## 5. `R1M` — Media Controls & Spotify Queue
 
-Complements stock Nothing X media (`ux2sys 0x4C..0x4F`) so `apps/media/` can control playback and show upcoming tracks (including Arabic RTL titles) when FMC Companion is connected.
+`apps/media/` has no other source: without IDK Companion it says so and controls nothing.
 
 ### Watch → Companion (`0xB0A6` EVENT, 5 bytes)
 ```text
@@ -141,9 +129,15 @@ Complements stock Nothing X media (`ux2sys 0x4C..0x4F`) so `apps/media/` can con
 [0..3]  "R1M"
 [3]     0x11
 [4]     idx (0-based, max 7)
-[5]     total (0 clears queue, max 8)
+[5]     total (0: nothing up next, max 8)
 [6..N]  "title|artist" (UTF-8, max 122 B)
 ```
+  The watch shows the queue once it has all of it, and asks again (`cmd 8`) when a part doesn't come.
+- **State (`0x12`):** `"R1M" 0x12 code`: 0 nothing plays, 1 IDK Companion has no notification access, 2 this player shares no queue.
+- **Where it is (`0x13`):** `"R1M" 0x13 position_s:u16le length_s:u16le volume` (0…100).
+
+The queue is the player's `MediaSession` queue. A player may share none (Android leaves it to the app): then code 2, and the
+watch says so.
 
 ---
 
@@ -173,6 +167,7 @@ Allows `apps/dialer/` to initiate calls on the paired phone and keep a small syn
 [5]     total (0 clears list, max 12)
 [6..N]  "name|number" (UTF-8, max 122 B)
 ```
+- **The call (`0x11`):** `"R1D" 0x11 status`: 1 it dials, 2 the number is on the phone's dial screen (IDK Companion may not call by itself, or Android keeps that number for the user), 0 it failed.
 
 ---
 
@@ -201,27 +196,25 @@ Uploads a cropped RGB565 background (max `116×116`, PSRAM-backed) shown dimmed 
 ### Companion → Watch (`0x90A5` MSG, max 128 B)
 - **`0x01` Begin:** `"R1W" <0x01> <w:u16le> <h:u16le>`
 - **`0x02` Chunk:** `"R1W" <0x02> <byte_offset:u32le> <rgb565_bytes[<=119]>`
-- **`0x03` Commit:** `"R1W" <0x03>` → Watch replies `"R1W" <0x01>` ACK
+- **`0x03` Commit:** `"R1W" <0x03>` → Watch replies `"R1W" <0x01>`, or `<0x02>` when a part is missing (send it again)
 - **`0x04` Clear:** `"R1W" <0x04>` → Watch replies `"R1W" <0x00>` ACK
 
 ---
 
-## 9. `R1F` — Fall Detection & Emergency SOS (5 bytes)
+## 9. `R1F`: a fall, or an SOS (5 bytes; 4 bytes is Find my phone)
 
-Non-colliding with the 4-byte `R1F` Find My Phone message (`n == 4`).
+Watch → phone: `"R1F" kind (0x10 a fall, 0x11 asked for) id`, again every few seconds until it is answered. The id is the
+same each time: the phone gives the same answer and places no second call (`SosAlarm`).
 
-### Watch → Companion (`0xB0A6` EVENT, 5 bytes)
-```text
-[0..3]  "R1F"
-[3]     kind (0x10 = fall detected, 0x11 = manual SOS)
-[4]     reason (0 = default)
-```
+Phone → watch: `"R1F" 0x10 status`
 
-### Companion → Watch (`0x90A5` MSG, 5 bytes ACK)
-```text
-[0..3]  "R1F"
-[3]     0x10
-[4]     status (1 = dialed, 2 = dry-run alert only, 0 = disabled / no number)
-```
+| Status | |
+| --- | --- |
+| 1 | the phone calls the number |
+| 2 | its alarm rings; no number, auto-call off, or Test mode |
+| 3 | its alarm rings and the number is on its dial screen: Android leaves the last press of a public emergency number to the user |
+| 0 | it failed |
 
-On the watch, `Fall Detection` is **OFF by default** and always shows a mandatory **25-second countdown (`I'm OK`)** before transmitting `R1F`. On Android, `Auto-Call on SOS` is **OFF by default** and `Dry-Run Test Mode` is **ON by default**.
+On the watch, Fall detection is off until the user turns it on (Workout, at the end of its list). A fall is a drop, a knock
+and then a still wrist; a countdown of 25 s ("I'm OK") comes before anything is sent, 10 s for an SOS the user asked for.
+On the phone, auto-call is on by default and Test mode off.

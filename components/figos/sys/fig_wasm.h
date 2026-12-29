@@ -39,6 +39,8 @@ int fig__wasm_list(fig_wasm_info_t *out, int cap);
 int fig__wasm_loaded_count(void);
 bool fig__wasm_unload_id(const char *id);
 int fig__wasm_unload_all_idle(void);
+/// The screen went off: the apps that only wait for their time to be unloaded go now (the loop sleeps from here on).
+void fig__wasm_screen_off(void);
 /// a is an installed app's.
 bool fig__wasm_is(const struct fig_app *a);
 /// A reply from the phone's services (R1A…; the board, on the frame loop's thread): kept for the app that asked.

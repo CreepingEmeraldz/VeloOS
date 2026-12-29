@@ -80,6 +80,9 @@ struct fig_textview {
 /// A text view for app (its colours), in PSRAM; NULL when there's no memory.
 fig_textview_t *fig_textview_alloc(const struct fig_app *app);
 void fig_textview_free(fig_textview_t *tv);
+/// Whether the text's last line stands clear of a Small EdgeButton (y 346): a reader's action comes with the end of the
+/// text, as a list's footer does (return it from .edge_action only then).
+bool fig_textview_ended(const fig_textview_t *tv);
 /// The text replaced (n bytes; cut at FIG_TEXT_MAX on a character): no cursor, no selection, the undo stack emptied, the
 /// view at its top. False when it was cut.
 bool fig_textview_set(fig_textview_t *tv, const char *s, int n);

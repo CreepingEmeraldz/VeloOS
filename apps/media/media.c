@@ -1,461 +1,249 @@
-// Wear OS-style Media Controller + Spotify Queue (PSRAM-only state, 4 B .bss on ARM).
-// Controls stock phone media (Nothing X via fig_media_cmd) AND companion BLE R1M (board_media_r1_cmd),
-// with a scrollable upcoming Spotify Queue view (supports Arabic RTL titles via text.c).
+// The phone's player, as Wear's media controls: what plays, play and skip, its volume (the crown too) and what comes next.
+// IDK Companion on the phone is the only source (core/companion.h): without it the app says so and controls nothing.
+// Its memory is taken when a screen opens and given back when the last one is gone.
 #include "media.h"
 
 #include <math.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
-#include "../../components/figos/core/arabic.h"
-#include "../../components/figos/core/board.h"
+#include "../../components/figos/core/companion.h"
+#include "../../components/figos/ui/phone_ui.h"
 #include "esp_heap_caps.h"
+#include "fig_err.h"
 #include "fig_hw.h"
 #include "fig_list.h"
-#include "fig_phone.h"
+#include "fig_loading.h"
 #include "figos.h"
 
-#define QUEUE_MAX 8
+#define C FIG_REF_C
+#define NBTN 5
+#define PLAY_R 52.0f
+#define RING_R 66.0f
 
-typedef struct {
-    float x, y, w, h, r;
-    int id;
-} btn_rect_t;
-
-static const btn_rect_t BTNS[5] = {
-    {  90.0f, 199.0f,  68.0f, 64.0f, 32.0f, FIG_MEDIA_PREVIOUS    }, // 0: Prev
-    { 187.0f, 188.0f,  92.0f, 86.0f, 43.0f, 0                     }, // 1: Play/Pause (dynamic)
-    { 308.0f, 199.0f,  68.0f, 64.0f, 32.0f, FIG_MEDIA_NEXT        }, // 2: Next
-    { 118.0f, 292.0f, 104.0f, 48.0f, 24.0f, FIG_MEDIA_VOLUME_DOWN }, // 3: Vol -
-    { 244.0f, 292.0f, 104.0f, 48.0f, 24.0f, FIG_MEDIA_VOLUME_UP   }, // 4: Vol +
+typedef struct { float x, y, r; int cmd; } btn_t;                 // a target is its circle grown to FIG_TARGET_MIN
+static const btn_t MAIN_B[NBTN] = {
+    { C, 214, PLAY_R, 0 }, { 94, 214, 44, FIG_MEDIA_PREVIOUS }, { 372, 214, 44, FIG_MEDIA_NEXT },
+    { 100, 310, 34, FIG_MEDIA_VOLUME_DOWN }, { 366, 310, 34, FIG_MEDIA_VOLUME_UP },
 };
+static const btn_t TILE_B[3] = { { C, 272, 48, 0 }, { 110, 272, 42, FIG_MEDIA_PREVIOUS }, { 356, 272, 42, FIG_MEDIA_NEXT } };
 
 typedef struct {
     fig_list_t L;
-    fig_media_t now;
-    bool has_now;
-    board_media_item_t q[QUEUE_MAX];
-    int qn;
-    int down_btn;
-    float vol_lvl;
-    double opt_until;
-    bool opt_playing;
-    double status_until;
-    char status[36];
-} media_ui_t;
+    cp_media_t m;
+    cp_item_t q[CP_QUEUE_MAX];
+    uint32_t shown;                      // the version the queue's rows are of
+    bool built;
+    int down;
+} ui_t;
+static ui_t *M;
+static float crown;                      // detents not yet a step
 
-static media_ui_t *M;
-
-static void media_ensure(void)
+static bool ask(int cmd, int arg)
 {
-    if (!M) {
-        M = heap_caps_calloc(1, sizeof *M, MALLOC_CAP_SPIRAM);
-        if (M) {
-            M->down_btn = -1;
-            M->vol_lvl = 0.5f;
-        }
-    }
-}
-
-static void refresh_now(void)
-{
-    if (!M) return;
-    fig_media_t m;
-    memset(&m, 0, sizeof m);
-    if (board_media_r1_now(&m) && m.available) {
-        M->now = m;
-        M->has_now = true;
-    } else if (fig_media_get(&m) && m.available) {
-        M->now = m;
-        M->has_now = true;
-    } else {
-        M->has_now = false;
-    }
-    if (M->has_now && fig_now() < M->opt_until) {
-        M->now.playing = M->opt_playing;
-    }
-}
-
-static void set_status(const char *msg)
-{
-    if (!M) return;
-    snprintf(M->status, sizeof M->status, "%s", msg ? msg : "");
-    M->status_until = fig_now() + 2.0;
-}
-
-// Send via R1M ONLY when companion link is active; fall back to stock fig_media_cmd otherwise.
-// Prevents Nothing X + IDK Companion from double-toggling play/pause.
-static int send_media_once(fig_media_cmd_t cmd)
-{
-    int rc = board_media_r1_cmd((uint8_t)cmd, 0);
-    if (rc == FIG_OK) return FIG_OK;
-    return fig_media_cmd(cmd);
-}
-
-static void send_cmd(fig_media_cmd_t cmd)
-{
-    // Immediate optimistic UI update so button feels snappy
-    if (cmd == FIG_MEDIA_PLAY || cmd == FIG_MEDIA_PAUSE) {
-        M->opt_playing = (cmd == FIG_MEDIA_PLAY);
-        M->opt_until = fig_now() + 1.5;
-        M->now.playing = M->opt_playing;
-        M->has_now = true;
-    }
-    int rc = send_media_once(cmd);
-    if (rc == FIG_OK) {
-        if (cmd == FIG_MEDIA_VOLUME_DOWN) set_status("Volume -");
-        else if (cmd == FIG_MEDIA_VOLUME_UP) set_status("Volume +");
-        else if (cmd == FIG_MEDIA_NEXT) set_status("Next track");
-        else if (cmd == FIG_MEDIA_PREVIOUS) set_status("Previous");
-        fig_sfx(FIG_SFX_CLICK);
-        fig_vibrate(15, 0.35f);
-    } else {
-        M->opt_until = 0;
-        set_status("Phone offline");
-        fig_sfx(FIG_SFX_FAILURE);
-    }
-}
-
-static void draw_centered(const fig_text_style_t *st, const char *s, const fig_xf_t *f,
-                          float cx, float y, float max_w, fig_color_t c, float a)
-{
-    const fig_text_layer_t *l = fig_text_layer(st, s, max_w, 1, FIG_TEXT_CENTER);
-    if (l) fig_layer(l, f, cx - l->box_w * 0.5f, y, c, a);
-}
-
-static int hit_btn(float x, float y)
-{
-    for (int i = 0; i < 5; i++) {
-        const btn_rect_t *b = &BTNS[i];
-        if (x >= b->x && x <= b->x + b->w && y >= b->y && y <= b->y + b->h) return i;
-    }
-    return -1;
-}
-
-// ----- Queue screen -----
-static void queue_item_draw(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, float h, float r, bool pressed)
-{
-    media_ui_t *u = L->ctx;
-    const fig_theme_t *th = fig_theme();
-    if (i == 0) {
-        fig_list_header(f, a, "Up next", w * 0.5f, 32.0f);
-        return;
-    }
-    if (u->qn == 0) {
-        const fig_text_layer_t *nl = fig_text_layer(&FIG_TYPE_BODY_MEDIUM,
-                                                    "No queue yet\nConnect companion for queue",
-                                                    w - 40.0f, 3, FIG_TEXT_CENTER);
-        if (nl) fig_layer(nl, f, (w - nl->box_w) * 0.5f, (h - nl->box_h) * 0.5f, th->onSurfaceVariant, a);
-        return;
-    }
-    int idx = i - 1;
-    const board_media_item_t *it = &u->q[idx];
-    fig_color_t bg = pressed ? fig_color_mix(th->surfaceContainer, fig_hex(0xFFFFFFu), 0.14f) : th->surfaceContainer;
-    fig_rrect(f, 0, 0, w, h, r, bg, a);
-
-    fig_icon(f, FIG_ICON_MUSIC_NOTE, 38.0f, h * 0.5f, 22, th->primary, a);
-    float tx = 66.0f, tw = w - 88.0f;
-    bool ar_t = fig_arabic_has(it->title, it->title + strlen(it->title));
-    const fig_text_layer_t *tl = fig_text_layer(&FIG_TYPE_TITLE_SMALL, it->title, tw, 1,
-                                                ar_t ? FIG_TEXT_RIGHT : FIG_TEXT_LEFT);
-    if (tl) {
-        float x = ar_t ? (tx + tw - tl->box_w) : tx;
-        fig_layer(tl, f, x, 18.0f, th->onSurface, a);
-    }
-    if (it->artist[0]) {
-        bool ar_a = fig_arabic_has(it->artist, it->artist + strlen(it->artist));
-        const fig_text_layer_t *al = fig_text_layer(&FIG_TYPE_BODY_SMALL, it->artist, tw, 1,
-                                                    ar_a ? FIG_TEXT_RIGHT : FIG_TEXT_LEFT);
-        if (al) {
-            float x = ar_a ? (tx + tw - al->box_w) : tx;
-            fig_layer(al, f, x, 54.0f, th->onSurfaceVariant, a);
-        }
-    }
-}
-
-static void queue_enter(void)
-{
-    media_ensure();
-    if (!M) return;
-    board_media_r1_cmd(8, 0);   // request queue refresh from companion
-    M->qn = board_media_queue(M->q, QUEUE_MAX);
-    M->L.n = 1 + (M->qn > 0 ? M->qn : 1);
-    M->L.draw = queue_item_draw;
-    M->L.ctx = M;
-    M->L.h[0] = FIG_LIST_HEADER_H;
-    M->L.w[0] = FIG_LIST_HEADER_W;
-    M->L.r0[0] = 0;
-    for (int i = 1; i < M->L.n; i++) {
-        M->L.w[i] = M->qn == 0 ? 340 : FIG_ROW_W;
-        M->L.h[i] = M->qn == 0 ? 116 : 92;
-        M->L.r0[i] = M->qn == 0 ? 0 : FIG_RADIUS_L;
-    }
-    fig_list_reset(&M->L, FIG_LIST_PAD_TOP, FIG_LIST_PAD_BOTTOM, false);
-}
-
-static void queue_step(float dt) { if (M) fig_list_step(&M->L, dt); }
-static void queue_draw(const fig_xf_t *f, float a) { if (M) fig_list_draw(&M->L, f, a); }
-static bool queue_drag(int p, int axis, float dx, float dy, float v)
-{
-    (void)dx; (void)v;
-    return M && fig_list_drag(&M->L, p, axis, dy);
-}
-static void queue_press(float x, float y, bool down)
-{
-    if (M && M->qn > 0) fig_list_press(&M->L, x, y, down);
-}
-static void queue_tap(float x, float y)
-{
-    if (!M || M->qn == 0) return;
-    int i = fig_list_hit(&M->L, x, y);
-    if (i >= 1 && i <= M->qn) {
-        board_media_r1_cmd(7, (uint8_t)(i - 1));
-        set_status("Playing next...");
-        fig_sfx(FIG_SFX_CLICK);
-        fig_vibrate(15, 0.35f);
-        refresh_now();
-        fig_nav_back();
-    }
-}
-
-static const fig_screen_t MEDIA_QUEUE = {
-    .name = "media-queue",
-    .app = &MEDIA_APP,
-    .time = true,
-    .enter = queue_enter,
-    .step = queue_step,
-    .draw = queue_draw,
-    .drag = queue_drag,
-    .press = queue_press,
-    .tap = queue_tap,
-};
-
-// ----- Main Now Playing screen -----
-static const char *main_edge_action(int *icon, bool *tonal)
-{
-    if (icon) *icon = FIG_ICON_LIST;
-    if (tonal) *tonal = true;
-    return "Queue";
-}
-
-static void main_edge_tap(void)
-{
-    fig_nav_push(&MEDIA_QUEUE, FIG_ENTER_PUSH);
-}
-
-static void main_enter(void)
-{
-    media_ensure();
-    if (!M) return;
-    M->down_btn = -1;
-    refresh_now();
-}
-
-static void main_step(float dt)
-{
-    (void)dt;
-    if (!M) return;
-    refresh_now();
-    if (M->status[0] && fig_now() >= M->status_until) M->status[0] = 0;
-}
-
-static void main_draw(const fig_xf_t *f, float a)
-{
-    if (!M) return;
-    const fig_theme_t *th = fig_theme();
-
-    // Now Playing card
-    fig_rrect(f, 68.0f, 72.0f, 330.0f, 96.0f, 28.0f, th->surfaceContainer, a);
-    const char *title = (M->has_now && M->now.title[0]) ? M->now.title : "Nothing playing";
-    const char *artist = (M->has_now && M->now.artist[0]) ? M->now.artist : "Connect phone player";
-    draw_centered(&FIG_TYPE_TITLE_MEDIUM, title, f, 233.0f, 89.0f, 294.0f, th->onSurface, a);
-    draw_centered(&FIG_TYPE_BODY_SMALL, artist, f, 233.0f, 129.0f, 290.0f, th->onSurfaceVariant, a);
-
-    // Transport buttons
-    for (int i = 0; i < 5; i++) {
-        const btn_rect_t *b = &BTNS[i];
-        bool pressed = (M->down_btn == i);
-        fig_color_t bg = th->surfaceContainerHigh;
-        fig_color_t fg = th->onSurface;
-        int icon = FIG_ICON_PLAY;
-        if (i == 0) {
-            icon = FIG_ICON_SKIP_PREVIOUS;
-        } else if (i == 1) {
-            bool pl = M->has_now && M->now.playing;
-            bg = pl ? th->primary : th->primaryContainer;
-            fg = pl ? th->onPrimary : th->onPrimaryContainer;
-            icon = pl ? FIG_ICON_PAUSE : FIG_ICON_PLAY;
-        } else if (i == 2) {
-            icon = FIG_ICON_SKIP_NEXT;
-        } else if (i == 3) {
-            bg = th->surfaceContainer;
-            icon = FIG_ICON_VOLUME_DOWN;
-        } else if (i == 4) {
-            bg = th->surfaceContainer;
-            icon = FIG_ICON_VOLUME_UP;
-        }
-        if (pressed) bg = fig_color_mix(bg, fig_hex(0xFFFFFFu), 0.18f);
-        fig_rrect(f, b->x, b->y, b->w, b->h, b->r, bg, a);
-        int isz = (i == 1) ? 38 : 26;
-        fig_icon(f, icon, b->x + b->w * 0.5f, b->y + b->h * 0.5f, isz, fg, a);
-    }
-
-    if (M->status[0]) {
-        draw_centered(&FIG_TYPE_LABEL_SMALL, M->status, f, 233.0f, 348.0f, 240.0f, th->onSurfaceVariant, a);
-    }
-}
-
-static void main_press(float x, float y, bool down)
-{
-    if (!M) return;
-    M->down_btn = down ? hit_btn(x, y) : -1;
-}
-
-static void main_tap(float x, float y)
-{
-    if (!M) return;
-    int i = hit_btn(x, y);
-    if (i < 0) return;
-    if (i == 1) {
-        bool pl = M->has_now && M->now.playing;
-        send_cmd(pl ? FIG_MEDIA_PAUSE : FIG_MEDIA_PLAY);
-    } else {
-        send_cmd((fig_media_cmd_t)BTNS[i].id);
-    }
-}
-
-static bool media_volume_rotary(int detents)
-{
-    if (detents == 0) return false;
-    media_ensure();
-    if (!M) return false;
-    fig_media_cmd_t cmd = detents > 0 ? FIG_MEDIA_VOLUME_UP : FIG_MEDIA_VOLUME_DOWN;
-    int steps = detents > 0 ? detents : -detents;
-    if (steps > 4) steps = 4;
-    for (int i = 0; i < steps; i++) {
-        send_media_once(cmd);
-    }
-    M->vol_lvl += (float)detents * 0.1f;
-    if (M->vol_lvl < 0.0f) M->vol_lvl = 0.0f;
-    if (M->vol_lvl > 1.0f) M->vol_lvl = 1.0f;
-    fig_rotary_level(M->vol_lvl);
+    if (cp_media_cmd(cmd, arg) != FIG_OK) { fig_sfx(FIG_SFX_FAILURE); return false; }
     fig_sfx(FIG_SFX_CLICK);
     return true;
 }
+static void play_pause(bool playing) { ask(playing ? FIG_MEDIA_PAUSE : FIG_MEDIA_PLAY, 0); }
 
-static const fig_screen_t MEDIA_MAIN = {
-    .name = "media",
-    .app = &MEDIA_APP,
-    .time = true,
-    .enter = main_enter,
-    .step = main_step,
-    .draw = main_draw,
-    .press = main_press,
-    .tap = main_tap,
-    .rotary = media_volume_rotary,
-    .edge_action = main_edge_action,
-    .edge_tap = main_edge_tap,
-};
-
-static void on_open(void) { fig_nav_push(&MEDIA_MAIN, FIG_ENTER_PUSH); }
-
-// ----- Wear OS Live Tile (0 B .bss, y=110..340, interactive Prev / Play-Pause / Next) -----
-static const btn_rect_t TILE_BTNS[3] = {
-    {  96.0f, 228.0f, 68.0f, 64.0f, 32.0f, FIG_MEDIA_PREVIOUS },
-    { 189.0f, 220.0f, 88.0f, 80.0f, 40.0f, 0                  },
-    { 302.0f, 228.0f, 68.0f, 64.0f, 32.0f, FIG_MEDIA_NEXT     },
-};
-
-static bool tile_read_media(fig_media_t *m)
+static int hit(const btn_t *b, int n, float x, float y)
 {
-    memset(m, 0, sizeof *m);
-    bool ok = false;
-    if (board_media_r1_now(m) && m->available) ok = true;
-    else if (fig_media_get(m) && m->available) ok = true;
-    if (ok && M && fig_now() < M->opt_until) m->playing = M->opt_playing;
-    return ok;
+    int best = -1; float d0 = 1e9f;
+    for (int i = 0; i < n; i++) {
+        float d = hypotf(x - b[i].x, y - b[i].y);
+        if (d < fmaxf(b[i].r, FIG_TARGET_MIN / 2) + FIG_SPACE_XXS && d - b[i].r < d0) { d0 = d - b[i].r; best = i; }
+    }
+    return best;
 }
 
-static void media_tile_draw(const fig_xf_t *f, float a)
+static void round_button(const fig_xf_t *f, float a, const btn_t *b, int icon, float size, bool main, bool pressed)
 {
     const fig_theme_t *th = fig_theme();
-    fig_media_t m;
-    bool has = tile_read_media(&m);
+    fig_color_t on = main ? th->onPrimary : th->onSurface;
+    fig_circle(f, b->x, b->y, b->r, main ? th->primary : th->surfaceContainer, a);
+    if (pressed) fig_circle(f, b->x, b->y, b->r, on, a * FIG_STATE_PRESSED);
+    fig_icon(f, icon, b->x, b->y, size, on, a);
+}
 
-    // Track info card (y=118..204)
-    fig_rrect(f, 68.0f, 118.0f, 330.0f, 86.0f, 24.0f, th->surfaceContainer, a);
-    const char *title = (has && m.title[0]) ? m.title : "Nothing playing";
-    const char *artist = (has && m.artist[0]) ? m.artist : "Tap to open Media";
-    draw_centered(&FIG_TYPE_TITLE_SMALL, title, f, 233.0f, 134.0f, 294.0f, th->onSurface, a);
-    draw_centered(&FIG_TYPE_BODY_SMALL, artist, f, 233.0f, 169.0f, 286.0f, th->onSurfaceVariant, a);
+static void buttons(const fig_xf_t *f, float a, const btn_t *b, int n, bool playing, int down)
+{
+    static const int IC[NBTN] = { 0, FIG_ICON_SKIP_PREVIOUS, FIG_ICON_SKIP_NEXT, FIG_ICON_VOLUME_DOWN, FIG_ICON_VOLUME_UP };
+    for (int i = 0; i < n; i++)
+        round_button(f, a, &b[i], i ? IC[i] : playing ? FIG_ICON_PAUSE : FIG_ICON_PLAY, i ? FIG_ICON_SIZE_M : FIG_ICON_SIZE_L, !i, down == i);
+}
 
-    // Interactive transport row (y=220..300)
-    for (int i = 0; i < 3; i++) {
-        const btn_rect_t *b = &TILE_BTNS[i];
-        fig_color_t bg = th->surfaceContainerHigh;
-        fig_color_t fg = th->onSurface;
-        int icon = i == 0 ? FIG_ICON_SKIP_PREVIOUS : FIG_ICON_SKIP_NEXT;
-        if (i == 1) {
-            bool pl = has && m.playing;
-            bg = pl ? th->primary : th->primaryContainer;
-            fg = pl ? th->onPrimary : th->onPrimaryContainer;
-            icon = pl ? FIG_ICON_PAUSE : FIG_ICON_PLAY;
-        }
-        fig_rrect(f, b->x, b->y, b->w, b->h, b->r, bg, a);
-        fig_icon(f, icon, b->x + b->w * 0.5f, b->y + b->h * 0.5f, i == 1 ? 36 : 26, fg, a);
+static void why_not(const fig_xf_t *f, float a, cp_media_state_t s)
+{
+    if (s == CP_MEDIA_OFFLINE) fig__phone_page(f, a, FIG_ICON_SMARTPHONE, cp_err_title(CP_ERR_OFFLINE), cp_err_text(CP_ERR_OFFLINE));
+    else if (s == CP_MEDIA_NO_ACCESS) fig__phone_page(f, a, FIG_ICON_LOCK, "Allow it on the phone", "In IDK Companion, turn on notification access");
+    else if (s == CP_MEDIA_NONE) fig__phone_page(f, a, FIG_ICON_MUSIC_NOTE, "Nothing playing", "Start a song on your phone, or go on with the last one");
+    else fig__phone_line(&FIG_TYPE_BODY_LARGE, "Asking your phone", f, C, 296, 330, fig_theme()->onSurfaceVariant, a);
+}
+
+static bool ui(void)
+{
+    if (!M) { M = heap_caps_calloc(1, sizeof *M, MALLOC_CAP_SPIRAM); if (M) M->down = -1; }
+    return M != NULL;
+}
+
+// ----- up next -----
+
+static void q_row(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, float h, float r, bool pressed)
+{
+    (void)L;
+    if (i == 0) { fig_list_header(f, a, "Up next", w / 2, 32); return; }
+    fig__phone_row(f, a, w, h, r, pressed, FIG_ICON_MUSIC_NOTE, M->q[i - 1].title, M->q[i - 1].artist);
+}
+static void q_build(void)
+{
+    int n = 0;
+    if (M->m.state == CP_MEDIA_ON && M->m.queue == CP_QUEUE_ON)
+        while (n < M->m.queue_n && n < CP_QUEUE_MAX && cp_media_item(n, &M->q[n])) n++;
+    M->shown = M->m.version;
+    bool same = M->built && M->L.n == n + 1;
+    M->built = true;
+    if (same) return;                    // (new words in the same rows: the list stays where it is)
+    M->L.n = n + 1;
+    M->L.draw = q_row;
+    M->L.h[0] = FIG_LIST_HEADER_H; M->L.w[0] = FIG_LIST_HEADER_W; M->L.r0[0] = 0;
+    for (int i = 1; i <= n; i++) { M->L.h[i] = FIG_PHONE_ROW_H; M->L.w[i] = FIG_ROW_W; M->L.r0[i] = FIG_RADIUS_L; }
+    fig_list_reset(&M->L, FIG_LIST_PAD_TOP, FIG_LIST_PAD_BOTTOM, false);
+}
+static bool q_waits(void) { return M->m.state == CP_MEDIA_ASKING || (M->m.state == CP_MEDIA_ON && M->m.queue == CP_QUEUE_ASKING); }
+static void q_enter(void)
+{
+    if (!ui()) return;
+    cp_media_cmd(CP_MEDIA_REFRESH, 0);
+    cp_media(&M->m);
+    M->built = false;
+    q_build();
+}
+static void q_step(float dt)
+{
+    if (!M) return;
+    cp_media(&M->m);
+    if (M->m.version != M->shown) q_build();
+    if (M->L.n > 1) fig_list_step(&M->L, dt);
+}
+static void q_draw(const fig_xf_t *f, float a)
+{
+    if (!M) return;
+    if (M->L.n > 1) fig_list_draw(&M->L, f, a);
+    else if (M->m.state != CP_MEDIA_ON) why_not(f, a, M->m.state);
+    else if (q_waits()) fig__phone_line(&FIG_TYPE_BODY_LARGE, "Getting the queue", f, C, 296, 330, fig_theme()->onSurfaceVariant, a);
+    else if (M->m.queue == CP_QUEUE_UNSHARED) fig__phone_page(f, a, FIG_ICON_LIST, "No queue to show", "This player doesn't share its queue. Skip still works");
+    else fig__phone_page(f, a, FIG_ICON_LIST, "Nothing up next", "The queue on your phone is empty");
+}
+static void wait_moving(const fig_xf_t *f, float a, bool on) { if (on) fig_loading(f, a, C, 206, FIG_LOADING_M, false); }
+static void q_moving(const fig_xf_t *f, float a) { wait_moving(f, a, M && M->L.n <= 1 && q_waits()); }
+static bool q_box(int b[4]) { return M && M->L.n <= 1 && q_waits() && fig_loading_box(C, 206, FIG_LOADING_M, b); }
+static void q_press(float x, float y, bool d) { if (M && M->L.n > 1) fig_list_press(&M->L, x, y, d); }
+static bool q_drag(int p, int axis, float dx, float dy, float v) { (void)dx; (void)v; return M && M->L.n > 1 && fig_list_drag(&M->L, p, axis, dy); }
+static void q_tap(float x, float y)
+{
+    int i = M && M->L.n > 1 ? fig_list_hit(&M->L, x, y) : 0;
+    if (i > 0 && ask(CP_MEDIA_PLAY_ITEM, i - 1)) fig_nav_back();
+}
+static const fig_screen_t QUEUE = { .name = "media-queue", .app = &MEDIA_APP, .enter = q_enter, .step = q_step, .draw = q_draw,
+                                    .draw_moving = q_moving, .moving_box = q_box, .drag = q_drag, .press = q_press, .tap = q_tap };
+
+// ----- now playing -----
+
+static void enter(void) { if (ui()) { M->down = -1; cp_media(&M->m); if (M->m.state == CP_MEDIA_ON) cp_media_cmd(CP_MEDIA_REFRESH, 0); } }
+static void step(float dt) { (void)dt; if (M) cp_media(&M->m); }
+
+static void draw(const fig_xf_t *f, float a)
+{
+    if (!M) return;
+    const fig_theme_t *th = fig_theme();
+    const cp_media_t *m = &M->m;
+    if (m->state != CP_MEDIA_ON) { why_not(f, a, m->state); return; }
+    fig__phone_line(&FIG_TYPE_TITLE_MEDIUM, m->now.title, f, C, 80, 300, th->onSurface, a);
+    fig__phone_line(&FIG_TYPE_BODY_MEDIUM, m->now.artist, f, C, 120, 340, th->onSurfaceVariant, a);
+    if (m->dur_s > 0) {
+        float v = (float)m->pos_s / (float)m->dur_s, a0 = -FIG_PI / 2;
+        fig_gfx_arc(FIG_X(f, C), FIG_Y(f, MAIN_B[0].y), RING_R * f->k, FIG_STROKE_TRACK * f->k, 0, 2 * FIG_PI, th->surfaceContainerHigh, a);
+        if (v > 0) fig_gfx_arc(FIG_X(f, C), FIG_Y(f, MAIN_B[0].y), RING_R * f->k, FIG_STROKE_TRACK * f->k, a0, a0 + 2 * FIG_PI * fminf(v, 1), th->primary, a);
+    }
+    buttons(f, a, MAIN_B, NBTN, m->now.playing, M->down);
+    if (m->volume >= 0) {
+        char s[24];
+        snprintf(s, sizeof s, "%d%%", m->volume);
+        fig__phone_line(&FIG_TYPE_LABEL_MEDIUM, s, f, C, 316, 130, th->onSurfaceVariant, a);
     }
 }
-
-static void media_tile_tap(float x, float y)
+static void moving(const fig_xf_t *f, float a) { wait_moving(f, a, M && M->m.state == CP_MEDIA_ASKING); }
+static bool box(int b[4]) { return M && M->m.state == CP_MEDIA_ASKING && fig_loading_box(C, 206, FIG_LOADING_M, b); }
+static void press(float x, float y, bool d) { if (M) M->down = d && M->m.state == CP_MEDIA_ON ? hit(MAIN_B, NBTN, x, y) : -1; }
+static void tap(float x, float y)
 {
-    for (int i = 0; i < 3; i++) {
-        const btn_rect_t *b = &TILE_BTNS[i];
-        if (x >= b->x && x <= b->x + b->w && y >= b->y && y <= b->y + b->h) {
-            fig_media_t m;
-            bool has = tile_read_media(&m);
-            fig_media_cmd_t cmd = i == 1
-                ? ((has && m.playing) ? FIG_MEDIA_PAUSE : FIG_MEDIA_PLAY)
-                : (fig_media_cmd_t)b->id;
-            media_ensure();
-            if (M && (cmd == FIG_MEDIA_PLAY || cmd == FIG_MEDIA_PAUSE)) {
-                M->opt_playing = (cmd == FIG_MEDIA_PLAY);
-                M->opt_until = fig_now() + 1.5;
-            }
-            if (send_media_once(cmd) == FIG_OK) {
-                fig_sfx(FIG_SFX_CLICK);
-                fig_vibrate(15, 0.35f);
-            } else {
-                if (M) M->opt_until = 0;
-                fig_sfx(FIG_SFX_FAILURE);
-            }
-            return;
-        }
-    }
-    fig_sfx(FIG_SFX_CLICK);
-    fig_nav_open_from(FIG_REF_C, 160.0f, 110.0f);
-    on_open();
+    int i = M && M->m.state == CP_MEDIA_ON ? hit(MAIN_B, NBTN, x, y) : -1;
+    if (!i) play_pause(M->m.now.playing);
+    else if (i > 0) ask(MAIN_B[i].cmd, 0);
+}
+static bool rotary(int n)
+{
+    if (!M || M->m.state != CP_MEDIA_ON) return false;
+    crown += (float)n / 2;               // two detents a step: the phone's volume has about fifteen
+    int k = (int)crown;
+    crown -= (float)k;
+    k = k > 3 ? 3 : k < -3 ? -3 : k;
+    for (int i = k < 0 ? -k : k; i > 0; i--) cp_media_cmd(k > 0 ? FIG_MEDIA_VOLUME_UP : FIG_MEDIA_VOLUME_DOWN, 0);
+    if (M->m.volume >= 0) fig_rotary_level((float)M->m.volume / 100);
+    return true;
+}
+static const char *edge(int *icon, bool *tonal)
+{
+    (void)icon;
+    if (!M) return NULL;
+    *tonal = M->m.state == CP_MEDIA_ON;
+    return M->m.state == CP_MEDIA_ON ? "Queue" : M->m.state == CP_MEDIA_NONE ? "Play" : NULL;
+}
+static void edge_tap(void)
+{
+    if (!M) return;
+    if (M->m.state == CP_MEDIA_ON) fig_nav_push(&QUEUE, FIG_ENTER_PUSH);
+    else cp_media_cmd(FIG_MEDIA_PLAY, 0);
+}
+static const fig_screen_t MAIN = { .name = "media", .app = &MEDIA_APP, .enter = enter, .step = step, .draw = draw,
+                                   .draw_moving = moving, .moving_box = box, .press = press, .tap = tap, .rotary = rotary,
+                                   .edge_action = edge, .edge_tap = edge_tap };
+
+static void on_open(void) { fig_nav_push(&MAIN, FIG_ENTER_PUSH); }
+static void on_frame(float dt)
+{
+    (void)dt;
+    if (!M || fig_nav_on_stack(&MAIN) || fig_nav_on_stack(&QUEUE) || fig_nav_moving()) return;
+    heap_caps_free(M);
+    M = NULL;
 }
 
-static const char *media_tile_button(int *icon)
+// ----- the tile -----
+
+static void tile_draw(const fig_xf_t *f, float a)
 {
-    if (icon) *icon = FIG_ICON_MUSIC_NOTE;
-    return "Open";
+    const fig_theme_t *th = fig_theme();
+    cp_media_t m;
+    cp_media(&m);
+    bool on = m.state == CP_MEDIA_ON;
+    fig__phone_line(&FIG_TYPE_TITLE_MEDIUM, on ? m.now.title : m.state == CP_MEDIA_OFFLINE ? cp_err_title(CP_ERR_OFFLINE) : "Nothing playing",
+                    f, C, on ? 144 : 200, 370, th->onSurface, a);
+    fig__phone_line(&FIG_TYPE_BODY_MEDIUM, on ? m.now.artist : m.state == CP_MEDIA_OFFLINE ? "Open IDK Companion" : "Start a song on your phone",
+                    f, C, on ? 184 : 242, 380, th->onSurfaceVariant, a);
+    if (on) buttons(f, a, TILE_B, 3, m.now.playing, -1);
 }
+static void tile_tap(float x, float y)
+{
+    cp_media_t m;
+    cp_media(&m);
+    int i = m.state == CP_MEDIA_ON ? hit(TILE_B, 3, x, y) : -1;
+    if (!i) play_pause(m.now.playing);
+    else if (i > 0) ask(TILE_B[i].cmd, 0);
+    else { fig_sfx(FIG_SFX_CLICK); fig_nav_open_from(C, 160, 110); on_open(); }
+}
+static const char *tile_button(int *icon) { (void)icon; return "Open"; }
+static const fig_tile_t TILE = { .title = "Media", .draw = tile_draw, .tap = tile_tap, .button = tile_button };
 
-static const fig_tile_t MEDIA_TILE = {
-    .title = "Media",
-    .draw = media_tile_draw,
-    .tap = media_tile_tap,
-    .button = media_tile_button,
-    .rotary = NULL,   // crown volume ONLY inside opened Media app, never on carousel
-};
-
-const fig_app_t MEDIA_APP = {
-    .id = "media",
-    .name = "Media",
-    .icon = FIG_ICON_MUSIC_NOTE,
-    .seed = 0x1DB954,
-    .on_open = on_open,
-    .tile = &MEDIA_TILE,
-};
+const fig_app_t MEDIA_APP = { .id = "media", .name = "Media", .icon = FIG_ICON_MUSIC_NOTE, .seed = 0x8AD7A7,
+                              .on_open = on_open, .on_frame = on_frame, .tile = &TILE };

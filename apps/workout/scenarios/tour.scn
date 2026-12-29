@@ -1,0 +1,60 @@
+# Workouts: the list, a goal, a run that goes on with the screen off, paused, finished; the switches; an emergency call
+console watch health 120 500 58 150 3000 8000
+console watch hr 122
+open workout
+wait 1
+expect screen workout
+expect text Outdoor run
+shot 01-pick
+tap 233 300
+wait 1
+expect screen workout-goal
+shot 02-goal
+swipe up
+wait 1
+shot 03-goals
+swipe down
+wait 1.2
+tap 233 200
+wait 1.5
+expect screen workout-run
+shot 04-running
+console watch health 180 500 58 150 3420 8000
+wait 6
+expect text Burn
+shot 05-later
+console lock
+wait 60
+press bottom
+wait 1.5
+shot 06-chip
+open workout
+wait 1
+expect screen workout-run
+expect text 1:
+shot 07-still-running
+tap 233 420
+wait 1
+expect text Paused
+expect target Resume
+shot 08-paused
+tap 233 292
+wait 0.8
+expect text Saved
+shot 09-saved
+wait 4.5
+expect screen face
+open workout
+wait 1
+swipe up
+wait 1
+swipe up
+wait 1
+swipe up
+wait 1
+swipe up
+wait 1
+swipe up
+wait 1.5
+shot 10-switches
+expect text Emergency call

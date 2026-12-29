@@ -1,0 +1,17 @@
+// What the screens that use the phone share (the Media and Phone apps, Gemini, replies): a page that says why there is
+// nothing to show and what to do about it, and a list row whose words run the way their own script does.
+#pragma once
+#include <stdbool.h>
+#include "fig_nav.h"
+#include "fig_text.h"
+
+/// A whole page: the icon in its disc, a title, a line or three under it. An action is the screen's EdgeButton.
+void fig__phone_page(const fig_xf_t *f, float a, int icon, const char *title, const char *text);
+/// A row (fig_list's callback hands w, h, r, pressed): icon, title, sub. Arabic words stand at the right.
+void fig__phone_row(const fig_xf_t *f, float a, float w, float h, float r, bool pressed, int icon, const char *title, const char *sub);
+#define FIG_PHONE_ROW_H 104
+/// A second action above the EdgeButton: a tonal button in the middle of the glass, and whether a point is on it.
+void fig__phone_action(const fig_xf_t *f, float a, const char *label, bool pressed);
+bool fig__phone_action_hit(float x, float y);
+/// One centred line, cut with … at max_w; y is its middle.
+void fig__phone_line(const fig_text_style_t *st, const char *s, const fig_xf_t *f, float cx, float y, float max_w, fig_color_t c, float a);

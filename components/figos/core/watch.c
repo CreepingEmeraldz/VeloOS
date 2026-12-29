@@ -19,6 +19,8 @@
 #define TAG "watch"                      // (a literal: no static pointer in internal RAM)
 
 // ----- a board without them -----
+__attribute__((weak)) void board_shock_watch(bool on) { (void)on; }
+__attribute__((weak)) int board_shock_read(float *g, int max) { (void)g; (void)max; return 0; }
 __attribute__((weak)) void board_hr_power(bool on) { (void)on; }
 __attribute__((weak)) int board_hr_read(bool *worn) { *worn = false; return 0; }
 __attribute__((weak)) void board_gps_power(bool on) { (void)on; }
@@ -29,16 +31,9 @@ __attribute__((weak)) int board_measure_read(fig_measure_t what) { (void)what; r
 __attribute__((weak)) int board_phone_rpc(const void *msg, int n) { (void)msg; (void)n; return FIG_ERR_UNSUPPORTED; }
 __attribute__((weak)) bool board_media(fig_media_t *out) { (void)out; return false; }
 __attribute__((weak)) bool board_media_cmd(fig_media_cmd_t cmd) { (void)cmd; return false; }
-__attribute__((weak)) int board_media_r1_cmd(uint8_t cmd, uint8_t arg) { (void)cmd; (void)arg; return FIG_ERR_UNSUPPORTED; }
-__attribute__((weak)) int board_media_queue(board_media_item_t *out, int max_n) { (void)out; (void)max_n; return 0; }
-__attribute__((weak)) bool board_media_r1_now(fig_media_t *out) { (void)out; return false; }
-__attribute__((weak)) int board_dial(const char *number) { (void)number; return FIG_ERR_UNSUPPORTED; }
-__attribute__((weak)) int board_contacts_get(board_contact_t *out, int max_n) { (void)out; (void)max_n; return 0; }
-__attribute__((weak)) int board_contacts_req_sync(void) { return FIG_ERR_UNSUPPORTED; }
 __attribute__((weak)) bool board_nand_scan(board_nand_info_t *out) { (void)out; return false; }
 __attribute__((weak)) int board_nand_clean_legacy(uint32_t *freed_kb) { if (freed_kb) *freed_kb = 0; return -1; }
 __attribute__((weak)) bool board_wallpaper_get(const uint16_t **rgb565, int *w, int *h) { (void)rgb565; (void)w; (void)h; return false; }
-__attribute__((weak)) int board_sos_send(uint8_t kind) { (void)kind; return FIG_ERR_UNSUPPORTED; }
 __attribute__((weak)) bool board_weather(fig_weather_t *out) { (void)out; return false; }
 __attribute__((weak)) void board_vibrate(float strength, int ms) { (void)strength; (void)ms; }
 __attribute__((weak)) int board_raise_wake(int set) { (void)set; return -1; }

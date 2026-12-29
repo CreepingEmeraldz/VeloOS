@@ -1,4 +1,4 @@
-// Lightweight AI Assistant (Gemini / Claude / OpenAI via FMC Companion) — WebAssembly ABI 1 app.
+// Lightweight AI Assistant (Gemini / Claude / OpenAI via IDK Companion) — WebAssembly ABI 1 app.
 // Protocol: docs/r1-extensions.md (R1Q prompt -> chunked R1A UTF-8 response).
 // Zero OS static RAM; ~85 KB runtime loads from the 3.5 MB heap only while open.
 #include "figos_app.h"
@@ -65,7 +65,7 @@ static void send_prompt(int idx)
     fig_list(0, 0, 0);
     if (!fig_phone_linked()) {
         mode = M_ERR;
-        set_str(err_msg, sizeof err_msg, "Phone offline. Connect FMC Companion.");
+        set_str(err_msg, sizeof err_msg, "Phone offline. Connect IDK Companion.");
         fig_edge_button(FIG_S("Retry"), FIG_I_REFRESH);
         return;
     }

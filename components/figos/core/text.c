@@ -1223,6 +1223,23 @@ void text_stats(text_stats_t *out)
     out->layer_bytes = layer_bytes;
 }
 
+size_t text_trim(void)
+{
+    static uint32_t mark;
+    size_t was = layer_bytes;
+    for (int i = 0; layers && i < LAYERS; i++) if (layers[i].used && (int32_t)(layers[i].tick - mark) <= 0) layer_free(&layers[i]);
+    mark = layer_tick;
+    size_t freed = was - layer_bytes;
+#if GFX_SCALED
+    static uint32_t pmark;
+    was = player_bytes;
+    for (int i = 0; players && i < LAYERS; i++) if (players[i].used && (int32_t)(players[i].tick - pmark) <= 0) layer_free_in(&players[i], &player_bytes);
+    pmark = player_tick;
+    freed += was - player_bytes;
+#endif
+    return freed;
+}
+
 void text_flush(void)
 {
     if (!ready) return;

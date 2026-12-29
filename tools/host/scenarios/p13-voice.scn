@@ -1,0 +1,136 @@
+# Talking to the phone (sys/voice_ui.c over core/companion.c): a question for Gemini and its answer, and each thing that can
+# go wrong; a voice reply and a written one to a notification, sent, refused and offline. The phone: companion_host.c
+home
+wait 1
+drag 233 6 233 300 0.3
+wait 1
+tap 233 420
+wait 1
+expect screen assistant
+expect text Phone not connected
+shot 01-offline
+companion on
+companion gemini What is the tallest building in Cairo?|The Iconic Tower in the New Administrative Capital, east of Cairo, is about 394 metres tall. In the old city the Cairo Tower, 187 metres, stands on Gezira island.
+wait 0.5
+voice 0
+tap 233 420
+wait 0.6
+expect text Listening
+shot 02-listening
+voice 0.7
+wait 1.2
+shot 03-speaking
+film speaking 6 3
+voice 0
+wait 1.7
+expect text Sending to your phone
+shot 04-sending
+wait 1.6
+shot 05-heard
+expect companion voice gemini
+wait 3
+expect text Iconic Tower
+shot 06-answer
+drag 233 330 233 100 0.3
+wait 1.5
+drag 233 330 233 100 0.3
+wait 1.5
+expect target Ask again
+shot 07-answer-scrolled
+companion gemini error 1
+tap 233 420
+wait 0.5
+voice 0.7
+wait 1
+voice 0
+wait 5
+expect text Add a Gemini key
+expect target On phone
+shot 08-no-key
+tap 233 420
+wait 1
+expect companion gemini open
+wait 4.5
+companion gemini error 3
+swipe back
+wait 1
+drag 233 6 233 300 0.3
+wait 1
+tap 233 420
+wait 8
+shot 09-nobody-spoke
+expect target Try again
+tap 233 420
+wait 0.5
+voice 0.7
+wait 1
+voice 0
+wait 5
+shot 10-no-internet
+expect target Try again
+companion deaf
+tap 233 420
+wait 0.5
+voice 0.7
+wait 1
+voice 0
+wait 15
+shot 11-no-answer
+expect target Try again
+home
+wait 1
+companion on
+notify - WhatsApp|Are you coming tonight?
+wait 0.6
+tap 233 110
+wait 1.5
+expect screen notification
+expect target Reply
+shot 12-notification
+tap 233 420
+wait 1
+expect screen reply
+tap 233 320
+wait 1
+expect screen reply-voice
+voice 0.7
+wait 2
+shot 13-reply-listening
+tap 233 420
+wait 0.4
+shot 14-reply-sending
+wait 3.5
+expect screen notification
+expect text Sent
+expect companion about 
+expect companion voice reply
+shot 15-sent
+wait 4.5
+companion reply fail
+tap 233 420
+wait 1
+swipe up
+wait 1.2
+shot 16-quick-replies
+tap 233 233
+wait 2
+expect companion reply
+shot 17-refused
+expect target Try again
+companion reply ok
+tap 233 420
+wait 2
+expect screen notification
+expect text Sent
+wait 4.5
+companion off
+wait 7
+tap 233 420
+wait 1
+tap 233 320
+wait 1
+expect text Phone not connected
+shot 18-reply-offline
+home
+wait 1
+expect screen face

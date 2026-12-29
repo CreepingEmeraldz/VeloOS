@@ -35,7 +35,7 @@ static const char *TAG = "textview";
 #define META_GAP 46.0f                   // under the title: the meta line
 #define PARA_GAP 10.0f
 #define BOTTOM_PAD 250.0f                // room under the last line, so it can scroll above the tools
-#define HEADER_PAD 96.0f                 // … with a header (reading only, no tools): just clear of the glass's curve
+#define HEADER_PAD 128.0f                // … with a header (reading only, no tools): the last line clear of an EdgeButton
 #define MAXL 1600                        // lines
 // gestures
 #define SLOP 16.0f
@@ -1156,6 +1156,12 @@ fig_textview_t *fig_textview_alloc(const fig_app_t *app)
     fig_spring_init(&p->lyS, C, FIG_SPRING_WEAR_EXPRESSIVE_FAST_SPATIAL, 0.2f);
     relayout_from(p, 0);
     return tv;
+}
+
+bool fig_textview_ended(const fig_textview_t *tv)
+{
+    const struct fig_tv_priv *p = tv->p;
+    return p->height - bottom_pad(p) - p->scroll <= FIG_REF_H - HEADER_PAD + 8;
 }
 
 void fig_textview_free(fig_textview_t *tv)

@@ -16,6 +16,9 @@ typedef struct {
 void text_stats(text_stats_t *out);
 /// Drops every cached glyph and layer.
 void text_flush(void);
+/// Frees the layers nothing drew since the last call, and says how many bytes. Twice, a few frames apart, after an app was
+/// left: what only it drew goes, what shows now stays. Between frames only (fig_text.h: how long a layer's pointer is good).
+size_t text_trim(void);
 /// The rasteriser's scratch, emptied: before each glyph rasterised outside text.c (curved_text.c).
 void text__scratch_reset(void);
 /// A layer that isn't a cached text layer, known by a number for the frame's hash in place of all its bytes: the caller

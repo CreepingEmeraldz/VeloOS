@@ -1,0 +1,143 @@
+# Phone: a number typed, grouped, too long for the line, cleared; calls that go, don't, and wait for the phone; favourites
+open dialer
+wait 1
+expect screen dialer
+expect text Phone number
+expect target Favorites
+shot 01-empty
+tap 233 312
+wait 0.1
+tap 121 126
+wait 0.2
+expect text 01
+tap 233 312
+wait 0.1
+tap 233 312
+wait 0.1
+tap 121 126
+wait 0.1
+tap 233 126
+wait 0.1
+tap 345 126
+wait 0.1
+tap 121 188
+wait 0.1
+tap 233 188
+wait 0.1
+tap 345 188
+wait 0.1
+tap 121 250
+wait 0.5
+expect text 0100 123 4567
+expect target Call
+shot 02-mobile
+tap 233 250
+wait 0.1
+tap 345 250
+wait 0.1
+tap 121 126
+wait 0.1
+tap 233 126
+wait 0.1
+tap 345 126
+wait 0.1
+tap 121 188
+wait 0.1
+tap 233 188
+wait 0.1
+tap 345 188
+wait 0.1
+tap 121 250
+wait 0.1
+tap 233 250
+wait 0.3
+shot 03-long
+tap 427 219
+wait 0.3
+shot 04-one-less
+down 427 219
+wait 0.3
+shot 05-held
+wait 0.6
+up
+wait 0.3
+expect text Phone number
+tap 39 219
+wait 0.1
+tap 233 126
+wait 0.1
+tap 233 312
+wait 0.1
+tap 121 126
+wait 0.1
+tap 233 312
+wait 0.1
+tap 233 312
+wait 0.1
+tap 121 126
+wait 0.1
+tap 233 126
+wait 0.1
+tap 345 126
+wait 0.1
+tap 121 188
+wait 0.1
+tap 233 188
+wait 0.1
+tap 345 188
+wait 0.1
+tap 121 250
+wait 0.3
+expect text +20 100 123 4567
+shot 06-international
+tap 233 420
+wait 0.5
+expect text Phone not connected
+shot 07-offline
+wait 4.5
+companion on
+tap 233 420
+wait 0.2
+expect text Calling
+shot 08-calling
+wait 0.8
+expect text On your phone
+expect companion dial +201001234567
+shot 09-on-the-phone
+wait 4.5
+companion call denied
+tap 233 420
+wait 1
+expect text Finish it on the phone
+shot 10-not-allowed
+wait 4.5
+companion call fail
+tap 233 420
+wait 1
+shot 11-failed
+wait 4.5
+down 427 219
+wait 0.8
+up
+wait 0.3
+expect target Favorites
+tap 233 420
+wait 1
+expect screen dialer-favs
+expect text Mom
+shot 12-favourites
+companion call ok
+tap 233 300
+wait 1
+expect companion dial +20
+expect text On your phone
+wait 4.5
+swipe up
+wait 1
+shot 13-favourites-end
+swipe back
+wait 1
+expect screen dialer
+swipe back
+wait 1
+expect screen face

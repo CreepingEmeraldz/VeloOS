@@ -1,6 +1,7 @@
 // The board, Wi-Fi, audio, settings and console as the host harness plays them: the panel is a buffer the firmware's
 // own RGB565 bands land in; touch, buttons and motion come from the scenario (host.c). An app's own services (its own
 // network client) are played by its host extension (host_ext.h).
+#include "esp_heap_caps.h"
 #include "logring.h"
 #include <stdlib.h>
 #include <math.h>
@@ -49,98 +50,7 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t p, int x0, int y0, in
     return ESP_OK;
 }
 
-// the phone's services: a request goes nowhere, the scenario plays the replies (`console app phone HEX`)
-int board_phone_rpc(const void *msg, int n) { (void)msg; (void)n; return fig_phone_linked() ? FIG_OK : FIG_ERR_OFFLINE; }
-int board_notify_reply(uint32_t note_key, const char *utf8_reply)
-{
-    printf("@R1R host reply key=0x%08lx text=\"%s\"\n", (unsigned long)note_key, utf8_reply ? utf8_reply : "");
-    return FIG_OK;
-}
-int board_notify_voice(uint32_t note_key, const uint8_t *adpcm, size_t len, uint16_t rate)
-{
-    (void)adpcm;
-    unsigned chunks = len ? (unsigned)((len + 117) / 118) : 0;
-    printf("@R1V key=%08lx rate=%u bytes=%u chunks=%u\n",
-           (unsigned long)note_key, (unsigned)rate, (unsigned)len, chunks);
-    return FIG_OK;
-}
-int board_phone_assistant(void)
-{
-    printf("@R1G trigger phone assistant\n");
-    return FIG_OK;
-}
-int board_sos_send(uint8_t kind)
-{
-    printf("@R1F sos kind=0x%02x\n", (unsigned)kind);
-    return FIG_OK;
-}
-
-static bool host_media_playing = true;
-static int host_media_qidx = -1;
-static const board_media_item_t HOST_QUEUE[4] = {
-    { "\xD8\xAA\xD9\x85\xD9\x84\xD9\x8A \xD9\x85\xD8\xB9\xD8\xA7\xD9\x83", "\xD8\xB9\xD9\x85\xD8\xB1\xD9\x88 \xD8\xAF\xD9\x8A\xD8\xA7\xD8\xA8" }, // تملي معاك / عمرو دياب
-    { "Midnight City", "M83" },
-    { "Starboy", "The Weeknd" },
-    { "Lose Yourself", "Eminem" },
-};
-int board_media_r1_cmd(uint8_t cmd, uint8_t arg)
-{
-    printf("@R1M cmd=%u arg=%u\n", (unsigned)cmd, (unsigned)arg);
-    if (cmd == FIG_MEDIA_PLAY) host_media_playing = true;
-    else if (cmd == FIG_MEDIA_PAUSE) host_media_playing = false;
-    else if (cmd == 7 && arg < 4) { host_media_qidx = arg; host_media_playing = true; }
-    else if (cmd == FIG_MEDIA_NEXT) { host_media_qidx = (host_media_qidx + 1) % 4; host_media_playing = true; }
-    else if (cmd == FIG_MEDIA_PREVIOUS) { host_media_qidx = host_media_qidx <= 0 ? 3 : host_media_qidx - 1; host_media_playing = true; }
-    return FIG_OK;
-}
-int board_media_queue(board_media_item_t *out, int max_n)
-{
-    if (!out || max_n <= 0) return 0;
-    int n = max_n < 4 ? max_n : 4;
-    memcpy(out, HOST_QUEUE, (size_t)n * sizeof *out);
-    return n;
-}
-bool board_media_r1_now(fig_media_t *out)
-{
-    if (!out) return false;
-    memset(out, 0, sizeof *out);
-    out->available = true;
-    out->playing = host_media_playing;
-    if (host_media_qidx >= 0 && host_media_qidx < 4) {
-        snprintf(out->title, sizeof out->title, "%s", HOST_QUEUE[host_media_qidx].title);
-        snprintf(out->artist, sizeof out->artist, "%s", HOST_QUEUE[host_media_qidx].artist);
-    } else {
-        snprintf(out->title, sizeof out->title, "%s", "Blinding Lights");
-        snprintf(out->artist, sizeof out->artist, "%s", "The Weeknd");
-    }
-    return true;
-}
-
-static const board_contact_t HOST_FAVS[4] = {
-    { "\xD8\xA3\xD8\xAD\xD9\x85\xD8\xAF", "+201001234567" }, // أحمد
-    { "Mom", "+201009876543" },
-    { "Omar", "+201112223344" },
-    { "Work", "+201223334455" },
-};
-int board_dial(const char *number)
-{
-    if (!number || !number[0]) return FIG_ERR_ARG;
-    printf("@R1D dial=%s\n", number);
-    return FIG_OK;
-}
-int board_contacts_get(board_contact_t *out, int max_n)
-{
-    if (!out || max_n <= 0) return 0;
-    int n = max_n < 4 ? max_n : 4;
-    memcpy(out, HOST_FAVS, (size_t)n * sizeof *out);
-    return n;
-}
-int board_contacts_req_sync(void)
-{
-    printf("@R1D sync\n");
-    return FIG_OK;
-}
-
+// (the phone with IDK Companion: src/companion_host.c)
 bool board_health(fig_health_day_t *day, fig_sleep_t *sleep)
 {
     if (day) {
@@ -258,6 +168,7 @@ int board_autobright_get(void) { return host_autobright ? 1 : 0; }
 int board_autobright_set(bool on) { host_autobright = on; printf("@AB on=%d\n", host_autobright ? 1 : 0); return host_autobright ? 1 : 0; }
 bool host_ambient;                                                             // the scenario's `ambient on`: an always-on display
 bool board_ambient(void) { return host_ambient; }
+int board_lock_look(void) { return host_aod ? 2 : 0; }    // (`console aod 1|2`, or Settings: as boards/wp2, the always-on face at the lock)
 void board_screen(bool on) { if (!on) memset(host_panel, 0, sizeof(uint16_t) * FIG_W * FIG_H); }   // asleep: dark
 void board_pmu_longpress(bool on) { (void)on; }
 void board_pmu_guard(void) {}
@@ -330,6 +241,22 @@ bool board_imu_read(float a[3], float g[3])
     return true;
 }
 void board_imu_power(bool on) { (void)on; }
+// a fall's samples: what `accel` was set to since the last read (each value once at least, however short), then what it is
+double fig_now(void);
+static struct { bool on; double at; int n; float g[64]; } shock;
+static float host_g(void) { return sqrtf(host_in.ax * host_in.ax + host_in.ay * host_in.ay + host_in.az * host_in.az); }
+void board_shock_watch(bool on) { shock.on = on; shock.n = 0; shock.at = fig_now(); }
+void host_shock(void) { if (shock.on && shock.n < 64) shock.g[shock.n++] = host_g(); }
+int board_shock_read(float *g, int max)
+{
+    int n = 0;
+    if (!shock.on) return 0;
+    while (n < shock.n && n < max) { g[n] = shock.g[n]; n++; }
+    shock.n = 0;
+    if (fig_now() - shock.at > 2) shock.at = fig_now() - 2;
+    while (n < max && fig_now() - shock.at >= 1.0 / BOARD_SHOCK_HZ) { shock.at += 1.0 / BOARD_SHOCK_HZ; g[n++] = host_g(); }
+    return n;
+}
 bool board_imu_present(void) { return host_caps & BOARD_CAP_IMU; }
 int host_battery = 82; bool host_usb = false, host_charging = false;
 int board_battery(bool *usb, bool *charging) { if (usb) *usb = host_usb; if (charging) *charging = host_charging; return host_battery; }
@@ -362,15 +289,17 @@ float host_level = -1;
 static bool recording;
 static int16_t *clip;
 static double rec_t0;
+static float recPeak;                    // the loudest `voice` while it ran: words, then quiet
 extern double fig_now(void);
 void audio_init(void) {}
 void audio_volume(int pct) { (void)pct; }
-void audio_rec_start(bool chime) { if (chime) host_sfx(FIG_SFX_START); recording = true; rec_t0 = fig_now(); }
+void audio_rec_start(bool chime) { if (chime) host_sfx(FIG_SFX_START); recording = true; rec_t0 = fig_now(); recPeak = host_level; }
 const int16_t *audio_rec_stop(size_t *n)
 {
     *n = 0;
     if (!recording) return clip;
     recording = false;
+    if (host_level > recPeak) recPeak = host_level;
     size_t k = (size_t)((fig_now() - rec_t0) * 16000);
     if (k > 16000 * 30) k = 16000 * 30;
     if (!clip) clip = malloc(16000 * 30 * sizeof *clip);
@@ -386,7 +315,7 @@ const int16_t *audio_rec_stop(size_t *n)
         return clip;
     }
     // words a quarter second long with near-silence between (voice activity hears speech); `voice 0`: the room alone
-    float amp = host_level > 0 ? host_level * 8000 : host_level == 0 ? 20 : 2000;
+    float amp = recPeak > 0 ? recPeak * 8000 : recPeak == 0 ? 20 : 2000;
     for (size_t i = 0; i < k; i++) clip[i] = (int16_t)(amp * ((i / 36) % 2 ? 1 : -1) * ((i / 4000) % 2 ? 1.0f : 0.05f));
     *n = k;
     return clip;
@@ -394,7 +323,7 @@ const int16_t *audio_rec_stop(size_t *n)
 bool audio_recording(void) { return recording; }
 void audio_play(const int16_t *s, size_t n) { (void)s; (void)n; }
 void audio_play_end(void) {}
-float audio_level(void) { return host_level; }
+float audio_level(void) { if (host_level > recPeak) recPeak = host_level; return host_level; }
 bool audio_speaking(void) { return false; }
 void audio_tone(void) {}
 int host_sfx_total;
@@ -597,6 +526,14 @@ const char *console_secret_at(int i) { return i >= 0 && i < nhsecrets ? hsecrets
 static void con_run(const char *cmd, const char *a) { for (int i = 0; i < ncons; i++) if (!strcmp(cons[i].name, cmd)) cons[i].fn(a, NULL); }
 void host_console(const char *cmd, const char *a)
 {
+    if (!strcmp(cmd, "mem")) {   // the memory in use: all of the PSRAM (the model's: rtos.c), and the text's part of it
+        text_stats_t ts = { 0 };
+        text_stats(&ts);
+        printf("@MEM %s: PSRAM %u KB free, internal %u KB free, text %u KB in %d layers\n", a && a[0] ? a : "now",
+               (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+               (unsigned)(ts.layer_bytes / 1024), ts.layers);
+        return;
+    }
     if (!conQ) { con_run(cmd, a); return; }
     snprintf(conReq.cmd, sizeof conReq.cmd, "%s", cmd);
     snprintf(conReq.a, sizeof conReq.a, "%s", a ? a : "");

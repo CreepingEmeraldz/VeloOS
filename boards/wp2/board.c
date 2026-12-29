@@ -10,6 +10,7 @@
 
 #include "audio.h"
 #include "board.h"
+#include "companion.h"
 #include "console.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
@@ -95,6 +96,9 @@ static void touch_at(int x, int y)
 // The stock opens no popup for them in the figOS firmware (firmware.toml no_message_popup): figOS wakes the screen and
 // buzzes itself, not under the stock's do-not-disturb. Never logged: notification contents are personal data -----
 #define NOTE_POLL_MS 250
+#define SLEEP_POLL_MS 1000 // the screen off or on the always-on face: a quarter of the wakeups, a notification up to 1 s later
+#define SHOCK_POLL_MS 160  // watching for a fall: the accelerometer's batches are 200 ms each
+#define LINK_POLL_MS 20    // the phone sending (an answer, the queue, an install): the stub's inbox holds 4 messages
 #define AUDIO_POLL_MS 10   // while sound plays or the mic records: the shell's rings hold ~190 ms and ~250 ms
 #define WAKE_MS 5000
 #define HEALTH 0x29                 // the stock's own health reminders: their popup stays the stock's
@@ -183,12 +187,21 @@ static void filter_open(void)
     for (int i = 0; i < 32; i++) if (mask[i] != 0xFF) mask[i] = 0xFF;
 }
 
+// For LINK_AWAKE_MS after a message from the phone the link is polled fast, and figOS paused still runs its tasks (link_poll)
+static uint32_t link_until;
+static bool link_awake(void) { return (int32_t)(link_until - wp2_millis()) > 0; }
+static bool audio_busy(void);
+static uint32_t woke;                                   // notes_poll: when the wake lock was taken (| 1), 0: none held
+// the screen off or showing the always-on face, and nothing under way that needs figOS sooner
+static bool shock_on(void);
+static void shock_poll(void);
+static bool asleep_now(void) { return (in.paused || wp2_ambient()) && !woke && !link_awake() && !audio_busy(); }
+
 // true when it posted a card (the frame loop should draw it)
 static bool notes_poll(void)
 {
     static uint32_t at;
     static bool started, pending;
-    static uint32_t woke;                               // when the wake lock was taken (| 1), 0: none held
     static uint8_t e[252];
     // the lock goes once the card is up, or after WAKE_MS whatever happened (a stock view on top): never held for good
     // From the AOD figOS isn't paused: it waits for the wake as well (late-resume clears the AOD flag). Posted before
@@ -196,14 +209,17 @@ static bool notes_poll(void)
     bool awake = !in.paused && !wp2_ambient();
     if (woke && (awake || wp2_millis() - woke > WAKE_MS)) { woke = 0; ((void (*)(uint32_t))0x100C1859)(0x105); }
     if (pending && !in.paused && (awake || !woke)) { pending = false; post(e, true); return true; }   // the card
-    if (wp2_millis() - at < NOTE_POLL_MS) return false;
+    const bool slow = asleep_now();
+    if (wp2_millis() - at < (slow ? SLEEP_POLL_MS - 50 : NOTE_POLL_MS)) return false;
     at = wp2_millis();
     filter_open();
     if (!started) {                                     // what came before figOS: in the list, oldest first, quietly
         started = true;
         for (int r = 10; r >= 1; r--) if (wp2_message(r, e) && e[1] != HEALTH) post(e, false);
     }
-    if (pending || !((wp2_note(e) && e[1] != HEALTH) || goal_note(e))) return false;
+    bool got = !pending && wp2_note(e);
+    if (!pending && !got && slow) { wp2_sleep(20); got = wp2_note(e); }   // (it wants the same bytes twice: not a second later)
+    if (pending || !((got && e[1] != HEALTH) || goal_note(e))) return false;
     extern bool fig__dnd_now(void);
     if (fig__dnd_now()) { post(e, false); return false; }
     // the panel on: a full wake lock under the message box's id 0x105 (0x101B59A8, as wp2_keep_screen_on;
@@ -220,201 +236,12 @@ int board_phone_rpc(const void *msg, int n)
     int r = wp2_link_send(msg, (uint32_t)n);
     return r == 0 ? FIG_OK : r == -11 ? FIG_ERR_BUSY : FIG_ERR_OFFLINE;   // (-107: no host listens)
 }
-int board_notify_reply(uint32_t note_key, const char *utf8_reply)
-{
-    if (!utf8_reply || !utf8_reply[0]) return FIG_ERR_ARG;
-    uint8_t pkt[128];
-    pkt[0] = 'R'; pkt[1] = '1'; pkt[2] = 'R'; pkt[3] = 0;   // flags: 0 = reply text
-    pkt[4] = (uint8_t)(note_key & 0xFF);
-    pkt[5] = (uint8_t)((note_key >> 8) & 0xFF);
-    pkt[6] = (uint8_t)((note_key >> 16) & 0xFF);
-    pkt[7] = (uint8_t)((note_key >> 24) & 0xFF);
-    size_t len = strlen(utf8_reply);
-    if (len > 120) len = 120;
-    memcpy(pkt + 8, utf8_reply, len);
-    return board_phone_rpc(pkt, (int)(8 + len));
-}
-int board_notify_voice(uint32_t note_key, const uint8_t *adpcm, size_t len, uint16_t rate)
-{
-    if (!adpcm || !len) return FIG_ERR_ARG;
-    uint8_t pkt[128];
-    size_t off = 0;
-    uint16_t seq = 0;
-    while (off < len) {
-        bool start = (seq == 0);
-        size_t hdr = start ? 12 : 10;
-        size_t chunk = len - off;
-        if (chunk > sizeof pkt - hdr) chunk = sizeof pkt - hdr;
-        bool end = (off + chunk >= len);
-        uint8_t flags = (uint8_t)((start ? 1 : 0) | (end ? 2 : 0));
-        pkt[0] = 'R'; pkt[1] = '1'; pkt[2] = 'V'; pkt[3] = flags;
-        pkt[4] = (uint8_t)(note_key & 0xFF);
-        pkt[5] = (uint8_t)((note_key >> 8) & 0xFF);
-        pkt[6] = (uint8_t)((note_key >> 16) & 0xFF);
-        pkt[7] = (uint8_t)((note_key >> 24) & 0xFF);
-        pkt[8] = (uint8_t)(seq & 0xFF);
-        pkt[9] = (uint8_t)((seq >> 8) & 0xFF);
-        if (start) {
-            pkt[10] = (uint8_t)(rate & 0xFF);
-            pkt[11] = (uint8_t)((rate >> 8) & 0xFF);
-        }
-        memcpy(pkt + hdr, adpcm + off, chunk);
-        int rc = FIG_ERR_BUSY;
-        for (int tries = 0; tries < 4; tries++) {
-            rc = board_phone_rpc(pkt, (int)(hdr + chunk));
-            if (rc != FIG_ERR_BUSY) break;
-            vTaskDelay(pdMS_TO_TICKS(15));
-        }
-        if (rc != FIG_OK) return rc;
-        off += chunk;
-        seq++;
-    }
-    return FIG_OK;
-}
-int board_phone_assistant(void)
-{
-    uint8_t pkt[4] = { 'R', '1', 'G', 0 };
-    return board_phone_rpc(pkt, (int)sizeof pkt);
-}
-int board_sos_send(uint8_t kind)
-{
-    uint8_t pkt[5] = { 'R', '1', 'F', kind, 0 };
-    return board_phone_rpc(pkt, (int)sizeof pkt);
-}
+bool board_companion_link(void) { return wp2_host_link(); }
 
-// ----- Companion R1M (media/queue) and R1D (dialer/favorites) cache in PSRAM (4 B .bss) -----
-#define WP2_QUEUE_MAX 8
-#define WP2_FAV_MAX 12
-struct wp2_r1_ext {
-    fig_media_t media_now;
-    bool media_has;
-    board_media_item_t queue[WP2_QUEUE_MAX];
-    int queue_n;
-    board_contact_t favs[WP2_FAV_MAX];
-    int favs_n;
-    uint16_t *wall_px;
-    int wall_w, wall_h;
-    bool wall_ready;
-    bool wall_loaded;
-};
-static struct wp2_r1_ext *r1_ext;
-
-static struct wp2_r1_ext *r1_ext_get(void)
-{
-    if (!r1_ext) r1_ext = heap_caps_calloc(1, sizeof *r1_ext, MALLOC_CAP_SPIRAM);
-    return r1_ext;
-}
-
-static void r1_split_pair(const char *src, int len, char *a, size_t acap, char *b, size_t bcap)
-{
-    const char *bar = NULL;
-    for (int i = 0; i < len; i++) {
-        if (src[i] == '|') { bar = src + i; break; }
-    }
-    int alen = bar ? (int)(bar - src) : len;
-    if (alen < 0) alen = 0;
-    if ((size_t)alen >= acap) alen = (int)acap - 1;
-    memcpy(a, src, (size_t)alen);
-    a[alen] = 0;
-    utf8_cut(a, acap);
-    if (bar) {
-        int blen = len - (int)(bar + 1 - src);
-        if (blen < 0) blen = 0;
-        if ((size_t)blen >= bcap) blen = (int)bcap - 1;
-        memcpy(b, bar + 1, (size_t)blen);
-        b[blen] = 0;
-        utf8_cut(b, bcap);
-    } else if (bcap) {
-        b[0] = 0;
-    }
-}
-
-static void r1_handle_media(const uint8_t *m, int n)
-{
-    struct wp2_r1_ext *e = r1_ext_get();
-    if (!e || n < 2) return;
-    if (m[0] == 0x10 && n >= 2) {
-        e->media_now.available = true;
-        e->media_now.playing = m[1] != 0;
-        r1_split_pair((const char *)m + 2, n - 2, e->media_now.title, sizeof e->media_now.title,
-                      e->media_now.artist, sizeof e->media_now.artist);
-        e->media_has = true;
-    } else if (m[0] == 0x11 && n >= 3) {
-        uint8_t idx = m[1], total = m[2];
-        if (total == 0) { e->queue_n = 0; return; }
-        if (total > WP2_QUEUE_MAX) total = WP2_QUEUE_MAX;
-        if (idx >= total) return;
-        r1_split_pair((const char *)m + 3, n - 3, e->queue[idx].title, sizeof e->queue[idx].title,
-                      e->queue[idx].artist, sizeof e->queue[idx].artist);
-        if (total < e->queue_n) e->queue_n = total;
-        if (idx + 1 > e->queue_n) e->queue_n = idx + 1;
-        if (e->queue_n > total) e->queue_n = total;
-    }
-}
-
-static void r1_handle_dialer(const uint8_t *m, int n)
-{
-    struct wp2_r1_ext *e = r1_ext_get();
-    if (!e || n < 3 || m[0] != 0x10) return;
-    uint8_t idx = m[1], total = m[2];
-    if (total == 0) { e->favs_n = 0; return; }
-    if (total > WP2_FAV_MAX) total = WP2_FAV_MAX;
-    if (idx >= total) return;
-    r1_split_pair((const char *)m + 3, n - 3, e->favs[idx].name, sizeof e->favs[idx].name,
-                  e->favs[idx].number, sizeof e->favs[idx].number);
-    if (total < e->favs_n) e->favs_n = total;
-    if (idx + 1 > e->favs_n) e->favs_n = idx + 1;
-    if (e->favs_n > total) e->favs_n = total;
-}
-
-int board_media_r1_cmd(uint8_t cmd, uint8_t arg)
-{
-    uint8_t pkt[5] = { 'R', '1', 'M', cmd, arg };
-    return board_phone_rpc(pkt, (int)sizeof pkt);
-}
-
-int board_media_queue(board_media_item_t *out, int max_n)
-{
-    if (!out || max_n <= 0 || !r1_ext) return 0;
-    int n = r1_ext->queue_n < max_n ? r1_ext->queue_n : max_n;
-    memcpy(out, r1_ext->queue, (size_t)n * sizeof *out);
-    return n;
-}
-
-bool board_media_r1_now(fig_media_t *out)
-{
-    if (!out || !r1_ext || !r1_ext->media_has) return false;
-    *out = r1_ext->media_now;
-    return out->available;
-}
-
-int board_dial(const char *number)
-{
-    if (!number || !number[0]) return FIG_ERR_ARG;
-    size_t nl = strlen(number);
-    if (nl > 24) nl = 24;
-    uint8_t pkt[4 + 24];
-    pkt[0] = 'R'; pkt[1] = '1'; pkt[2] = 'D'; pkt[3] = 0x01;
-    memcpy(pkt + 4, number, nl);
-    return board_phone_rpc(pkt, (int)(4 + nl));
-}
-
-int board_contacts_get(board_contact_t *out, int max_n)
-{
-    if (!out || max_n <= 0 || !r1_ext) return 0;
-    int n = r1_ext->favs_n < max_n ? r1_ext->favs_n : max_n;
-    memcpy(out, r1_ext->favs, (size_t)n * sizeof *out);
-    return n;
-}
-
-int board_contacts_req_sync(void)
-{
-    uint8_t pkt[4] = { 'R', '1', 'D', 0x02 };
-    return board_phone_rpc(pkt, (int)sizeof pkt);
-}
-
-// ----- R1H (Health + Watch Telemetry Sync) & R1W (Custom Wallpaper) — 0 B extra .bss -----
+// ----- R1H (the watch's telemetry) and R1W (the face's wallpaper): docs/r1-extensions.md. The rest of the companion's
+// messages are core/companion.c's -----
 #define WP2_WALL_MAX 116
+static struct { uint16_t *px; int w, h; uint32_t got; bool ready; } wall;
 static void r1_send_telemetry(void)
 {
     bool chg = false, usb = false;
@@ -439,7 +266,7 @@ static void r1_send_telemetry(void)
                         (uint8_t)(steps & 0xFF), (uint8_t)((steps >> 8) & 0xFF),
                         (uint8_t)((steps >> 16) & 0xFF), (uint8_t)((steps >> 24) & 0xFF),
                         (uint8_t)(kcal & 0xFF), (uint8_t)((kcal >> 8) & 0xFF) };
-    board_phone_rpc(p10, (int)sizeof p10);
+    cp_send(p10, (int)sizeof p10);
 
     uint32_t by_k[4] = { 0, 0, 0, 0 }, sum_s = 0;
     if (sl.valid) {
@@ -461,7 +288,7 @@ static void r1_send_telemetry(void)
                         (uint8_t)(lm & 0xFF), (uint8_t)((lm >> 8) & 0xFF),
                         (uint8_t)(rm & 0xFF), (uint8_t)((rm >> 8) & 0xFF),
                         (uint8_t)(wm & 0xFF), (uint8_t)((wm >> 8) & 0xFF) };
-    board_phone_rpc(p11, (int)sizeof p11);
+    cp_send(p11, (int)sizeof p11);
 
     board_mem_stats_t ms = { 0 };
     board_mem_stats(&ms);
@@ -479,49 +306,40 @@ static void r1_send_telemetry(void)
                         (uint8_t)(nf & 0xFF), (uint8_t)((nf >> 8) & 0xFF),
                         (uint8_t)(nt & 0xFF), (uint8_t)((nt >> 8) & 0xFF),
                         leg, wcnt, (uint8_t)hr };
-    board_phone_rpc(p12, (int)sizeof p12);
+    cp_send(p12, (int)sizeof p12);
 }
 
 static uint32_t le32(const uint8_t *p);
 
 static void r1_handle_wallpaper(const uint8_t *m, int n)
 {
-    struct wp2_r1_ext *e = r1_ext_get();
-    if (!e || n < 1) return;
-    uint8_t op = m[0];
+    uint8_t op = m[0], said;
     if (op == 0x01 && n >= 5) {
-        int w = (int)(m[1] | (m[2] << 8));
-        int h = (int)(m[3] | (m[4] << 8));
+        int w = (int)(m[1] | (m[2] << 8)), h = (int)(m[3] | (m[4] << 8));
         if (w < 16 || h < 16 || w > WP2_WALL_MAX || h > WP2_WALL_MAX) return;
-        e->wall_ready = false;
-        heap_caps_free(e->wall_px);
-        e->wall_px = heap_caps_calloc((size_t)(w * h), sizeof(uint16_t), MALLOC_CAP_SPIRAM);
-        if (!e->wall_px) { e->wall_w = e->wall_h = 0; return; }
-        e->wall_w = w; e->wall_h = h;
-    } else if (op == 0x02 && n >= 5 && e->wall_px) {
-        uint32_t off = le32(m + 1);
-        uint32_t cap = (uint32_t)(e->wall_w * e->wall_h * 2);
-        uint32_t len = (uint32_t)(n - 5);
-        if (off + len <= cap) memcpy((uint8_t *)e->wall_px + off, m + 5, len);
-    } else if (op == 0x03 && e->wall_px) {
-        e->wall_ready = true;
-        uint8_t ack[4] = { 'R', '1', 'W', 0x01 };
-        board_phone_rpc(ack, (int)sizeof ack);
-    } else if (op == 0x04) {
-        e->wall_ready = false;
-        heap_caps_free(e->wall_px);
-        e->wall_px = NULL; e->wall_w = e->wall_h = 0;
-        uint8_t ack[4] = { 'R', '1', 'W', 0x00 };
-        board_phone_rpc(ack, (int)sizeof ack);
+        heap_caps_free(wall.px);
+        memset(&wall, 0, sizeof wall);
+        if ((wall.px = heap_caps_calloc((size_t)(w * h), sizeof(uint16_t), MALLOC_CAP_SPIRAM))) { wall.w = w; wall.h = h; }
+        return;
     }
+    const uint32_t cap = (uint32_t)(wall.w * wall.h * 2);
+    if (op == 0x02 && n >= 5) {
+        uint32_t off = le32(m + 1), len = (uint32_t)(n - 5);
+        if (wall.px && off <= cap && len <= cap - off) { memcpy((uint8_t *)wall.px + off, m + 5, len); wall.got += len; }
+        return;
+    }
+    if (op == 0x03) { wall.ready = wall.px && wall.got >= cap; said = wall.ready ? 1 : 2; }   // (2: a part is missing: send it again)
+    else if (op == 0x04) { heap_caps_free(wall.px); memset(&wall, 0, sizeof wall); said = 0; }
+    else return;
+    cp_send((uint8_t[]){ 'R', '1', 'W', said }, 4);
 }
 
 bool board_wallpaper_get(const uint16_t **rgb565, int *w, int *h)
 {
-    if (!r1_ext || !r1_ext->wall_ready || !r1_ext->wall_px) return false;
-    if (rgb565) *rgb565 = r1_ext->wall_px;
-    if (w) *w = r1_ext->wall_w;
-    if (h) *h = r1_ext->wall_h;
+    if (!wall.ready) return false;
+    if (rgb565) *rgb565 = wall.px;
+    if (w) *w = wall.w;
+    if (h) *h = wall.h;
     return true;
 }
 
@@ -670,8 +488,6 @@ void fig_console_add(const char *name, fig_console_fn fn)
 // a line, figOS paused (the screen off) still runs its tasks (wp2_input_poll): the console's request is done on the
 // frame loop, which a paused wait never let run (the answer to `app list` with the screen off never came)
 #define LINK_AWAKE_MS 2000
-static uint32_t link_until;
-static bool link_awake(void) { return (int32_t)(link_until - wp2_millis()) > 0; }
 static void phone_time(const uint8_t *m);
 static bool link_poll(void)
 {
@@ -684,18 +500,9 @@ static bool link_poll(void)
         if (n >= 2 && line[0] == 'R' && line[1] == '1') {   // the phone's services answering an app: no console line
             if (n == 11 && line[2] == 'T') phone_time((const uint8_t *)line + 3);
             else if (n == 4 && line[2] == 'F') wp2_find_answer(line[3]);
-            else if (n == 5 && line[2] == 'F' && line[3] == 0x10) printf("@R1F sos ack status=%u\n", (unsigned)(uint8_t)line[4]);
-            else if (n == 4 && line[2] == 'G') printf("@R1G status=%u\n", (unsigned)(uint8_t)line[3]);
-            else if (n == 8 && line[2] == 'R') {
-                uint32_t rk = (uint32_t)(uint8_t)line[4] | ((uint32_t)(uint8_t)line[5] << 8)
-                            | ((uint32_t)(uint8_t)line[6] << 16) | ((uint32_t)(uint8_t)line[7] << 24);
-                printf("@R1R status=%u key=%08lx\n", (unsigned)(uint8_t)line[3], (unsigned long)rk);
-            }
-            else if (n >= 5 && line[2] == 'M') r1_handle_media((const uint8_t *)line + 3, n - 3);
-            else if (n >= 6 && line[2] == 'D') r1_handle_dialer((const uint8_t *)line + 3, n - 3);
             else if (n >= 4 && line[2] == 'H' && line[3] == 0x01) r1_send_telemetry();
             else if (n >= 4 && line[2] == 'W') r1_handle_wallpaper((const uint8_t *)line + 3, n - 3);
-            else fig__wasm_phone(line, n);
+            else if (!cp_msg(line, n)) fig__wasm_phone(line, n);
             link_until = wp2_millis() + LINK_AWAKE_MS;
             continue;
         }
@@ -1220,7 +1027,6 @@ static void phone_time(const uint8_t *m)
 }
 
 static void audio_pump(void);
-static bool audio_busy(void);
 static uint32_t rtw_pauses, rtw_resumes, rtw_resumed_at;   // console rtw
 static uint32_t bright_restore_at;
 void wp2_input_poll(uint32_t timeout_ms)
@@ -1242,14 +1048,18 @@ void wp2_input_poll(uint32_t timeout_ms)
         audio_pump();
         zone_poll();
         pkg_poll();
+        shock_poll();
         if (awake_until) screen_apply();
         de_tick();
-        if (notes_poll() | link_poll()) break;
+        bool came = notes_poll() | link_poll();
+        cp_step();
+        if (came) break;
         int32_t left = (int32_t)(until - wp2_millis());
         extern int64_t wp2_waited_us;
         int64_t t0 = esp_timer_get_time();
         bool paused = in.paused && !link_awake();
-        int32_t step = audio_busy() ? AUDIO_POLL_MS : NOTE_POLL_MS;
+        int32_t step = audio_busy() ? AUDIO_POLL_MS : link_awake() || cp_sending() ? LINK_POLL_MS : asleep_now() ? SLEEP_POLL_MS : NOTE_POLL_MS;
+        if (shock_on() && step > SHOCK_POLL_MS) step = SHOCK_POLL_MS;
         bool got = wp2_event(paused || left > step ? (uint32_t)step : left < 0 ? 0 : (uint32_t)left, &ev);
         wp2_waited_us += esp_timer_get_time() - t0;
         if (!got) {
@@ -1623,6 +1433,9 @@ int board_aod_get(void)
 {
     return (int)(prop_u32(0x6D) % 3u);
 }
+// what the panel shows from figOS's lock until the stock sleeps it: the always-on face when the AOD will be on (0x6E,
+// "on now", what the stub reads as the screen sleeps), else black. The last frame stood there before, at its 40 % dim
+int board_lock_look(void) { return (prop_u32(0x6E) & 0xFF) ? 2 : 1; }
 int board_aod_set(uint8_t mode)
 {
     mode %= 3u;
@@ -1713,6 +1526,43 @@ bool board_imu_read(float a[3], float g[3])
         return true;
     }
     return false;
+}
+// Falls: the samples of each batch, its size in g, kept for the app. A batch is replaced after 200 ms, so while a fall is
+// watched for the poll comes round at least every SHOCK_POLL_MS, the screen off too (the peek itself takes microseconds).
+static struct { bool on; uint32_t ms; int n; float *g; } shock;
+#define SHOCK_KEEP 64
+static bool shock_on(void) { return shock.on; }
+void board_shock_watch(bool on)
+{
+    if (on && !shock.g) shock.g = heap_caps_malloc(SHOCK_KEEP * sizeof *shock.g, MALLOC_CAP_SPIRAM);
+    shock.on = on && shock.g;
+    shock.n = 0;
+}
+static void shock_poll(void)
+{
+    if (!shock.on) return;
+    uint8_t d[20], d2[20], s[30];
+    peek(MOTION_DESC, d, sizeof d);
+    uint32_t ptr = le32(d + 8), size = d[4] | d[5] << 8, count = d[6] | d[7] << 8;
+    if (le32(d + 16) == shock.ms || le32(d) != 0x00280100 || size != 6 || count < 1 || count > 5 || ptr < 0x2FF00000 || ptr >= 0x38800000) return;
+    peek(ptr, s, count * 6);
+    peek(MOTION_DESC, d2, sizeof d2);
+    if (memcmp(d, d2, sizeof d)) return;                 // (it moved meanwhile: the next pass reads the new one)
+    shock.ms = le32(d + 16);
+    for (uint32_t k = 0; k < count; k++) {
+        float q = 0;
+        for (int i = 0; i < 3; i++) { float v = (float)((int16_t)(s[6 * k + 2 * i] | s[6 * k + 2 * i + 1] << 8) & ~0xF) / 4096.0f; q += v * v; }
+        if (shock.n == SHOCK_KEEP) memmove(shock.g, shock.g + 1, (size_t)--shock.n * sizeof *shock.g);
+        shock.g[shock.n++] = sqrtf(q);
+    }
+}
+int board_shock_read(float *g, int max)
+{
+    int n = shock.n < max ? shock.n : max;
+    memcpy(g, shock.g, (size_t)n * sizeof *g);
+    shock.n -= n;
+    memmove(shock.g, shock.g + n, (size_t)shock.n * sizeof *g);
+    return n;
 }
 bool board_accel(float *ax, float *ay, float *az)
 {

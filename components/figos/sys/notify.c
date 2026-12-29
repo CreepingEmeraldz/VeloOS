@@ -10,7 +10,6 @@
 #include <time.h>
 
 #include "arabic.h"
-#include "audio.h"
 #include "fig_os.h"
 #include "fig_clock.h"
 #include "esp_heap_caps.h"
@@ -21,6 +20,8 @@
 #include "figos.h"
 #include "fig_list_detail.h"
 #include "fig_textview.h"
+#include "voice_ui.h"
+#include "companion.h"
 #include "widgets.h"
 
 #define C 233.0f
@@ -81,7 +82,7 @@ void fig_notes_clear(void) { nrecs = 0; unread = 0; version++; }
 
 // ----- a notification read whole: its app's icon, the title, the app and the time, the text -----
 
-static fig_textview_t *TV;           // ponytail: ~70 KB of PSRAM kept from the first one read; free it on leaving if short
+static fig_textview_t *TV;           // ~70 KB of PSRAM, given back once the notification is off the stack (read_release)
 static const fig_app_t *readApp;
 static char readMeta[64];
 static uint32_t readKey;
@@ -123,17 +124,6 @@ static bool note_is_replyable(const fig_note_t *n, bool explicit_flag)
     return false;
 }
 
-__attribute__((weak)) int board_notify_reply(uint32_t note_key, const char *utf8_reply)
-{
-    (void)note_key; (void)utf8_reply;
-    return FIG_ERR_OFFLINE;
-}
-__attribute__((weak)) int board_notify_voice(uint32_t note_key, const uint8_t *adpcm, size_t len, uint16_t rate)
-{
-    (void)note_key; (void)adpcm; (void)len; (void)rate;
-    return FIG_ERR_OFFLINE;
-}
-
 static uint32_t fnv_str(uint32_t h, const char *s)
 {
     for (; s && *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
@@ -153,7 +143,7 @@ static const char *const QUICK_REPLIES[] = {
 #define NREPLIES (int)(sizeof QUICK_REPLIES / sizeof QUICK_REPLIES[0])
 #define REPLY_HUB_ROWS (4 + NREPLIES)   // 0:hdr, 1:Keyboard, 2:Voice, 3:subhdr, 4..10:presets
 #define REPLY_TEXT_MAX 120
-#define VOICE_CAP_S 20.0f
+
 
 typedef struct {
     float x, y, w, h;
@@ -175,14 +165,6 @@ typedef struct {
         kbd_key_t keys[32];
         int nkeys;
     } kbd;
-    struct {
-        bool active;
-        bool cancel_down;
-        bool btn_down;
-        double start_t;
-        float elapsed;
-        float pulse;
-    } voice;
 } reply_ui_t;
 static reply_ui_t *RU;
 static const fig_screen_t READ;
@@ -196,59 +178,11 @@ static void reply_ensure(void)
     }
 }
 
-static void reply_finish_text(const char *msg)
+// a reply has gone (voice_ui.c): back to the notification
+static void reply_back(void)
 {
-    int rc = board_notify_reply(readKey, msg);
-    bool ok = (rc == FIG_OK);
-    fig_sfx(ok ? FIG_SFX_SUCCESS : FIG_SFX_FAILURE);
     if (fig_nav_has(&READ)) fig__nav_back_to(&READ);
     else fig_nav_back();
-    fig_confirm_show(ok, ok ? "Reply sent" : "Phone offline", NULL);
-}
-
-// Compact const-table IMA ADPCM encoder (zero static RAM) for 8 kHz voice replies.
-static const int16_t IMA_STEP[89] = {
-    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
-    130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166,
-    1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845,
-    8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
-};
-static const int8_t IMA_IDX[16] = { -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8 };
-
-static uint8_t ima_enc_one(int16_t s, int *pred, int *idx)
-{
-    int step = IMA_STEP[*idx], diff = s - *pred, code = 0;
-    if (diff < 0) { code = 8; diff = -diff; }
-    int delta = step >> 3;
-    if (diff >= step) { code |= 4; diff -= step; delta += step; }
-    step >>= 1;
-    if (diff >= step) { code |= 2; diff -= step; delta += step; }
-    step >>= 1;
-    if (diff >= step) { code |= 1; delta += step; }
-    *pred += (code & 8) ? -delta : delta;
-    if (*pred > 32767) *pred = 32767;
-    if (*pred < -32768) *pred = -32768;
-    *idx += IMA_IDX[code];
-    if (*idx < 0) *idx = 0;
-    if (*idx > 88) *idx = 88;
-    return (uint8_t)code;
-}
-
-static size_t encode_adpcm_8k(const int16_t *pcm16k, size_t n16k, uint8_t *out, size_t cap)
-{
-    size_t n8 = n16k / 2;
-    size_t max_n8 = cap * 2;
-    if (n8 > max_n8) n8 = max_n8;
-    int pred = 0, idx = 0;
-    size_t o = 0;
-    for (size_t i = 0; i + 1 < n8 && o < cap; i += 2) {
-        int16_t s0 = pcm16k[i * 2];
-        int16_t s1 = pcm16k[(i + 1) * 2];
-        uint8_t lo = ima_enc_one(s0, &pred, &idx);
-        uint8_t hi = ima_enc_one(s1, &pred, &idx);
-        out[o++] = (uint8_t)(lo | (hi << 4));
-    }
-    return o;
 }
 
 // ----- On-screen Wear OS Keyboard -----
@@ -382,7 +316,7 @@ static void kbd_draw(const fig_xf_t *f, float a)
             if (RU->kbd.len > 0) { bg = th->primary; fg = th->onPrimary; }
             else { bg = th->surfaceContainer; fg = th->onSurfaceVariant; }
         }
-        if (pressed) bg = fig_color_mix(bg, fig_hex(0xFFFFFFu), 0.18f);
+        if (pressed) bg = fig_color_mix(bg, fg, FIG_STATE_PRESSED * 2);
         float r = k->kind >= 3 ? 26.0f : 12.0f;
         fig_rrect(f, k->x, k->y, k->w, k->h, r, bg, a);
 
@@ -463,7 +397,7 @@ static void kbd_tap(float x, float y)
             fig_sfx(FIG_SFX_CLICK);
         }
     } else if (k->kind == 5) {
-        if (RU->kbd.len > 0) reply_finish_text(RU->kbd.text);
+        if (RU->kbd.len > 0) fig__reply_text(readKey, RU->kbd.text, reply_back);
     }
 }
 
@@ -477,154 +411,6 @@ static const fig_screen_t FIG_SCREEN_REPLY_KBD = {
     .tap = kbd_tap,
 };
 
-// ----- Voice Record Reply (R1V) -----
-static void voice_cancel_rec(void)
-{
-    if (!RU) return;
-    if (audio_recording()) {
-        size_t tmp = 0;
-        audio_rec_stop(&tmp);
-    }
-    RU->voice.active = false;
-    RU->voice.elapsed = 0;
-}
-
-static void voice_finish_send(void)
-{
-    if (!RU) return;
-    size_t n = 0;
-    const int16_t *pcm = audio_recording() ? audio_rec_stop(&n) : NULL;
-    RU->voice.active = false;
-
-    size_t max_bytes = 80000;   // <= 20 s @ 8 kHz IMA ADPCM (4 KB/s), freed immediately after send
-    uint8_t *adpcm = heap_caps_malloc(max_bytes, MALLOC_CAP_SPIRAM);
-    size_t out_len = 0;
-    if (adpcm && pcm && n >= 4) {
-        out_len = encode_adpcm_8k(pcm, n, adpcm, max_bytes);
-    }
-#ifdef HOST
-    if (adpcm && out_len == 0) {
-        // Exercise the full IMA ADPCM + R1V path under the simulator even with 0 mic duration.
-        const size_t synth_n = 8000;   // 0.5 s @ 16 kHz -> 0.5 s @ 8 kHz ADPCM (~2 KB)
-        int16_t *tmp = malloc(synth_n * sizeof *tmp);
-        if (tmp) {
-            for (size_t i = 0; i < synth_n; i++)
-                tmp[i] = (int16_t)(sinf((float)i * 0.17f) * 6000.0f);
-            out_len = encode_adpcm_8k(tmp, synth_n, adpcm, max_bytes);
-            free(tmp);
-        }
-    }
-#endif
-    int rc = (adpcm && out_len > 0) ? board_notify_voice(readKey, adpcm, out_len, 8000) : FIG_ERR_NO_MEM;
-    if (adpcm) heap_caps_free(adpcm);
-    bool ok = (rc == FIG_OK);
-    fig_sfx(ok ? FIG_SFX_SUCCESS : FIG_SFX_FAILURE);
-    if (fig_nav_has(&READ)) fig__nav_back_to(&READ);
-    else fig_nav_back();
-    fig_confirm_show(ok, ok ? "Voice sent" : "Phone offline", NULL);
-}
-
-static void voice_enter(void)
-{
-    reply_ensure();
-    if (!RU) return;
-    voice_cancel_rec();
-    RU->voice.btn_down = false;
-    RU->voice.cancel_down = false;
-    RU->voice.pulse = 0;
-}
-
-static void voice_step(float dt)
-{
-    if (!RU) return;
-    if (RU->voice.active) {
-        RU->voice.pulse += dt * 4.5f;
-        RU->voice.elapsed = (float)(fig_now() - RU->voice.start_t);
-        if (RU->voice.elapsed < 0) RU->voice.elapsed = 0;
-        if (RU->voice.elapsed >= VOICE_CAP_S) {
-            RU->voice.elapsed = VOICE_CAP_S;
-            voice_finish_send();
-        }
-    }
-}
-
-static void voice_draw(const fig_xf_t *f, float a)
-{
-    if (!RU) return;
-    const fig_theme_t *th = fig_theme();
-    fig_list_header(f, a, "Voice reply", C, 46);
-
-    float lvl = audio_level();
-    if (lvl < 0) lvl = 0;
-    if (RU->voice.active) {
-        float ring_r = 66.0f + 16.0f * fmaxf(lvl, 0.25f + 0.25f * sinf(RU->voice.pulse));
-        fig_circle(f, C, 198, ring_r, th->error, a * 0.26f);
-    }
-    fig_color_t bg = RU->voice.active ? th->error : th->primary;
-    fig_color_t fg = RU->voice.active ? th->onError : th->onPrimary;
-    if (RU->voice.btn_down) bg = fig_color_mix(bg, fig_hex(0xFFFFFFu), 0.16f);
-    fig_circle(f, C, 198, 56, bg, a);
-    fig_icon(f, RU->voice.active ? FIG_ICON_STOP : FIG_ICON_MIC, C, 198, 40, fg, a);
-
-    char tbuf[24];
-    int sec = (int)RU->voice.elapsed;
-    if (sec > 20) sec = 20;
-    snprintf(tbuf, sizeof tbuf, "0:%02d / 0:20", sec);
-    draw_text_center(&FIG_TYPE_TITLE_MEDIUM, tbuf, f, C, 286, th->onSurface, a);
-    draw_text_center(&FIG_TYPE_BODY_MEDIUM,
-                     RU->voice.active ? "Tap to stop & send" : "Tap mic to record",
-                     f, C, 316, th->onSurfaceVariant, a);
-
-    fig_color_t cbg = RU->voice.cancel_down ? th->surfaceContainerHigh : th->surfaceContainer;
-    fig_rrect(f, 163, 352, 140, 48, 24, cbg, a);
-    draw_text_center(&FIG_TYPE_BODY_SMALL, "Cancel", f, C, 376, th->onSurface, a);
-}
-
-static bool hit_circle(float x, float y, float cx, float cy, float r)
-{
-    float dx = x - cx, dy = y - cy;
-    return dx * dx + dy * dy <= r * r;
-}
-
-static void voice_press(float x, float y, bool d)
-{
-    if (!RU) return;
-    RU->voice.btn_down = d && hit_circle(x, y, C, 198, 60);
-    RU->voice.cancel_down = d && (x >= 163 && x <= 303 && y >= 352 && y <= 400);
-}
-
-static void voice_tap(float x, float y)
-{
-    if (!RU) return;
-    if (hit_circle(x, y, C, 198, 60)) {
-        if (!RU->voice.active) {
-            RU->voice.active = true;
-            RU->voice.start_t = fig_now();
-            RU->voice.elapsed = 0;
-            audio_rec_start(true);
-            fig_sfx(FIG_SFX_CLICK);
-        } else {
-            voice_finish_send();
-        }
-        return;
-    }
-    if (x >= 163 && x <= 303 && y >= 352 && y <= 400) {
-        fig_sfx(FIG_SFX_CLICK);
-        voice_cancel_rec();
-        fig_nav_back();
-    }
-}
-
-static const fig_screen_t FIG_SCREEN_REPLY_VOICE = {
-    .name = "reply-voice",
-    .time = true,
-    .enter = voice_enter,
-    .step = voice_step,
-    .draw = voice_draw,
-    .press = voice_press,
-    .tap = voice_tap,
-};
-
 static void reply_item(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, float h, float r, bool pressed)
 {
     reply_ui_t *u = L->ctx;
@@ -636,7 +422,6 @@ static void reply_enter(void)
 {
     reply_ensure();
     if (!RU) return;
-    voice_cancel_rec();
     RU->L.n = REPLY_HUB_ROWS;
     RU->L.draw = reply_item;
     RU->L.ctx = RU;
@@ -673,9 +458,9 @@ static void reply_tap(float x, float y)
     if (!RU) return;
     int i = fig_list_hit(&RU->L, x, y);
     if (i == 1) { fig_sfx(FIG_SFX_CLICK); fig_nav_push(&FIG_SCREEN_REPLY_KBD, FIG_ENTER_PUSH); return; }
-    if (i == 2) { fig_sfx(FIG_SFX_CLICK); fig_nav_push(&FIG_SCREEN_REPLY_VOICE, FIG_ENTER_PUSH); return; }
+    if (i == 2) { fig_sfx(FIG_SFX_CLICK); fig__reply_voice(readKey, reply_back); return; }
     if (i < 4 || i >= REPLY_HUB_ROWS) return;
-    reply_finish_text(QUICK_REPLIES[i - 4]);
+    fig__reply_text(readKey, QUICK_REPLIES[i - 4], reply_back);
 }
 static bool reply_drag(int p, int axis, float dx, float dy, float v)
 {
@@ -693,18 +478,16 @@ static const fig_screen_t FIG_SCREEN_REPLY = {
     .drag = reply_drag,
 };
 
-static const char *read_edge(int *icon, bool *enabled)
+static const char *read_edge(int *icon, bool *tonal)
 {
-    if (!readReplyable) return NULL;
+    if (!readReplyable || !TV || !fig_textview_ended(TV)) return NULL;
     *icon = FIG_ICON_EDIT;
-    *enabled = true;
+    *tonal = true;
     return "Reply";
 }
-static bool readDownInReply;
 static void read_reply_open(void)
 {
-    readDownInReply = false;
-    if (readReplyable) { fig_sfx(FIG_SFX_CLICK); fig_nav_push(&FIG_SCREEN_REPLY, FIG_ENTER_PUSH); }
+    if (readReplyable) fig_nav_push(&FIG_SCREEN_REPLY, FIG_ENTER_PUSH);
 }
 
 static void read_header(fig_textview_t *tv, const fig_xf_t *f, float a, float y)
@@ -715,36 +498,16 @@ static void read_header(fig_textview_t *tv, const fig_xf_t *f, float a, float y)
 }
 static void read_enter(void)
 {
-    readDownInReply = false;
     if (TV) fig_textview_touch(TV, false, 0, 0, fig_now());
 }
-static void read_raw(bool on, float x, float y, double t)
-{
-    if (readReplyable) {
-        if (on && y < 368) readDownInReply = false;  // clear any stale press after dropped touch-up
-        if (on && !readDownInReply && x >= 110 && x <= 356 && y >= 368) {
-            readDownInReply = true;
-            return;
-        }
-        if (!on && readDownInReply) {
-            readDownInReply = false;
-            if (x >= 110 && x <= 356 && y >= 368) { read_reply_open(); return; }
-            return;
-        }
-        if (readDownInReply) return;
-    } else {
-        readDownInReply = false;
-    }
-    fig_textview_touch(TV, on, x, y, t);
-}
-static void read_step(float dt) { fig_textview_step(TV, dt); }
-static void read_draw(const fig_xf_t *f, float a) { fig_textview_draw(TV, f, a); }
+static void read_raw(bool on, float x, float y, double t) { if (TV) fig_textview_touch(TV, on, x, y, t); }
+static void read_step(float dt) { if (TV) fig_textview_step(TV, dt); }
+static void read_draw(const fig_xf_t *f, float a) { if (TV) fig_textview_draw(TV, f, a); }
 static const fig_screen_t READ = { .name = "notification", .enter = read_enter, .step = read_step, .draw = read_draw, .raw = read_raw,
                                    .edge_action = read_edge, .edge_tap = read_reply_open };
 
 static void read_note(const fig_note_t *n, bool explicit_replyable)
 {
-    readDownInReply = false;
     if (!TV) {
         TV = fig_textview_alloc(NULL);
         if (!TV) return;
@@ -758,6 +521,7 @@ static void read_note(const fig_note_t *n, bool explicit_replyable)
     h = fnv_str(h, n->title);
     h = fnv_str(h, n->text);
     readKey = h ^ (uint32_t)n->wall;
+    cp_reply_about(readKey, n->title, n->text);
     snprintf(readMeta, sizeof readMeta, "%s \xC2\xB7 %s", n->app ? n->app->name : "System", when);
     int slen = snprintf(s, sizeof s, "%s\n%s", n->title, n->text);
     if (slen < 0) slen = 0;
@@ -832,9 +596,17 @@ void fig_notify(const fig_app_t *app, const char *title, const char *text, void 
 
 static void hide(void) { fig_spring_to(&N.y, 0); }
 
+/// What a notification read and its reply held, once their screens are gone (called on every frame, the screen off too).
+static void read_release(void)
+{
+    if ((!TV && !RU) || fig_nav_moving() || fig_nav_on_stack(&READ) || fig_nav_on_stack(&FIG_SCREEN_REPLY)) return;
+    fig_textview_free(TV); TV = NULL;
+    heap_caps_free(RU); RU = NULL;
+}
+
 void fig_notify_step(float dt)
 {
-    if (RU && RU->voice.active && !fig_nav_on_stack(&FIG_SCREEN_REPLY_VOICE)) voice_cancel_rec();
+    read_release();
     if (!N.on) return;
     N.t += dt;
     if (N.t > 4 && !N.down) hide();

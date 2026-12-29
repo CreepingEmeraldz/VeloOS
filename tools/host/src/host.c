@@ -305,6 +305,7 @@ static void run_line(char *line)
         host_charging = !strcmp(a, "charging");
         fig_comp_changed("sys.battery");          // (on the board the face reads the level every 5 s)
     }
+    else if (!strcmp(cmd, "aod")) { extern int board_aod_set(uint8_t); board_aod_set((uint8_t)atoi(args)); }   // the board's always-on setting: 0 off, 1 all day, 2 smart
     else if (!strcmp(cmd, "ambient")) { extern bool host_ambient; host_ambient = !strcmp(args, "on"); }   // the board's always-on display: the screen off, the panel lit
     else if (!strcmp(cmd, "panel-check")) {      // the shadow (`console panel on`) holds exactly what reached the panel
         extern uint16_t *gfx__shadow(void); extern int gfx__burst_count(void); extern uint16_t host_panel[];
@@ -320,6 +321,7 @@ static void run_line(char *line)
         if (sscanf(args, "%63s", a) != 1) bad(line);
         host_console(a, rest_of(args, 1));
     }
+    else if (!strcmp(cmd, "companion")) { extern bool host_companion(const char *); if (!host_companion(args)) bad(line); }   // the phone with IDK Companion (companion_host.c)
     else if (!strcmp(cmd, "voice")) host_level = (float)atof(args);
     else if (!strcmp(cmd, "finger")) host_in.finger = !strcmp(args, "on");   // finger on|off: a fingertip, not a mouse point
     else if (!strcmp(cmd, "seed")) host_seed(strtoull(args, NULL, 10));
@@ -370,7 +372,7 @@ static void run_line(char *line)
         else bad(line);
     }
     else if (!strcmp(cmd, "tilt")) { float g = (float)atof(args); host_in.ax = 0; host_in.ay = g; host_in.az = sqrtf(fmaxf(0, 1 - g * g)); }
-    else if (!strcmp(cmd, "accel")) { if (sscanf(args, "%f %f %f", &f[0], &f[1], &f[2]) != 3) bad(line); host_in.ax = f[0]; host_in.ay = f[1]; host_in.az = f[2]; }
+    else if (!strcmp(cmd, "accel")) { if (sscanf(args, "%f %f %f", &f[0], &f[1], &f[2]) != 3) bad(line); host_in.ax = f[0]; host_in.ay = f[1]; host_in.az = f[2]; { extern void host_shock(void); host_shock(); } }
     else if (!strcmp(cmd, "shake")) {
         float ax = host_in.ax, ay = host_in.ay, az = host_in.az;
         host_in.ax += 2; wait_s(0.07); host_in.ax = ax - 2; wait_s(0.07); host_in.ax = ax; host_in.ay = ay; host_in.az = az;
@@ -400,6 +402,10 @@ static void run_line(char *line)
             if (sscanf(v, "%39s %99[^\n]", key, want) < 1) bad(line);
             if (!settings_get(key, have, sizeof have)) strcpy(have, "(not set)");
             ok = !strcmp(have, want); snprintf(got, sizeof got, "%s is %s", key, have);
+        }
+        else if (!strcmp(what, "companion")) {    // expect companion WORDS: among what the phone was asked (companion_host.c)
+            extern bool host_companion_expect(const char *); extern const char *host_companion_log(void);
+            ok = host_companion_expect(v); snprintf(got, sizeof got, "it was asked: %.150s", host_companion_log());
         }
         else if (!strcmp(what, "leds")) {        // expect leds lit N | leds dark: how many of the board's LEDs are lit now
             int lit = host_leds_lit(), want = 0;

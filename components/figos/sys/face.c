@@ -1210,8 +1210,6 @@ static void draw_ongoing(int fi, const fig_xf_t *f, float a, bool live)
 
 /// One face through f at a. live: the face that shows (its motion: roll, wake, pops, the chip's scale); editing: the
 /// editor's slot outlines.
-static bool ambient;                  // fig__face_ambient_draw: the time and date only
-
 static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outlineA)
 {
     colours(fi);
@@ -1250,14 +1248,14 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
     }
     case F_CARD: {
         fig_xf_t g = about(f, tk, C, 188);
-        if (!ambient) fig_rrect(&g, 75, 88, 316, 200, 60, FC[FC_DISK], a);
+        fig_rrect(&g, 75, 88, 316, 200, 60, FC[FC_DISK], a);
         draw_date(&g, a, 102);
         draw_time(&g, a, &FIG_TYPE_FACE_CARD, R0, 136, ink);
         break;
     }
     case F_MINIMAL: {
         fig_xf_t g = about(f, tk, C, 200);
-        if (!ambient) {
+        {
             const uint16_t *wp = NULL;
             int ww = 0, wh = 0;
             if (board_wallpaper_get(&wp, &ww, &wh) && wp && ww > 0 && wh > 0 && !gfx_probing()) {
@@ -1285,27 +1283,24 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
                 }
             }
         }
-        draw_date(&g, a * (ambient ? 0.7f : 0.9f), 112);
+        draw_date(&g, a * 0.9f, 112);
         draw_time(&g, a, &FIG_TYPE_FACE_MODULAR, R0, 156, ink);
         break;
     }
     case F_ANALOG: {
         fig_xf_t g = about(f, tk, C, C);
         float cx = FIG_X(&g, C), cy = FIG_Y(&g, C), k = g.k;
-        int nticks = ambient ? 4 : 12;
-        int step = ambient ? 3 : 1;
-        for (int i = 0; i < nticks; i++) {
-            int idx = i * step;
+        for (int idx = 0; idx < 12; idx++) {
             float ang = -PI_F / 2.0f + idx * (PI_F / 6.0f);
             bool card = (idx % 3 == 0);
-            float r0 = (card ? (ambient ? 198.0f : 192.0f) : 200.0f) * k;
-            float r1 = (ambient ? 214.0f : 216.0f) * k;
-            float tw = (card ? (ambient ? 3.0f : 4.5f) : 2.5f) * k;
+            float r0 = (card ? 192.0f : 200.0f) * k;
+            float r1 = 216.0f * k;
+            float tw = (card ? 4.5f : 2.5f) * k;
             fig_gfx_line(cx + cosf(ang) * r0, cy + sinf(ang) * r0,
                          cx + cosf(ang) * r1, cy + sinf(ang) * r1,
-                         tw, card ? ink : FC[FC_DIM], a * (ambient ? 0.75f : 0.9f));
+                         tw, card ? ink : FC[FC_DIM], a * 0.9f);
         }
-        if (!ambient) draw_date(&g, a, 82);
+        draw_date(&g, a, 82);
         time_t tnow = time(NULL);
         struct tm tm_now;
         localtime_r(&tnow, &tm_now);
@@ -1313,18 +1308,18 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
         float ha = -PI_F / 2.0f + (((tm_now.tm_hour % 12) + tm_now.tm_min / 60.0f) / 12.0f) * 2.0f * PI_F;
         // Hour hand
         fig_gfx_line(cx, cy, cx + cosf(ha) * 98.0f * k, cy + sinf(ha) * 98.0f * k,
-                     (ambient ? 5.0f : 8.5f) * k, ink, a);
+                     8.5f * k, ink, a);
         // Minute hand
         fig_gfx_line(cx, cy, cx + cosf(ma) * 154.0f * k, cy + sinf(ma) * 154.0f * k,
-                     (ambient ? 3.0f : 5.5f) * k, ambient ? ink : FC[FC_ACCENT], a);
+                     5.5f * k, FC[FC_ACCENT], a);
         // Center pivot ring
-        fig_circle(&g, C, C, (ambient ? 5.5f : 7.5f), ambient ? ink : FC[FC_ACCENT], a);
+        fig_circle(&g, C, C, 7.5f, FC[FC_ACCENT], a);
         fig_circle(&g, C, C, 2.5f, fig_rgb(0, 0, 0), a);
         break;
     }
     }
-    // the slots (none on the ambient face)
-    for (int si = 0; !ambient && si < F->n; si++) {
+    // the slots
+    for (int si = 0; si < F->n; si++) {
         const slot_t *s = &F->s[si];
         slotc_t *c = &SC[fi * 3 + si];
         fig_comp_data_t D;
@@ -1356,7 +1351,6 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
         const fig_text_layer_t *dl = ds[0] ? fig_text_layer(&st, ds, 0, 1, FIG_TEXT_LEFT) : NULL;
         fig_comp_data_t D;
         effective(&SC[fi * 3].d, &D);
-        if (ambient) D.type = FIG_COMP_EMPTY;                     // the ambient face: the date row alone
         float sw = render_inline(f, a, 0, 227, 150, &D, 28, false), dw = dl ? dl->box_w : 0;
         float w = dw + (sw > 0 && dw > 0 ? 22 : 0) + sw, x = C - w / 2;
         if (dl) {
@@ -1369,7 +1363,6 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
         fig_xf_t g = about(f, sk, x + w - sw / 2, 227);
         if (sw > 0) render_inline(&g, sa, x + w - sw, 227, 150, &D, 28, true);
     }
-    if (ambient) return;
     if (F->hero) {
         float hk = live ? wake_k(4, 0.9f) : 1;
         fig_xf_t g = about(f, hk, HERO_X + HERO_W / 2, HERO_Y + HERO_H / 2);
@@ -1391,8 +1384,114 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
     }
 }
 
-/// The ambient face (board_ambient: the panel lit while the screen is off): pure #000000 background, dimmed
-/// minimal typography/hands (low pixel-on ratio), deterministic ±4 px per-minute burn-in shift.
+// ===== the always-on face (board_ambient: the panel lit while the screen is off) =====
+// A drawing of its own, not the face dimmed: hollow digits where the face has its time (nothing jumps as it sleeps or
+// wakes), one quiet line with the date and the battery, everything else true black. No chips, discs, slots, wallpaper
+// or seconds: an AMOLED pays for what is lit, and what is lit for hours burns in.
+
+#define AOD_LINE 3                     // the digits' outline, px
+#define AOD_INK 0.72f                  // the outline's and the hands' light
+#define AOD_QUIET 0.62f                // the quiet line's
+
+/// One character as its outline: its coverage less the same eroded by a disc of AOD_LINE px.
+static void hollow(const fig_xf_t *f, const fig_text_style_t *st, const char *ch, float x, float top, fig_color_t c)
+{
+    const fig_text_layer_t *l = fig_text_layer(st, ch, 0, 1, FIG_TEXT_LEFT);
+    if (!l || l->w <= 0 || l->h <= 0) return;
+    const int w = l->w, h = l->h, r = AOD_LINE;
+    uint8_t *px = heap_caps_malloc((size_t)w * h, MALLOC_CAP_SPIRAM);
+    if (!px) { fig_layer(l, f, x, top, fig_color_dim(c, 0.6f), 1); return; }      // no memory: the digit itself, dimmer
+    for (int y = 0; y < h; y++)
+        for (int i = 0; i < w; i++) {
+            int v = l->cov[y * w + i], in = 255;                                  // in: how far inside the glyph (its least neighbour)
+            for (int dy = -r; v && in && dy <= r; dy++)
+                for (int dx = -r; dx <= r; dx++) {
+                    if (dx * dx + dy * dy > r * r + 1) continue;
+                    int X = i + dx, Y = y + dy, n = X < 0 || Y < 0 || X >= w || Y >= h ? 0 : l->cov[Y * w + X];
+                    if (n < in) in = n;
+                }
+            px[y * w + i] = (uint8_t)(v * (255 - in) / 255);
+        }
+    fig_text_layer_t o = *l;
+    o.cov = px; o.emoji = NULL; o.nemoji = 0;
+    fig_layer(&o, f, x, top, c, 1);
+    heap_caps_free(px);
+}
+static void hollow_time(const fig_xf_t *f, const fig_text_style_t *st, const char *s, float top, fig_color_t c)
+{
+    float as = fig_text_ascent(st), de = fig_text_descent(st);
+    top += (st->line - as - de) / 2 + as - fig_text_baseline(st);                 // where draw_time puts them
+    float left = C - str_w(st, s) / 2;
+    char ch[2] = { 0, 0 };
+    for (int i = 0; s[i]; i++) {
+        ch[0] = s[i];
+        float x = char_x(st, s, i, left);
+        if (s[i] == ':' || s[i] == '-') fig_text(st, ch, f, x, top, fig_color_dim(c, 0.7f), 1);   // (too small to be hollow)
+        else hollow(f, st, ch, x, top, c);
+    }
+}
+/// The date and the battery, one line centred on (C, cy): "TUE 29  82%".
+static void quiet_line(const fig_xf_t *f, float cy)
+{
+    static const char *DAYS[] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
+    time_t t = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    bool usb = false, charging = false;
+    int pct = board_battery(&usb, &charging);
+    char b[32] = "", p[12] = "";
+    if (pct >= 0) snprintf(p, sizeof p, "%d%%", pct > 100 ? 100 : pct);
+    if (t >= FIG_CLOCK_MIN) snprintf(b, sizeof b, "%s %d%s%s", DAYS[tm.tm_wday], tm.tm_mday, p[0] ? "   " : "", p);
+    else snprintf(b, sizeof b, "Time not set");
+    fig_text_style_t st = fig_text_scaled(&FIG_TYPE_TITLE_SMALL, 26.0f / 28);
+    st.tracking = 1;
+    layer_c(f, 1, fig_text_layer(&st, b, 0, 1, FIG_TEXT_LEFT), &st, C, cy, fig_color_dim(FC[FC_DIM], AOD_QUIET));
+}
+/// A hand as its outline, from the pivot out.
+static void hollow_hand(const fig_xf_t *f, float ang, float len, float w, fig_color_t c)
+{
+    float x = FIG_X(f, C), y = FIG_Y(f, C), k = f->k, cs = cosf(ang), sn = sinf(ang);
+    fig_gfx_line(x + cs * 14 * k, y + sn * 14 * k, x + cs * len * k, y + sn * len * k, w * k, c, 1);
+    fig_gfx_line(x + cs * 14 * k, y + sn * 14 * k, x + cs * len * k, y + sn * len * k, (w - 4.5f) * k, fig_rgb(0, 0, 0), 1);
+}
+static void draw_ambient(int fi, const fig_xf_t *f)
+{
+    colours(fi);
+    char hm[8], hh[4], mm[4];
+    time_strings(hm, sizeof hm, hh, mm);
+    fig_color_t ink = fig_color_dim(FC[FC_INK], AOD_INK);
+    switch (fi) {
+    case F_BOLD:
+        hollow_time(f, &FIG_TYPE_FACE_BOLD, hh, 24, fig_color_dim(FC[FC_BOLD], AOD_INK));
+        hollow_time(f, &FIG_TYPE_FACE_BOLD, mm, 250, fig_color_dim(FC[FC_BOLD], AOD_INK));
+        quiet_line(f, 227);
+        break;
+    case F_COMPANION: quiet_line(f, 76); hollow_time(f, &FIG_TYPE_FACE_COMPANION, hm, 84, ink); break;
+    case F_CARD: quiet_line(f, 120); hollow_time(f, &FIG_TYPE_FACE_CARD, hm, 136, ink); break;
+    case F_MINIMAL: quiet_line(f, 130); hollow_time(f, &FIG_TYPE_FACE_MODULAR, hm, 156, ink); break;
+    case F_ANALOG: {
+        struct tm tm;
+        for (int i = 0; i < 4; i++) {
+            float an = i * PI_F / 2, cs = cosf(an), sn = sinf(an);
+            fig_gfx_line(FIG_X(f, C + cs * 200), FIG_Y(f, C + sn * 200), FIG_X(f, C + cs * 214), FIG_Y(f, C + sn * 214), 3 * f->k, fig_color_dim(ink, 0.7f), 1);
+        }
+        if (!fig__clock_now(&tm)) { quiet_line(f, 336); break; }
+        // the line on the side no hand crosses (below, else above; none when both are)
+        const float hh12 = (tm.tm_hour % 12) + tm.tm_min / 60.0f, mm12 = tm.tm_min / 5.0f;
+        const bool low = (hh12 > 4.2f && hh12 < 7.8f) || (mm12 > 4 && mm12 < 8);
+        const bool high = hh12 > 10.2f || hh12 < 1.8f || mm12 > 10 || mm12 < 2;
+        if (!low) quiet_line(f, 336); else if (!high) quiet_line(f, 130);
+        hollow_hand(f, -PI_F / 2 + hh12 * PI_F / 6, 100, 12, ink);
+        hollow_hand(f, -PI_F / 2 + tm.tm_min * PI_F / 30, 158, 9, ink);
+        fig_circle(f, C, C, 5, ink, 1);
+        break;
+    }
+    default: quiet_line(f, 80); hollow_time(f, &FIG_TYPE_FACE_MODULAR, hm, 100, ink); break;
+    }
+    if (fig_notes_unread() > 0) fig_circle(f, 24, C, 5, fig_color_dim(TER, AOD_QUIET), 1);        // something waits
+}
+
+/// Pure #000000 behind it, and the whole moved up to ±4 px, another way each minute (no pixel is lit for good).
 void fig__face_ambient_draw(void)
 {
     init();
@@ -1408,9 +1507,7 @@ void fig__face_ambient_draw(void)
     fig_rrect(&id, 0, 0, FIG_REF_W, FIG_REF_H, 0, (fig_color_t){ 0, 0, 0 }, 1);
     const fig_app_t *fa = drawn_face();
     if (app_draws(fa, true, &f, 1)) return;
-    ambient = true;
-    draw_face(curFace < NFACES ? curFace : 0, &f, 0.48f, false, 0);
-    ambient = false;
+    draw_ambient(curFace >= 0 && curFace < NFACES ? curFace : 0, &f);
 }
 
 // ===== the screen's part (home.c calls these for the face page) =====

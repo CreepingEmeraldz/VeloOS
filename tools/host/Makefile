@@ -44,9 +44,9 @@ B := $(abspath $(B))
 
 # what's compiled: the OS's drawing, toolkit and system UI; the apps; main (or, for one app, a main of its own).
 # (board, audio, net, settings and console are played by src/board_host.c)
-OS_SRCS = core/gfx.c core/imu.c core/watch.c core/place.c core/shapes.c core/shapes_ref.c core/arabic.c core/text.c core/text_fonts.c core/theme.c \
-          ui/spring.c ui/curved_text.c ui/scaling_list.c ui/icons.c ui/list.c ui/widgets.c ui/pill.c ui/circ.c ui/carousel.c ui/dot_dial.c ui/wheels.c ui/mode_dial.c ui/thermo.c ui/ring.c ui/slices.c ui/pad.c ui/dialog.c ui/sheet.c ui/talkbar.c ui/text_edit.c ui/textview.c ui/link_status.c ui/loading.c \
-          sys/nav.c sys/rotary.c sys/leds.c sys/os.c sys/home.c sys/qs.c sys/settings_app.c sys/clock.c sys/datetime_ui.c sys/notify.c sys/power.c sys/launcher.c sys/tour.c sys/face.c ui/menu.c ui/top_bar.c ui/app_icon.c sys/settings_icon.c sys/perm.c \
+OS_SRCS = core/gfx.c core/imu.c core/watch.c core/companion.c core/place.c core/shapes.c core/shapes_ref.c core/arabic.c core/text.c core/text_fonts.c core/theme.c \
+          ui/spring.c ui/curved_text.c ui/scaling_list.c ui/icons.c ui/list.c ui/widgets.c ui/pill.c ui/circ.c ui/carousel.c ui/dot_dial.c ui/wheels.c ui/mode_dial.c ui/thermo.c ui/ring.c ui/slices.c ui/pad.c ui/dialog.c ui/sheet.c ui/talkbar.c ui/text_edit.c ui/textview.c ui/link_status.c ui/loading.c ui/phone_ui.c \
+          sys/nav.c sys/rotary.c sys/leds.c sys/os.c sys/home.c sys/qs.c sys/settings_app.c sys/clock.c sys/datetime_ui.c sys/notify.c sys/voice_ui.c sys/power.c sys/launcher.c sys/tour.c sys/face.c ui/menu.c ui/top_bar.c ui/app_icon.c sys/settings_icon.c sys/perm.c \
           sys/recovery.c sys/recovery_ui.c sys/storage_ui.c sys/recents_ui.c sys/store_api.c sys/fig_err.c core/part.c core/recstore.c core/store.c core/logring.c core/hwinfo.c core/cdinfo.c \
           sys/link_ui.c link/link.c link/lk_proto.c link/noise.c link/lk_crypto.c link/lk_store.c link/lk_queue.c link/lk_flash.c third_party/monocypher/monocypher.c
 OS_SRCS += core/net_saved.c core/portal_http.c sys/wifi_ui.c third_party/qrcodegen/qrcodegen.c
@@ -60,7 +60,7 @@ OS_SRCS += link/link_fake.c
 endif
 HOST_SRCS = src/host.c src/host_ext.c src/rtos.c src/board_host.c src/png.c src/probe.c src/sim.c src/textview_test.c src/sys_test.c src/link_test.c \
             src/sem.c src/colour.c src/thread_clock.c src/leds_view.c
-HOST_SRCS += src/net_host.c
+HOST_SRCS += src/net_host.c src/companion_host.c
 
 # One app on its own (bin/figos sim): APP_DIR alone, its sources with src/probe.h forced in (the budgets' counters),
 # and a main that registers APP_SYM alone, in place of ROOT's main.c. Without APP_DIR: the whole firmware (main.c).

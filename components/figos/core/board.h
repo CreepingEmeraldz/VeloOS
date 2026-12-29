@@ -54,8 +54,6 @@ bool board_nand_scan(board_nand_info_t *out);
 int board_nand_clean_legacy(uint32_t *freed_kb);
 /// Optional companion-uploaded RGB565 watch-face wallpaper (R1W, PSRAM-backed).
 bool board_wallpaper_get(const uint16_t **rgb565, int *w, int *h);
-/// Send 5-byte Emergency SOS / Fall alert ("R1F" <kind: 0x10=fall, 0x11=manual> <0>).
-int board_sos_send(uint8_t kind);
 /// The knob (a rotary encoder): detents turned since the last call, clockwise positive; 0 without one.
 int board_knob_take(void);
 /// The knob's own press (the CrowPanel's knob is also a button; the OS reads it as the top button: board_top).
@@ -119,6 +117,11 @@ bool board_imu_read(float a[3], float g[3]);
 /// Accelerometer and gyro powered on (the chip's low-pass filters on) or off (imu.c: off while no app uses them).
 void board_imu_power(bool on);
 bool board_imu_present(void);
+/// For falls: while watched, how hard each of the accelerometer's samples was (g, whatever the direction), the screen off
+/// too; read gives those since the last call, oldest first, BOARD_SHOCK_HZ a second.
+#define BOARD_SHOCK_HZ 25
+void board_shock_watch(bool on);
+int board_shock_read(float *g, int max);
 
 /// Battery percent (-1 when unknown), whether USB power is in, and whether it's charging.
 int board_battery(bool *usb, bool *charging);
@@ -157,10 +160,10 @@ bool board_phone_link(void);
 /// A message to the phone's services (FMC Companion; R1I, R1Q): FIG_OK (on its way), FIG_ERR_OFFLINE (nothing listens),
 /// FIG_ERR_BUSY (try again in a moment), FIG_ERR_UNSUPPORTED. Its replies: fig__wasm_phone.
 int board_phone_rpc(const void *msg, int n);
-/// Send a quick reply to a phone notification over FMC Companion (R1R): FIG_OK, FIG_ERR_OFFLINE, or FIG_ERR_BUSY.
-int board_notify_reply(uint32_t note_key, const char *utf8_reply);
-/// Trigger the paired phone's voice assistant / Gemini over FMC Companion (R1G): FIG_OK, FIG_ERR_OFFLINE, or FIG_ERR_BUSY.
-int board_phone_assistant(void);
+/// IDK Companion listens on the link now (core/companion.c, which speaks with it). Weak default: false.
+bool board_companion_link(void);
+/// Its next message, on a board that hands them over here (0: none; the watch's link gives them to cp_msg itself).
+int board_companion_recv(void *buf, int cap);
 /// Always-on display mode: 0 Off, 1 Scheduled (all day), 2 Smart; −1 when unsupported.
 int board_aod_get(void);
 int board_aod_set(uint8_t mode);
@@ -169,22 +172,6 @@ int board_autobright_get(void);
 int board_autobright_set(bool on);
 bool board_media(fig_media_t *out);
 bool board_media_cmd(fig_media_cmd_t cmd);
-typedef struct {
-    char title[48];
-    char artist[40];
-} board_media_item_t;
-/// Companion media control/queue (R1M): cmd 1..6 = Play/Pause/Prev/Next/Vol+/Vol-, 7 = play queue idx `arg`, 8 = refresh.
-int board_media_r1_cmd(uint8_t cmd, uint8_t arg);
-int board_media_queue(board_media_item_t *out, int max_n);
-bool board_media_r1_now(fig_media_t *out);
-typedef struct {
-    char name[36];
-    char number[24];
-} board_contact_t;
-/// Companion dialer & favorites (R1D): dial a phone number over BLE companion, read synced favorites, or request sync.
-int board_dial(const char *number);
-int board_contacts_get(board_contact_t *out, int max_n);
-int board_contacts_req_sync(void);
 bool board_weather(fig_weather_t *out);
 /// The motor at strength 0…1 for ms, then off by itself (the board turns it off, even with figOS paused).
 void board_vibrate(float strength, int ms);

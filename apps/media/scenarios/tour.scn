@@ -1,0 +1,85 @@
+# Media: no companion; nothing playing; a song; play and skip; the volume; the queue: whole, a part lost, none, unshared
+open media
+wait 1
+expect screen media
+expect text Phone not connected
+shot 01-offline
+companion on
+wait 0.15
+shot 02-asking
+wait 1
+expect text Nothing playing
+shot 03-nothing
+companion playing Blinding Lights|The Weeknd 42 200
+wait 1
+expect text Blinding Lights
+expect text 40%
+shot 04-playing
+tap 233 214
+wait 0.5
+expect companion media 2
+shot 05-paused
+tap 233 214
+wait 0.5
+expect companion media 1
+tap 366 310
+wait 0.8
+expect text 47%
+knob -4 0.4
+wait 0.8
+expect text 33%
+shot 06-volume
+tap 233 420
+wait 1
+expect screen media-queue
+expect text Midnight City
+shot 07-queue
+tap 233 300
+wait 1
+expect screen media
+expect companion media 7
+shot 08-next-song
+companion queue drop
+tap 233 420
+wait 8
+expect text Starboy
+shot 09-part-asked-again
+swipe back
+wait 1
+companion queue none
+wait 0.5
+tap 233 420
+wait 1
+expect text No queue to show
+shot 10-unshared
+swipe back
+wait 1
+companion queue 0
+wait 0.5
+tap 233 420
+wait 1
+expect text Nothing up next
+shot 11-empty
+swipe back
+wait 1
+companion noaccess
+wait 0.5
+expect text Allow it on the phone
+shot 12-no-access
+companion playing تملي معاك|عمرو دياب 10 260
+companion queue 4
+wait 1
+shot 13-arabic
+tap 233 420
+wait 1
+film scroll 8 2
+swipe up
+wait 1
+shot 14-arabic-queue
+companion off
+wait 8
+expect text Phone not connected
+shot 15-gone
+home
+wait 1
+expect screen face

@@ -1,0 +1,59 @@
+# The always-on face of each of the OS's faces (sys/face.c, draw_ambient): hollow digits and one quiet line on black, its
+# own drawing, not the face dimmed. And the lock itself with the always-on display set (Settings, `console aod`): the
+# always-on face stands at once, where the last frame stood dimmed before (board_lock_look).
+set scr.off 0
+face md
+wait 1
+shot 01-modular-awake
+ambient on
+wait 0.5
+shot 02-modular-aod
+ambient off
+wait 0.7
+face bd
+wait 1
+ambient on
+wait 0.5
+shot 03-bold-aod
+ambient off
+wait 0.7
+face cd
+wait 1
+ambient on
+wait 0.5
+shot 04-card-aod
+ambient off
+wait 0.7
+face mn
+wait 1
+ambient on
+wait 0.5
+shot 05-minimal-aod
+ambient off
+wait 0.7
+face an
+wait 1
+ambient on
+wait 0.5
+shot 06-classic-aod
+ambient off
+wait 0.7
+expect text SAT
+# locked by the user with the always-on display set: its face is on the glass at once
+face md
+wait 0.5
+aod 1
+console lock
+wait 0.3
+shot 07-locked-aod
+tap 233 233
+wait 0.7
+shot 08-awake-again
+# off: the panel is dark at the lock
+aod 0
+console lock
+wait 0.3
+shot 09-locked-dark
+press top
+wait 0.7
+expect still

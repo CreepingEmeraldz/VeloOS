@@ -1,0 +1,100 @@
+# A fall with the screen off: the countdown wakes it, the phone calls. "I'm OK" stops it; a knock doesn't start it. The
+# phone out of reach, then back; its alarm alone
+companion on
+console workout fall on
+wait 1
+accel 0 0 4
+wait 0.1
+accel 0 0 1
+wait 6
+expect screen face
+console lock
+wait 2
+accel 0 0 0.3
+wait 0.3
+accel 2 3 3
+wait 0.1
+accel 0.7 0 0.7
+wait 6
+expect screen sos
+expect text Fall detected
+expect target I'm OK
+shot 01-countdown
+tap 233 420
+wait 1
+expect screen face
+shot 02-ok
+accel 0 0 0.3
+wait 0.3
+accel 2 3 3
+wait 0.1
+accel 0.7 0 0.7
+wait 6
+expect screen sos
+wait 10
+shot 03-ten-later
+press bottom
+wait 2
+expect screen sos
+wait 14
+expect text Your phone is calling
+expect companion sos fall
+shot 04-calling
+tap 233 420
+wait 1
+expect screen apps
+home
+companion off
+wait 8
+open workout
+wait 1
+swipe up
+wait 1
+swipe up
+wait 1
+swipe up
+wait 1
+swipe up
+wait 1
+swipe up
+wait 1.5
+tap 233 200
+wait 1
+expect screen sos
+expect text Emergency call
+shot 05-asked
+tap 233 292
+wait 1
+expect text Finding your phone
+shot 06-no-phone
+companion sos alarm
+companion on
+wait 5
+expect text Your phone's alarm is on
+shot 07-alarm-only
+tap 233 420
+wait 1
+
+# A public emergency number: Android shows it on the phone's dial screen and leaves the last press to the user.
+open workout
+wait 1
+companion sos dial
+swipe up
+wait 1
+swipe up
+wait 1
+swipe up
+wait 1
+swipe up
+wait 1
+swipe up
+wait 1.5
+tap 233 200
+wait 1
+expect screen sos
+tap 233 292
+wait 3
+expect text Press Call on your phone
+shot 08-dial-screen
+tap 233 420
+wait 1

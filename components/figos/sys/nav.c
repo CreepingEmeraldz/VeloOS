@@ -20,6 +20,7 @@
 #include "widgets.h"
 #include "menu.h"
 #include "top_bar.h"
+#include "text.h"
 
 extern const fig_screen_t FIG_SCREEN_FACE;
 
@@ -88,7 +89,8 @@ static void enter(const fig_screen_t *s, fig_enter_t how)
 }
 
 static const fig_screen_t *snapS;
-static void finish(void) { T.k = T_NONE; T.interactive = false; snapS = NULL; gfx_snap_release(); }
+static bool snapNo;                      // no memory for the picture in this transition: not asked for on each of its frames
+static void finish(void) { T.k = T_NONE; T.interactive = false; snapS = NULL; snapNo = false; gfx_snap_release(); }
 static void touch_drop(void);         // (gestures, below) a finger's gesture ends where it is: the stack is changing
 
 // ----- screens change only on the frame loop -----
@@ -696,7 +698,7 @@ void nav_touch(bool on, float x, float y, double t)
             G.raw = s->raw != NULL;
             const fig_top_bar_t *bb = G.raw || fig_menu_up() ? NULL : fig__nav_bar(s);
             int hs = bb ? fig_top_bar_hit(bb, x, y) : -1;
-            if (!G.raw && edge_on(s, x, y)) { G.edgeBtn = G.wasEdge = true; edgePressed = true; }
+            if (edge_on(s, x, y)) { G.raw = false; G.edgeBtn = G.wasEdge = true; edgePressed = true; }   // (a raw screen's too)
             else if (hs >= 0) { G.barSlot = hs; G.wasEdge = true; barPressed = hs; }
             else if (G.raw) CALL(s, raw, true, x, y, t);
             else CALL(s, press, x, y, true);
@@ -727,7 +729,10 @@ void nav_touch(bool on, float x, float y, double t)
     }
     if (!G.moved && hypotf(dx, dy) > SLOP) {
         G.moved = true;
-        if (G.edgeBtn) { edgePressed = false; G.edgeBtn = false; }   // not a tap on it: the drag is read as any other
+        if (G.edgeBtn) {                                     // not a tap on it: the drag is read as any other
+            edgePressed = false; G.edgeBtn = false;
+            if (s->raw) { G.raw = true; CALL(s, raw, true, G.x0, G.y0, G.t0); }
+        }
         else if (G.barSlot >= 0) {
             // a drag down from a blind button pulls its blind with the finger (decide's first rule); any other drag
             // from a slot is read as any other
@@ -891,9 +896,14 @@ static void under_disc(const fig_screen_t *s, fig_xf_t f, float a, float cx, flo
 {
     bool plain = outer->k == 1 && outer->tx == 0 && outer->ty == 0 && outerA >= 0.996f && !gfx_probing();
     if (gfx_probing()) gfx_hash_dirty();                // (the probe draws it another way: it can't say what changed)
-    if (plain && (snapS != s || snapK != (int)T.k)) {
+    if (plain && !snapNo && (snapS != s || snapK != (int)T.k)) {
         snapS = NULL;
-        if (gfx_snap_begin()) { draw(s, FIG_XF_ID, 1); gfx_snap_end(); snapS = s; snapK = (int)T.k; }
+        // no room for it: without it every frame draws both screens. The text cache is as big, and made again as it's drawn
+        // (no layer's pointer is held here, between two screens)
+        bool on = gfx_snap_begin();
+        if (!on) { text_flush(); on = gfx_snap_begin(); }
+        if (on) { draw(s, FIG_XF_ID, 1); gfx_snap_end(); snapS = s; snapK = (int)T.k; }
+        else { snapNo = true; ESP_LOGW("nav", "no memory for a transition's picture"); }
     }
     if (!plain || snapS != s) { draw(s, f, a); black_disc_o(cx, cy, r, al); return; }
     int64_t t0 = esp_timer_get_time();

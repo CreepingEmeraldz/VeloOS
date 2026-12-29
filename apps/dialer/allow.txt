@@ -1,0 +1,2 @@
+# What figos check finds in Phone that is a design call: check | screen | label  # why
+smooth | dialer-favs | *  # the favourites are a toolkit list, which scrolls at about 15-20 fps (docs/known-issues.md): 14.9 fps over 14 frames, 29 of 589 frames slow (cost model only)

@@ -12,6 +12,7 @@
 #include "fig_hw.h"
 #include "sem.h"
 #include "board.h"
+#include "companion.h"
 #include "fig_link_int.h"
 #include "fig_store_int.h"
 #include "fig_perm_int.h"
@@ -30,6 +31,7 @@
 #include "fig_device.h"
 #include "fig_store.h"
 #include "store.h"
+#include "text.h"
 #include "logring.h"
 #include "recovery.h"
 #include "fig_home.h"
@@ -186,6 +188,11 @@ static int64_t edgeAt;                // the latest wait's edge or kick, kept ac
 static float wakePanelMs;             // that edge → the panel on
 
 static long ambientMin = -1;
+/// What the panel is given as figOS locks, on a board whose panel stays lit for a while after it (boards/wp2: the
+/// stock sleeps the panel seconds later): 0 nothing (the panel is off), 1 black, 2 the always-on face at once. Without it
+/// the last frame stood there, dimmed.
+__attribute__((weak)) int board_lock_look(void) { return 0; }
+static int lockLook;
 static void lock(double tn)
 {
     if (locked) return;
@@ -197,14 +204,34 @@ static void lock(double tn)
     // no finger on the glass as it locks (the timer's lock, two presses): the next touch wakes it; one still down must
     // lift first
     locked = true; lockedAt = tn; touchClear = !touchOn; ambientMin = -1;
+    lockLook = board_lock_look();
     for (int i = 0; i < napps; i++) bgLast[i] = (float)fig_now();
     board_screen(false);
     { extern void fig__leds_lock(bool l); fig__leds_lock(true); }
+    fig__wasm_screen_off();
     fig__imu_screen(false);            // the motion sensor off, whoever started it
     { extern void fig__watch_screen(bool on); fig__watch_screen(false); }   // and the heart rate and GPS (core/watch.c)
     pm_screen(false);                  // the CPU free to slow down and sleep, Wi-Fi to modem sleep (pm.h)
     pm_log('l', 0, 0);
     ESP_LOGI(TAG, "locked");
+}
+
+/// An app was left, or another opened: the text only it drew goes back to the heap. It stayed before, on top of what the
+/// next screen drew, so leaving an app took more memory than staying in it. (Installed apps: IDLE_UNLOAD_S, wasm_apps.c;
+/// the transition's picture: nav.c; an app's own buffers: the app, when its screens are gone.)
+static void memory_step(double fn)
+{
+    static const void *front;
+    static double at;
+    static uint8_t stage;                 // 1: what is drawn from here on stays; 2: the rest goes
+    static const char system;             // (Settings, the launcher: screens of no app)
+    const void *fg = fig_app_foreground();
+    if (!fg && fig_nav_depth() > 1) fg = &system;
+    if (fg != front) { front = fg; at = fn + 0.3; stage = 1; }
+    if (!stage || fig_nav_moving() || fig_dialog_any() || fn < at) return;
+    size_t freed = text_trim();
+    at = fn + 0.3;
+    if (stage++ == 2) { stage = 0; ESP_LOGI(TAG, "%u KB of text let go", (unsigned)(freed / 1024)); }
 }
 
 /// The screen off now (quick settings' Lock tile, on a board with no second button).
@@ -392,6 +419,7 @@ static void screen_timer(double tn, bool input)
     extern int link_pair_state_i(void);
     extern bool fig__wifi_keep_on(void);
     bool exempt = after <= 0 || fig_tour_on() || fig_mic_live() || audio_recording() || audio_speaking()   // (speaking: a spoken reply playing)
+                  || cp_waiting()                   // a clip on its way to the phone, Gemini's answer, an SOS
                   || link_pair_state_i() >= 1       // a pairing window open (a code to compare, a choice): locking would cancel it
                   || fig__wifi_keep_on();           // the hotspot's screen (its password on it; sys/wifi_ui.c)
     const fig_app_t *fg = fig_app_foreground();
@@ -742,14 +770,15 @@ __attribute__((weak)) bool board_ambient(void) { return false; }
 
 static void frame(float dt, double tn)
 {
+    cp_step();                        // the phone's companion: what waits is sent, what got no answer ends (core/companion.c)
     { extern void fig__nav_deferred(void); fig__nav_deferred(); }   // screen changes other tasks asked for (nav.c: logged)
     {   // the board's always-on display (board_ambient): locked while it holds, awake when it ends
         static bool amb;
         bool a = board_ambient();
         if (a != amb) {
             amb = a;
-            if (a) { ambientMin = -1; lock(tn); }
-            else { wake(tn); gfx_invalidate(); }
+            if (a) { ambientMin = -1; lock(tn); }     // (locked already: drawn again, the panel just changed its mode)
+            else { lockLook = 0; wake(tn); gfx_invalidate(); }
         }
     }
     int tpx = 0, tpy = 0;
@@ -800,6 +829,7 @@ static void frame(float dt, double tn)
     { extern void fig__wifi_frame(void); fig__wifi_frame(); }   // Wi-Fi: a joined network saved, the hotspot (sys/wifi_ui.c)
     { extern int board_find_phone(int set); board_find_phone(-1); }   // a ringing phone stopped at its time (qs.c)
     fig__wasm_frame();                             // installs and removals asked for on the console (sys/wasm_apps.c)
+    { extern void fig__voice_frame(void); fig__voice_frame(); }   // Gemini, voice replies (sys/voice_ui.c)
     fig__mic_frame();                              // the mic only for the app in front (fig_perm.h)
     phase = "apps";
     double fn = fig_now();
@@ -823,6 +853,7 @@ static void frame(float dt, double tn)
     fig_dialog_step(dt);
     fig_notify_step(dt);
     fig_tour_step(dt);
+    if (!locked) memory_step(fn);
     if (wokeAt >= 0 && tn - wokeAt > 0.15) {
         gfx_invalidate();
         wokeAt = -1;
@@ -831,7 +862,7 @@ static void frame(float dt, double tn)
     skippedLast = false;
     { extern void fig__leds_step(float dt); fig__leds_step(locked && dt > 0.1f ? 0.1f : dt); }   // the lights (leds.c)
     // an always-on display: the ambient face (the time and date, dim) once a minute
-    if (locked && board_ambient()) {
+    if (locked && (lockLook == 2 || board_ambient())) {
         long m = (long)(time(NULL) / 60);
         if (m != ambientMin) {
             ambientMin = m;
@@ -841,6 +872,13 @@ static void frame(float dt, double tn)
             return;
         }
     } else ambientMin = -1;
+    if (locked && lockLook == 1) {    // black, once
+        lockLook = 0;
+        const fig_xf_t id = { 1, 0, 0 };
+        gfx_invalidate();
+        gfx_begin(); fig_rrect(&id, 0, 0, FIG_REF_W, FIG_REF_H, 0, (fig_color_t){ 0, 0, 0 }, 1); gfx_end();
+        return;
+    }
     if (locked) { gfx_skip(); skippedLast = true; return; }   // nothing drawn or sent while the screen is off
     // unchanged frames: when the last frame drawn was the one before it again, draw this one as a probe first (only the
     // hash of what it would draw); the same as the panel shows: nothing is drawn or sent (gfx.h)
@@ -1006,7 +1044,8 @@ static double next_due(double fn)
     double log = pm_log_due() / 1e6 - t0;                      // the power log's minute (µs since boot → fig_now)
     if (log < due) due = log;
     if (fig_tour_on()) due = fmin(due, fn + 0.05);
-    if (locked && board_ambient()) due = fmin(due, fn + 60 - (double)(time(NULL) % 60) + 0.05);   // the ambient minute
+    if (cp_waiting()) due = fmin(due, fn + 0.25);              // an answer from the phone: its messages and its time limit
+    if (locked && (lockLook == 2 || board_ambient())) due = fmin(due, fn + 60 - (double)(time(NULL) % 60) + 0.05);   // the ambient minute
     { extern bool fig__leds_busy(void); if (fig__leds_busy()) due = fmin(due, fn + 0.05); }   // the lights breathing or ringing              // the tour's lock step counts the time it's been off
     return due;
 }
