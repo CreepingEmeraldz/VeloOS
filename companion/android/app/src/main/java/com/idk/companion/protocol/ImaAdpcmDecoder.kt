@@ -43,6 +43,34 @@ object ImaAdpcmDecoder {
         return out
     }
 
+    /**
+     * The voice as loud as a phone's own recording: the watch's microphones give a quiet one, which Gemini mishears and
+     * nobody can listen to. By its loudest fifth of a second, to −20 dBFS and at most twelve times; peaks are rounded off,
+     * never folded over. A recording of silence stays what it is.
+     */
+    fun louder(pcm: ShortArray, rate: Int): ShortArray {
+        val part = maxOf(rate / 5, 1)
+        var mean = 0L
+        for (s in pcm) mean += s
+        val dc = if (pcm.isEmpty()) 0f else mean.toFloat() / pcm.size
+        var loudest = 0.0
+        for (at in pcm.indices step part) {
+            val end = minOf(at + part, pcm.size)
+            if (end - at < part / 2) break
+            var sum = 0.0
+            for (i in at until end) { val v = (pcm[i] - dc).toDouble(); sum += v * v }
+            loudest = maxOf(loudest, Math.sqrt(sum / (end - at)))
+        }
+        if (loudest < 12) return pcm
+        val gain = (3277.0 / loudest).coerceIn(1.0, 12.0).toFloat()
+        return ShortArray(pcm.size) { i ->
+            val v = (pcm[i] - dc) * gain / 32768f
+            val a = Math.abs(v)
+            val soft = if (a <= 0.7f) a else 0.7f + 0.3f * Math.tanh(((a - 0.7f) / 0.3f).toDouble()).toFloat()
+            ((if (v < 0) -soft else soft) * 32767f).toInt().toShort()
+        }
+    }
+
     fun writeWav(pcm: ShortArray, sampleRate: Int, outFile: File) {
         val dataBytes = pcm.size * 2
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)

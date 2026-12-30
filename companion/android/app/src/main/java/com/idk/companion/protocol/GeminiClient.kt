@@ -61,13 +61,7 @@ object GeminiClient {
     /** A spoken question, with the last few of this conversation before it. */
     @Synchronized
     fun askAloud(apiKey: String, wav: ByteArray): Answer {
-        val now = System.currentTimeMillis()
-        if (now - talkedAt > TALK_MS) turns.clear()
-        val contents = ArrayList<JSONObject>()
-        for (t in turns) {
-            contents.add(user(text(t.heard.ifBlank { "…" })))
-            contents.add(JSONObject().put("role", "model").put("parts", JSONArray().put(text(t.text))))
-        }
+        val contents = talk()
         contents.add(
             user(
                 audio(wav),
@@ -76,9 +70,34 @@ object GeminiClient {
         )
         val a = parseAnswer(call(apiKey, ASSISTANT, contents, json = true))
         if (a.text.isBlank()) throw GeminiException(if (a.heard.isBlank()) Failure.NO_SPEECH else Failure.REFUSED, "no answer")
+        return said(a)
+    }
+
+    /** A question typed on the watch, in the same conversation. */
+    @Synchronized
+    fun askTyped(apiKey: String, words: String): Answer {
+        val contents = talk()
+        contents.add(user(text(words)))
+        val out = call(apiKey, ASSISTANT, contents, json = false).trim()
+        if (out.isEmpty()) throw GeminiException(Failure.REFUSED, "no answer")
+        return said(Answer(words, out))
+    }
+
+    /** What was said so far, as Gemini reads it; a conversation left alone for a while begins anew. */
+    private fun talk(): ArrayList<JSONObject> {
+        if (System.currentTimeMillis() - talkedAt > TALK_MS) turns.clear()
+        val contents = ArrayList<JSONObject>()
+        for (t in turns) {
+            contents.add(user(text(t.heard.ifBlank { "…" })))
+            contents.add(JSONObject().put("role", "model").put("parts", JSONArray().put(text(t.text))))
+        }
+        return contents
+    }
+
+    private fun said(a: Answer): Answer {
         turns.addLast(a)
         while (turns.size > TALK_TURNS) turns.removeFirst()
-        talkedAt = now
+        talkedAt = System.currentTimeMillis()
         return a
     }
 

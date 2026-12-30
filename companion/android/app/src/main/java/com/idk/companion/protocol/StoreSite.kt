@@ -15,7 +15,8 @@ object StoreSite {
 
     data class App(
         val id: String, val name: String, val about: String, val author: String, val version: String,
-        val versionCode: Long, val sizeBytes: Int, val kind: String, val url: String, val sha256: String
+        val versionCode: Long, val sizeBytes: Int, val kind: String, val url: String, val sha256: String,
+        val icon: String = "", val shots: List<String> = emptyList(), val more: String = "", val seed: Int = 0xFF9BC2E5.toInt()
     ) {
         val isFace: Boolean get() = kind == "face"
         val isGame: Boolean get() = kind == "game"
@@ -71,7 +72,11 @@ object StoreSite {
             App(
                 id = id, name = o.optString("name").ifBlank { id }, about = o.optString("description"),
                 author = o.optString("author"), version = o.optString("version"), versionCode = o.optLong("versionCode", 1),
-                sizeBytes = o.optInt("sizeBytes"), kind = o.optString("kind", "app"), url = whole(base, url), sha256 = sha
+                sizeBytes = o.optInt("sizeBytes"), kind = o.optString("kind", "app"), url = whole(base, url), sha256 = sha,
+                icon = picture(base, o.opt("icon")), more = o.optString("about").trim(),
+                shots = (o.optJSONArray("shots")?.let { a -> List(a.length()) { a.opt(it) } } ?: listOf(o.opt("shot")))
+                    .map { picture(base, it) }.filter { it.isNotEmpty() },
+                seed = o.optString("seed").toIntOrNull(16)?.let { 0xFF000000.toInt() or it } ?: 0xFF9BC2E5.toInt()
             )
         }
     }
@@ -90,6 +95,9 @@ object StoreSite {
     } catch (e: org.json.JSONException) {
         throw Http.SiteException("not the store's answer")
     }
+
+    private fun picture(base: String, path: Any?): String =
+        (path as? String)?.takeIf { it.isNotBlank() }?.let { runCatching { whole(base, it) }.getOrNull() }.orEmpty()
 
     private fun whole(base: String, url: String): String = URL(URL("$base/"), url).toString()
     private fun hex(b: ByteArray): String = Wp2LinkCodec.bytesToHex(b)

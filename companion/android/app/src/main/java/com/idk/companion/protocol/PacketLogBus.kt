@@ -54,6 +54,7 @@ data class PendingAppRequest(
     val appId: String,
     val reqId: Int,
     val prompt: String,
+    val cmd: Int = R1Protocol.ASK_TEXT,
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
@@ -73,6 +74,10 @@ data class TransferStatus(
 )
 
 object PacketLogBus {
+    /** The watch's faces, once it told them. */
+    val faces = MutableStateFlow(Faces.State())
+    fun setFaces(s: Faces.State) { faces.value = s }
+
     private const val MAX_LINES = 160
     private const val MAX_THREADS = 25
     private val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)

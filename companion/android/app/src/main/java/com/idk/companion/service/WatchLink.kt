@@ -83,7 +83,9 @@ class WatchLink(
     @Volatile private var gatt: BluetoothGatt? = null
     @Volatile private var opDone: CompletableDeferred<Boolean>? = null
     @Volatile private var secret: CompletableDeferred<String>? = null
-    @Volatile private var waiting: Pair<Int, CompletableDeferred<ByteArray>>? = null
+    private class Waiting(val reply: Int, val said: List<CompletableDeferred<ByteArray>>)
+    @Volatile private var waiting: Waiting? = null
+    @Volatile private var window = 3 // of the watch's four places; 1 once it lost count
     @Volatile private var updater: Channel<Wp2LinkCodec.Frame>? = null // the watch's own updater talks: its frames
     private val updaterParser = Wp2LinkCodec.FrameParser()
     @Volatile private var cmdW: BluetoothGattCharacteristic? = null
@@ -177,6 +179,40 @@ class WatchLink(
             pause = minOf(pause * 2, 250L)
         }
         return false
+    }
+
+    /**
+     * Messages whose order doesn't matter (a picture's parts), a few on their way at once: three or four times as fast as
+     * one by one. True once the watch has them all.
+     */
+    suspend fun sendMany(payloads: List<ByteArray>): Boolean {
+        val k = key ?: return false
+        var at = 0
+        while (at < payloads.size) {
+            if (closed.get() || updater != null) return false
+            val some = payloads.subList(at, minOf(at + window, payloads.size))
+            at += some.size
+            if (some.size == 1) { if (!send(some[0])) return false; continue }
+            val said = askAll(some.map { Wp2LinkCodec.buildMsgFrame(it, k) })
+            if (said.any { it == null }) window = 1 // (which one it answered isn't known: those go again, a second copy does no harm)
+            val again = if (said.any { it == null }) some else some.filterIndexed { i, _ -> said[i]?.firstOrNull()?.toInt()?.and(0xFF) != Wp2LinkCodec.ST_OK }
+            if (again.isNotEmpty()) delay(20)
+            for (m in again) if (!send(m)) return false
+        }
+        return true
+    }
+
+    private suspend fun askAll(frames: List<ByteArray>): List<ByteArray?> = askLock.withLock {
+        val cmd = cmdW ?: return@withLock frames.map { null }
+        val w = Waiting(Wp2LinkCodec.MSG_REPLY, frames.map { CompletableDeferred<ByteArray>() })
+        waiting = w
+        try {
+            val sent = frames.map { write(cmd, it, false) }
+            if (sent.all { it }) withTimeoutOrNull(2_000L) { w.said.forEach { it.await() } }
+            w.said.map { @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class) if (it.isCompleted) it.getCompleted() else null }
+        } finally {
+            waiting = null
+        }
     }
 
     // ----- a new firmware: the watch's own updater (OtaProtocol) -----
@@ -375,7 +411,7 @@ class WatchLink(
 
     private suspend fun ask(frame: ByteArray, reply: Int, timeoutMs: Long): ByteArray? = askLock.withLock {
         val d = CompletableDeferred<ByteArray>()
-        waiting = reply to d
+        waiting = Waiting(reply, listOf(d))
         try {
             if (write(cmdW ?: return@withLock null, frame, false)) withTimeoutOrNull(timeoutMs) { d.await() } else null
         } finally {
@@ -486,9 +522,9 @@ class WatchLink(
                 messages.trySend(ev.data)
             } else {
                 val w = waiting
-                if (w == null || w.first != fr.c2) continue
+                if (w == null || w.reply != fr.c2) continue
                 val body = runCatching { Wp2LinkCodec.decrypt(k, fr.body) }.getOrNull() ?: continue
-                w.second.complete(body)
+                w.said.firstOrNull { !it.isCompleted }?.complete(body) // (the watch answers in the order it was asked)
             }
         }
     }

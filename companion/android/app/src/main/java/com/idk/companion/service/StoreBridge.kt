@@ -1,6 +1,7 @@
 package com.idk.companion.service
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.os.SystemClock
 import com.idk.companion.protocol.Http
@@ -23,7 +24,9 @@ class StoreBridge(private val svc: BleWatchService) {
     data class Update(val state: Int = 0, val pct: Int = 0, val why: Int = 0, val firmware: StoreSite.Firmware? = null)
 
     private val busy = Mutex() // one thing of the store's at a time
-    private var apps: List<StoreSite.App> = emptyList()
+    @Volatile private var apps: List<StoreSite.App> = emptyList()
+    @Volatile private var shown: List<StoreSite.App> = emptyList() // the watch's list, in its order
+    @Volatile private var asked: StoreSite.App? = null // the one whose page the watch shows
     private var checkedAt = 0L
 
     // ----- the watch's Store app -----
@@ -44,14 +47,29 @@ class StoreBridge(private val svc: BleWatchService) {
             return (if (mine != null) 1 else 0) or (if (mine != null && mine.version < a.versionCode) 2 else 0) or
                 (if (a.isFace) 4 else 0) or (if (a.isGame) 8 else 0)
         }
-        val shown = all.sortedByDescending { flags(it) and 2 }.take(WATCH_LIST)
-        shown.forEachIndexed { i, a ->
-            if (!svc.sendR1(R1Protocol.buildR1SItem(i, shown.size, flags(a), a.sizeKb, a.id, a.name, a.about.take(56)))) return
+        val list = all.sortedByDescending { flags(it) and 2 }.take(WATCH_LIST)
+        shown = list
+        list.forEachIndexed { i, a ->
+            if (!svc.sendR1(R1Protocol.buildR1SItem(i, list.size, flags(a), a.sizeKb, a.id, a.name, a.about.take(56)))) return
         }
     }
 
+    private fun find(id: String) = apps.firstOrNull { it.id == id } ?: runCatching { catalog(svc) }.getOrNull()?.firstOrNull { it.id == id }
+
+    /** An app's page: more about it, and how many pictures there are. */
+    suspend fun about(id: String) {
+        val app = find(id)
+        asked = app
+        val text = app?.let { it.more.ifBlank { it.about } }.orEmpty().ifBlank { " " }
+        for (m in R1Protocol.buildR1SAbout(text, app?.shots?.size ?: 0)) if (!svc.sendR1(m)) return
+    }
+
+    /** Off the main thread: pictures of the list's i-th app, and of the page. */
+    fun icon(i: Int): Bitmap? = shown.getOrNull(i)?.icon?.let(Pictures::load)
+    fun shot(i: Int): Bitmap? = asked?.shots?.getOrNull(i)?.let(Pictures::load)
+
     suspend fun install(id: String) {
-        val app = apps.firstOrNull { it.id == id } ?: runCatching { catalog(svc) }.getOrNull()?.firstOrNull { it.id == id }
+        val app = find(id)
         if (app == null) { svc.sendR1(R1Protocol.buildR1SNotInstalled(R1Protocol.WHY_SITE)); return }
         val why = put(app) { svc.sendR1(R1Protocol.buildR1SGoing(it)) }
         svc.sendR1(if (why == null) R1Protocol.buildR1SInstalled() else R1Protocol.buildR1SNotInstalled(why))

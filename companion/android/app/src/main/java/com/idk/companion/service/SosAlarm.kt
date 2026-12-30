@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 class SosAlarm(private val svc: BleWatchService, private val scope: CoroutineScope) {
     companion object {
         const val ACTION_STOP = "com.idk.companion.ACTION_STOP_SOS_ALARM"
-        private const val NOTIF_ID = 1004
+        private const val NOTIF_ID = 1005
         private const val RING_S = 90
         private const val SAME_MS = 15_000L // the watch repeats an SOS every 3 s until it is answered
 

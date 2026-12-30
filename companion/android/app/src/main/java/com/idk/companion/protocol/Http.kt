@@ -12,14 +12,22 @@ object Http {
     class SiteException(message: String) : IOException(message)
 
     fun get(url: String, maxBytes: Long, onPart: (Long) -> Unit = {}): ByteArray =
-        ByteArrayOutputStream().also { get(url, maxBytes, it, onPart) }.toByteArray()
+        ByteArrayOutputStream().also { get(url, maxBytes, it, onPart = onPart) }.toByteArray()
 
-    fun get(url: String, maxBytes: Long, to: OutputStream, onPart: (Long) -> Unit = {}) {
+    /** With a key of the user's, which goes in a header and only over https. */
+    fun get(url: String, maxBytes: Long, key: String): ByteArray =
+        ByteArrayOutputStream().also { get(url, maxBytes, it, key) }.toByteArray()
+
+    fun get(url: String, maxBytes: Long, to: OutputStream, key: String = "", onPart: (Long) -> Unit = {}) {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 10_000
             conn.readTimeout = 20_000
             conn.setRequestProperty("User-Agent", "watch-companion") // (not the phone's model, which Android sends)
+            if (key.isNotEmpty() && url.startsWith("https://")) {
+                conn.setRequestProperty("Authorization", "Bearer $key")
+                conn.instanceFollowRedirects = false
+            }
             val code = conn.responseCode
             if (code !in 200..299) throw SiteException("HTTP $code")
             conn.inputStream.use { input ->

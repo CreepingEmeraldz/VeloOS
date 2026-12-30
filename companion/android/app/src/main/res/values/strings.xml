@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">IDK Companion</string>
-    <string name="brand_sub">IDK Companion 2.3 · Made By IDK</string>
+    <string name="brand_sub">IDK Companion 2.4 · Made By IDK</string>
     <string name="camera_watching">Your watch is the shutter</string>
     <string name="camera_saved">Saved to the gallery</string>
+    <string name="camera_video">Your watch starts the video</string>
 </resources>

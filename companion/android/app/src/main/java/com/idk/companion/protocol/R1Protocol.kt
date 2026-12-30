@@ -9,8 +9,6 @@ import java.util.TimeZone
  */
 object R1Protocol {
     const val MSG_MAX = Wp2LinkCodec.MSG_MAX
-    const val WALL_MAX = 116
-    const val R1W_CHUNK_MAX = 119 // 128 - ("R1W" + 0x02 + u32le offset = 8) -> keep <= 119 for safe margin
 
     /** R1V's note key for a question to Gemini, not a reply (core/companion.h CP_ASK). */
     const val ASK_KEY = 0xFFFFFFFFL
@@ -25,6 +23,20 @@ object R1Protocol {
     const val CAM_TAKEN = 4
     const val CAM_TOUCH = 5
     const val CAM_FAILED = 6
+    const val CAM_RECORDING = 7
+    const val CAM_OWN = 8 // the phone's own camera app is open: nothing of it to see on the watch
+
+    // R1J's kinds of pictures (core/companion.h cp_pic_kind_t)
+    const val PIC_CAMERA = 1
+    const val PIC_COVER = 2
+    const val PIC_QUEUE = 3
+    const val PIC_FOUND = 4
+    const val PIC_WALL = 5
+    const val PIC_ICON = 6
+    const val PIC_SHOT = 7
+    const val PIC_PART = 117
+    const val PIC_MAX = 48 * 1024
+    const val WALL_JPEG_MAX = 15 * 1024 // sys/wall.h FIG_WALL_MAX
 
     // R1U's states of a new firmware (core/companion.h cp_up_state_t)
     const val UP_NONE = 1
@@ -47,8 +59,19 @@ object R1Protocol {
         val isStart: Boolean get() = (flags and 1) != 0
         val isEnd: Boolean get() = (flags and 2) != 0
     }
-    data class R1MCmd(val cmd: Int, val arg: Int)
+    /** text: the words of a search (cmd MUSIC_SEARCH). */
+    data class R1MCmd(val cmd: Int, val arg: Int, val text: String = "")
+    data class R1JAsk(val kind: Int, val id: Int)
+    data class R1JGot(val kind: Int, val id: Int, val ok: Boolean)
+    /** id "": the store's list; about: more of the app with that id, not the app itself. */
+    data class R1SAsk(val id: String, val about: Boolean = false)
+    data class Event(val start: Long, val end: Long, val allDay: Boolean, val hue: Int, val title: String, val place: String)
     data class R1CCmd(val cmd: Int, val arg: Int)
+    /** What an installed app asks: words for Gemini or an https address, give it up, Claude's usage. */
+    const val ASK_TEXT = 1
+    const val ASK_CANCEL = 2
+    const val ASK_USAGE = 0x20
+
     data class R1QRequest(val reqId: Int, val cmd: Int, val prompt: String)
     /** id: the same on every resend of one SOS (0: an older watch, which gave none). */
     data class R1FSos(val kind: Int, val id: Int) {
@@ -143,6 +166,10 @@ object R1Protocol {
         return data[3].toInt() and 0xFF
     }
 
+    /** R1G 0x04: a question the user typed on the watch. */
+    fun parseR1GText(data: ByteArray): String? =
+        if (parseR1G(data) != 4) null else data.copyOfRange(4, data.size).toString(Charsets.UTF_8).trim().ifEmpty { null }
+
     /** 5-byte R1F Emergency SOS: "R1F" <0x10=fall | 0x11=manual> <id> (ignores 4-byte Find Phone). */
     fun parseR1FSos(data: ByteArray): R1FSos? {
         if (data.size != 5 || !hasPrefix(data, "R1F")) return null
@@ -151,9 +178,14 @@ object R1Protocol {
         return R1FSos(kind, data[4].toInt() and 0xFF)
     }
 
+    const val MUSIC_SEARCH = 9
+    const val MUSIC_PLAY_FOUND = 10
+
     fun parseR1M(data: ByteArray): R1MCmd? {
         if (data.size < 5 || !hasPrefix(data, "R1M")) return null
-        return R1MCmd(data[3].toInt() and 0xFF, data[4].toInt() and 0xFF)
+        val cmd = data[3].toInt() and 0xFF
+        if (cmd == MUSIC_SEARCH) return R1MCmd(cmd, 0, data.copyOfRange(4, data.size).toString(Charsets.UTF_8).trim())
+        return R1MCmd(cmd, data[4].toInt() and 0xFF)
     }
 
     fun parseR1D(data: ByteArray): R1DRequest? {
@@ -221,31 +253,45 @@ object R1Protocol {
         }
     }
 
-    /** R1C: the watch's shutter: 1 open, 2 a photo (arg: after so many seconds), 3 the other camera, 4 close, 5 still here. */
+    /** R1C: the watch's shutter: a CameraBridge command and its number. */
     fun parseR1C(data: ByteArray): R1CCmd? {
         if (data.size < 5 || !hasPrefix(data, "R1C")) return null
         return R1CCmd(data[3].toInt() and 0xFF, data[4].toInt() and 0xFF)
     }
 
-    /** R1S: the app the watch wants from the store; "" for the store's list. */
-    fun parseR1S(data: ByteArray): String? {
+    /** R1S: 1 the store's list, 2 an app from it, 3 more about one. */
+    fun parseR1S(data: ByteArray): R1SAsk? {
         if (data.size < 4 || !hasPrefix(data, "R1S")) return null
+        val id = data.copyOfRange(4, data.size).toString(Charsets.UTF_8).trim()
         return when (data[3].toInt()) {
-            1 -> ""
-            2 -> data.copyOfRange(4, data.size).toString(Charsets.UTF_8).trim().ifEmpty { null }
+            1 -> R1SAsk("")
+            2 -> if (id.isEmpty()) null else R1SAsk(id)
+            3 -> if (id.isEmpty()) null else R1SAsk(id, about = true)
             else -> null
         }
+    }
+
+    /** R1J 0x01: a picture the watch wants to show. */
+    fun parseR1JAsk(data: ByteArray): R1JAsk? {
+        if (data.size < 6 || !hasPrefix(data, "R1J") || data[3].toInt() != 1) return null
+        return R1JAsk(data[4].toInt() and 0xFF, data[5].toInt() and 0xFF)
+    }
+
+    /** R1J 0x13: what became of the wallpaper. */
+    fun parseR1JGot(data: ByteArray): R1JGot? {
+        if (data.size < 7 || !hasPrefix(data, "R1J") || data[3].toInt() != 0x13) return null
+        return R1JGot(data[4].toInt() and 0xFF, data[5].toInt() and 0xFF, data[6].toInt() != 0)
+    }
+
+    /** R1E 0x01: the calendar's next so many days. */
+    fun parseR1E(data: ByteArray): Int? {
+        if (data.size < 5 || !hasPrefix(data, "R1E") || data[3].toInt() != 1) return null
+        return data[4].toInt() and 0xFF
     }
 
     /** R1U: 1 is there a new firmware, 2 install it. */
     fun parseR1U(data: ByteArray): Int? {
         if (data.size < 4 || !hasPrefix(data, "R1U")) return null
-        return data[3].toInt() and 0xFF
-    }
-
-    /** R1W ACK: "R1W" <status:u8> (1 = committed, 0 = cleared, 2 = a part is missing: send it again). */
-    fun parseR1WAck(data: ByteArray): Int? {
-        if (data.size < 4 || !hasPrefix(data, "R1W")) return null
         return data[3].toInt() and 0xFF
     }
 
@@ -382,55 +428,6 @@ object R1Protocol {
         }
     }
 
-    /** Encodes ARGB8888 pixels to little-endian RGB565 matching boards/wp2/board.c wallpaper buffer. */
-    fun encodeRgb565(argb: IntArray): ByteArray {
-        val out = ByteArray(argb.size * 2)
-        for (i in argb.indices) {
-            val p = argb[i]
-            val r = (p ushr 16) and 0xFF
-            val g = (p ushr 8) and 0xFF
-            val b = p and 0xFF
-            val v = ((r ushr 3) shl 11) or ((g ushr 2) shl 5) or (b ushr 3)
-            out[i * 2] = (v and 0xFF).toByte()
-            out[i * 2 + 1] = ((v ushr 8) and 0xFF).toByte()
-        }
-        return out
-    }
-
-    /** R1W Begin: "R1W" <0x01> <w:u16le> <h:u16le>. */
-    fun buildR1WBegin(w: Int, h: Int): ByteArray =
-        ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
-            .put('R'.code.toByte()).put('1'.code.toByte()).put('W'.code.toByte())
-            .put(0x01)
-            .putShort(w.toShort())
-            .putShort(h.toShort())
-            .array()
-
-    /** R1W Chunks: "R1W" <0x02> <byte_offset:u32le> <rgb565_bytes[<=119]>. */
-    fun buildR1WChunks(rgb565: ByteArray): List<ByteArray> {
-        val chunks = ArrayList<ByteArray>((rgb565.size + R1W_CHUNK_MAX - 1) / R1W_CHUNK_MAX)
-        var off = 0
-        while (off < rgb565.size) {
-            val len = minOf(R1W_CHUNK_MAX, rgb565.size - off)
-            val pkt = ByteArray(8 + len)
-            pkt[0] = 'R'.code.toByte(); pkt[1] = '1'.code.toByte(); pkt[2] = 'W'.code.toByte()
-            pkt[3] = 0x02
-            ByteBuffer.wrap(pkt, 4, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(off)
-            rgb565.copyInto(pkt, 8, off, off + len)
-            chunks.add(pkt)
-            off += len
-        }
-        return chunks
-    }
-
-    /** R1W Commit: "R1W" <0x03>. */
-    fun buildR1WCommit(): ByteArray =
-        byteArrayOf('R'.code.toByte(), '1'.code.toByte(), 'W'.code.toByte(), 0x03)
-
-    /** R1W Clear: "R1W" <0x04>. */
-    fun buildR1WClear(): ByteArray =
-        byteArrayOf('R'.code.toByte(), '1'.code.toByte(), 'W'.code.toByte(), 0x04)
-
     // ----- the weather, the camera, the store, a new firmware (core/companion.c) -----
 
     /** R1P 0x10 (now), 0x11 (24 hours), 0x12 (7 days). */
@@ -448,8 +445,58 @@ object R1Protocol {
     /** R1P 0x13: no weather: 1 no internet, 2 the site, 5 the phone doesn't know where it is. */
     fun buildR1PError(why: Int): ByteArray = head('P', 0x13, why)
 
-    /** R1C 0x10: how the camera stands (CAM_…), a number (seconds left; why it failed: 1 it isn't allowed), which camera. */
-    fun buildR1CState(state: Int, value: Int, front: Boolean): ByteArray = head('C', 0x10, state, value, if (front) 1 else 0)
+    /**
+     * R1C 0x10: how the camera stands (CAM_…), a number (seconds left, or recorded; why it failed: 1 it isn't allowed), which
+     * camera, whether it takes videos, whether its light is on, and the zoom times ten.
+     */
+    fun buildR1CState(state: Int, value: Int, front: Boolean, video: Boolean = false, lamp: Boolean = false, zoom10: Int = 10): ByteArray =
+        head('C', 0x10, state, value and 0xFF, (if (front) 1 else 0) or (if (video) 2 else 0) or (if (lamp) 4 else 0), zoom10.coerceIn(0, 255), value shr 8)
+
+    /** R1J 0x10: a baseline JPEG in parts, which may be sent in any order; seq: another number for another picture. */
+    fun buildR1JParts(kind: Int, id: Int, seq: Int, jpeg: ByteArray): List<ByteArray> {
+        if (jpeg.isEmpty() || jpeg.size > PIC_MAX) return emptyList()
+        return (jpeg.indices step PIC_PART).map { at ->
+            head('J', 0x10, kind, id, seq, jpeg.size and 0xFF, jpeg.size shr 8, at and 0xFF, at shr 8) + jpeg.copyOfRange(at, minOf(at + PIC_PART, jpeg.size))
+        }
+    }
+
+    /** R1J 0x11: there is no such picture. */
+    fun buildR1JNone(kind: Int, id: Int): ByteArray = head('J', 0x11, kind, id)
+
+    /** R1J 0x14: the wallpaper goes. */
+    fun buildR1JNoWall(): ByteArray = head('J', 0x14, PIC_WALL)
+
+    /** R1E 0x10: an event of the calendar, in the order they start; none at all: total 0. */
+    fun buildR1E(i: Int, total: Int, e: Event?): ByteArray {
+        if (e == null) return head('E', 0x10, 0, 0)
+        val h = ByteBuffer.allocate(15).order(ByteOrder.LITTLE_ENDIAN).put(head('E', 0x10, i, total))
+            .putInt(e.start.toInt()).putInt(e.end.toInt()).put(((if (e.allDay) 1 else 0) or ((e.hue and 7) shl 4)).toByte()).array()
+        val title = truncateUtf8(plain(e.title).ifBlank { "Busy" }, 59)
+        return h + title + '|'.code.toByte() + truncateUtf8(plain(e.place), minOf(39, MSG_MAX - h.size - title.size - 1))
+    }
+
+    /** R1E 0x12: no events, and why: 1 this app may not read the calendar. */
+    fun buildR1EError(why: Int): ByteArray = head('E', 0x12, why)
+
+    /** R1M 0x14: a song found; none: total 0. */
+    fun buildR1MFound(i: Int, total: Int, title: String, artist: String): ByteArray {
+        val h = head('M', 0x14, i, total)
+        return if (total == 0) h else h + truncateUtf8("${plain(title)}|${plain(artist)}", MSG_MAX - h.size)
+    }
+
+    /** R1M 0x15: the player's name. */
+    fun buildR1MPlayer(name: String): ByteArray = head('M', 0x15) + truncateUtf8(plain(name), 23)
+
+    /** R1M 0x16: no search: 1 no internet, 2 the site. */
+    fun buildR1MNoSearch(why: Int): ByteArray = head('M', 0x16, why)
+
+    /** R1S 0x13: more about an app: its long description in parts, and how many pictures it has. */
+    fun buildR1SAbout(text: String, shots: Int): List<ByteArray> {
+        val parts = splitUtf8(String(truncateUtf8(text, 900), Charsets.UTF_8), MSG_MAX - 6)
+        return parts.mapIndexed { i, b -> head('S', 0x13, i, (if (i == parts.lastIndex) 1 else 0) or (shots.coerceIn(0, 15) shl 4)) + b }
+    }
+
+    private fun plain(s: String) = s.replace('|', ' ').replace('\n', ' ').trim()
 
     /** R1S 0x10: one app of the store's list; total 0: it has none. */
     fun buildR1SItem(i: Int, total: Int, flags: Int, kb: Int, id: String, name: String, about: String): ByteArray {

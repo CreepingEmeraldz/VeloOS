@@ -102,23 +102,6 @@ class R1ProtocolTest {
     }
 
     @Test
-    fun r1wWallpaperEncodesAndChunksWithinLimit() {
-        val pixels = IntArray(116 * 116) { 0xFF34A853.toInt() }
-        val rgb565 = R1Protocol.encodeRgb565(pixels)
-        assertEquals(116 * 116 * 2, rgb565.size)
-        val begin = R1Protocol.buildR1WBegin(116, 116)
-        assertEquals(8, begin.size)
-        val chunks = R1Protocol.buildR1WChunks(rgb565)
-        assertTrue(chunks.all { it.size <= R1Protocol.MSG_MAX })
-        val reassembled = ByteArray(rgb565.size)
-        for (pkt in chunks) {
-            val off = ByteBuffer.wrap(pkt, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            pkt.copyInto(reassembled, off, 8, pkt.size)
-        }
-        assertArrayEquals(rgb565, reassembled)
-    }
-
-    @Test
     fun figLinkBridgeWasmLinesAndAppParserWork() {
         val fake = ByteArray(300) { (it * 7 and 0xFF).toByte() }
         val begin = FigLinkBridge.buildAppBegin(fake.size, FigLinkBridge.crc32Value(fake), 42).toString(Charsets.US_ASCII)

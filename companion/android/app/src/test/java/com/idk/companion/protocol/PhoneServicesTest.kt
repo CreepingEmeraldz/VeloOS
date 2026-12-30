@@ -14,7 +14,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.zip.CRC32
 
-/** What the watch asks the phone for: the weather, the camera's picture, the store, a new firmware (core/companion.c). */
+/** What the watch asks the phone for: the weather, pictures, the calendar, songs, the faces, the store, a new firmware (core/companion.c). */
 class PhoneServicesTest {
     private fun u(b: ByteArray, at: Int) = b[at].toInt() and 0xFF
     private fun u32(b: ByteArray, at: Int) = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).getInt(at).toLong() and 0xFFFFFFFFL
@@ -76,73 +76,96 @@ class PhoneServicesTest {
 
     // ----- the camera -----
 
-    /** The watch's side (core/companion.c on_camera): what the messages make of what it shows. */
-    private fun show(messages: List<ByteArray>, glass: IntArray) {
-        fun px(v: Int): Int = ((v shr 11 and 31) shl 19) or ((v shr 5 and 63) shl 10) or ((v and 31) shl 3)
-        for (m in messages) {
-            assertTrue(m.size <= R1Protocol.MSG_MAX && kind(m) == "R1C")
-            if (u(m, 3) != 0x12) continue
-            val first = u(m, 5) or (u(m, 6) shl 8)
-            for (n in 0 until (m.size - 7) / 6) {
-                val at = 7 + 6 * n
-                val lo = u(m, at) or (u(m, at + 1) shl 8)
-                val hi = u(m, at + 2) or (u(m, at + 3) shl 8)
-                val bits = u(m, at + 4) or (u(m, at + 5) shl 8)
-                val x = (first + n) % 24 * 4
-                val y = (first + n) / 24 * 4
-                for (i in 0 until 16) glass[(y + i / 4) * 96 + x + i % 4] = px(if (bits shr i and 1 == 1) hi else lo)
-            }
+    @Test
+    fun aPictureGoesInPartsThatPutItTogether() {
+        val jpeg = ByteArray(700) { (it * 31).toByte() }
+        val parts = R1Protocol.buildR1JParts(R1Protocol.PIC_COVER, 0, 9, jpeg)
+        assertEquals(6, parts.size)
+        val out = ByteArray(700)
+        for (m in parts.shuffled()) { // core/companion.c takes them in any order
+            assertTrue(m.size <= R1Protocol.MSG_MAX && kind(m) == "R1J")
+            assertEquals(listOf(0x10, 2, 0, 9), listOf(u(m, 3), u(m, 4), u(m, 5), u(m, 6)))
+            assertEquals(700, u(m, 7) or (u(m, 8) shl 8))
+            m.copyOfRange(11, m.size).copyInto(out, u(m, 9) or (u(m, 10) shl 8))
         }
+        assertArrayEquals(jpeg, out)
+        assertTrue(R1Protocol.buildR1JParts(1, 0, 1, ByteArray(R1Protocol.PIC_MAX + 1)).isEmpty())
+        assertEquals(R1Protocol.R1JAsk(3, 7), R1Protocol.parseR1JAsk("R1J".toByteArray() + byteArrayOf(1, 3, 7)))
+        assertEquals(R1Protocol.R1JGot(5, 0, true), R1Protocol.parseR1JGot("R1J".toByteArray() + byteArrayOf(0x13, 5, 0, 1)))
+        assertNull(R1Protocol.parseR1JAsk("R1J".toByteArray() + byteArrayOf(1, 3)))
     }
 
     @Test
-    fun cameraSendsAPictureOnceAndThenWhatMoved() {
-        val px = IntArray(96 * 96) { if (it % 96 < 50) 0xF8FCF8 else 0x080408 }
-        val glass = IntArray(96 * 96)
-        val p = CameraPicture()
-        val whole = p.messages(px)
-        assertEquals(1 + 29 + 1, whole.size) // 576 blocks, 20 in a message
-        assertArrayEquals(byteArrayOf(24, 24), whole[0].copyOfRange(5, 7))
-        show(whole, glass)
-        assertArrayEquals(px, glass)
+    fun cameraSaysItsZoomAndALongVideo() {
+        val m = R1Protocol.buildR1CState(R1Protocol.CAM_RECORDING, 754, front = true, video = true, lamp = false, zoom10 = 20)
+        assertEquals(listOf(0x10, 7, 754 and 0xFF, 3, 20, 754 shr 8), (3..8).map { u(m, it) })
+    }
 
-        assertTrue(p.messages(px.copyOf()).isEmpty())
-        assertTrue("a sensor's grain isn't a picture", p.messages(IntArray(px.size) { px[it] xor 0x030303 }).isEmpty())
+    // ----- the calendar -----
 
-        val next = px.copyOf()
-        for (y in 40 until 44) for (x in 0 until 4) next[y * 96 + x] = 0
-        val some = p.messages(next)
-        assertEquals(3, some.size)
-        assertEquals(7 + 6, some[1].size)
-        show(some, glass)
-        assertArrayEquals(next, glass)
-        p.forget()
-        assertEquals(31, p.messages(next).size)
+    @Test
+    fun anEventFitsAndKeepsItsTimes() {
+        val e = R1Protocol.Event(1_767_128_400L, 1_767_132_000L, false, 5, "Team | plan " + "x".repeat(200), "Room")
+        val m = R1Protocol.buildR1E(2, 9, e)
+        assertTrue(m.size <= R1Protocol.MSG_MAX)
+        assertEquals(listOf(0x10, 2, 9), listOf(u(m, 3), u(m, 4), u(m, 5)))
+        assertEquals(e.start, u32(m, 6))
+        assertEquals(e.end, u32(m, 10))
+        assertEquals(5 shl 4, u(m, 14))
+        assertFalse(String(m, 15, m.size - 15, Charsets.UTF_8).substringBefore("x").contains("|"))
+        assertEquals(0, u(R1Protocol.buildR1E(0, 0, null), 5))
+        assertEquals(3, R1Protocol.parseR1E("R1E".toByteArray() + byteArrayOf(1, 3)))
+    }
+
+    // ----- songs by words -----
+
+    @Test
+    fun songsAreFoundOnce() {
+        val json = """{"resultCount":3,"results":[
+            {"trackName":"Tamally Maak","artistName":"Amr Diab","artworkUrl100":"https://a.example/x/100x100bb.jpg"},
+            {"trackName":"Tamally maak","artistName":"Amr Diab"},{"artistName":"nobody"}]}"""
+        val s = MusicSearch.parse(json)!!.single()
+        assertEquals("https://a.example/x/260x260bb.jpg", MusicSearch.art(s, 260))
+        assertNull(MusicSearch.parse("<html>"))
+        assertTrue(MusicSearch.url("عمرو & دياب", "EG", 8).endsWith("&country=EG&term=%D8%B9%D9%85%D8%B1%D9%88+%26+%D8%AF%D9%8A%D8%A7%D8%A8"))
+        assertEquals(R1Protocol.R1MCmd(9, 0, "amr diab"), R1Protocol.parseR1M("R1M".toByteArray() + byteArrayOf(9) + "amr diab".toByteArray()))
+        assertEquals(0, u(R1Protocol.buildR1MFound(0, 0, "", ""), 5))
+        assertTrue(R1Protocol.buildR1MFound(0, 1, "ع".repeat(90), "x").size <= R1Protocol.MSG_MAX)
+    }
+
+    // ----- the watch's faces -----
+
+    @Test
+    fun facesAreReadOnceTheyAreWhole() {
+        fun m(vararg h: Int, said: String) = "R1B".toByteArray() + ByteArray(h.size) { h[it].toByte() } + said.toByteArray()
+        val f = Faces()
+        assertNull(f.add(m(0x10, 0, 2, 1, 1, 3, 0, 2, 1, 0x88, 0x58, 0xF8, 0x90, 0xCD, 0xFF, said = "md|Modular|Classic,Minute ring,Accent")))
+        assertNull(f.add(m(0x11, 0, 0, 0x0C, said = "Left|sys.battery")))
+        assertNull(f.add(m(0x10, 1, 2, 2, 0, 0, 0, 0, 0, said = "@dial|Dial|")))
+        assertNull(f.add(m(0x12, 0, 2, 0x0C, said = "sys.battery|Battery")))
+        val s = f.add(m(0x12, 1, 2, 0x04, said = "sys.date|Date"))!!
+        assertEquals(listOf("Modular", "Dial"), s.faces.map { it.name })
+        val md = s.faces[0]
+        assertTrue(md.worn && !md.app && !md.hidden)
+        assertEquals(listOf("Classic", "Minute ring", "Accent"), md.styles)
+        assertEquals(listOf(0xFF8858F8.toInt(), 0xFF90CDFF.toInt()), md.colors)
+        assertEquals(Faces.Slot("Left", 0x0C, "sys.battery"), md.slots.single())
+        assertTrue(s.faces[1].app)
+        assertNull(f.add("R1B".toByteArray() + byteArrayOf(0x10, 0)))
+        assertEquals("R1B", kind(Faces.ask()))
+        val slot = Faces.slot("md", 2, "sys.date")
+        assertEquals(6, u(slot, 3)); assertEquals(2, u(slot, 4))
+        assertEquals("md|sys.date", String(slot, 5, slot.size - 5))
     }
 
     @Test
-    fun cameraPictureStandsUpright() {
-        // 192 × 96, the left third red, then green over blue; 8 bytes of padding a row
-        val w = 192
-        val h = 96
-        val stride = w * 4 + 8
-        val b = ByteBuffer.allocate(stride * h)
-        for (y in 0 until h) for (x in 0 until w) {
-            val c = if (x < 72) 0 else if (y < h / 2) 1 else 2
-            b.put(y * stride + x * 4 + c, 255.toByte())
-        }
-        fun at(p: IntArray, x: Int, y: Int) = p[y * 96 + x]
-        val red = 0xFF0000; val green = 0x00FF00; val blue = 0x0000FF
-        val same = CameraPicture.square(b, w, h, stride, 0, false)
-        assertEquals(red, at(same, 5, 50)); assertEquals(green, at(same, 90, 5)); assertEquals(blue, at(same, 90, 90))
-        val mirror = CameraPicture.square(b, w, h, stride, 0, true)
-        assertEquals(red, at(mirror, 90, 50)); assertEquals(green, at(mirror, 5, 5))
-        val right = CameraPicture.square(b, w, h, stride, 90, false) // turned clockwise: its left is now its top
-        assertEquals(red, at(right, 50, 5)); assertEquals(green, at(right, 90, 90)); assertEquals(blue, at(right, 5, 90))
-        val left = CameraPicture.square(b, w, h, stride, 270, false)
-        assertEquals(red, at(left, 50, 90)); assertEquals(green, at(left, 5, 5)); assertEquals(blue, at(left, 90, 5))
-        val over = CameraPicture.square(b, w, h, stride, 180, false)
-        assertEquals(red, at(over, 90, 50)); assertEquals(green, at(over, 5, 90))
+    fun aQuietRecordingIsMadeLouderAndASilentOneLeft() {
+        val quiet = ShortArray(16000) { (Math.sin(it * 0.17) * 300).toInt().toShort() }
+        val loud = ImaAdpcmDecoder.louder(quiet, 16000)
+        assertTrue(loud.maxOf { it.toInt() } in 3000..6000)
+        val none = ShortArray(16000) { (it % 3).toShort() }
+        assertArrayEquals(none, ImaAdpcmDecoder.louder(none, 16000))
+        assertTrue(ImaAdpcmDecoder.louder(ShortArray(16000) { if (it % 2 == 0) 32767 else -32768 }, 16000).all { it.toInt() in -32768..32767 })
     }
 
     // ----- the store -----
@@ -151,12 +174,17 @@ class PhoneServicesTest {
     fun storeReadsItsSite() {
         val sha = "ab".repeat(32)
         val json = """{"apps":[
-            {"id":"tally","name":"Tally","description":"Counts","author":"IDK","version":"1.2","versionCode":3,"sizeBytes":2049,"kind":"app","url":"/f/tally.wasm","sha256":"$sha"},
+            {"id":"tally","name":"Tally","description":"Counts","author":"IDK","version":"1.2","versionCode":3,"sizeBytes":2049,"kind":"app","url":"/f/tally.wasm","sha256":"$sha",
+             "seed":"8AD7A7","icon":"/icons/tally.png","shots":["/shots/tally.webp","/shots/tally-2.webp"],"about":"Taps, counted."},
             {"id":"Bad Id","url":"/x","sha256":"$sha"},
             {"id":"nosum","url":"/x"}]}"""
         val a = StoreSite.parseApps("https://store.example", json).single()
         assertEquals("https://store.example/f/tally.wasm", a.url)
         assertEquals(3L, a.versionCode)
+        assertEquals("https://store.example/icons/tally.png", a.icon)
+        assertEquals("https://store.example/shots/tally-2.webp", a.shots[1])
+        assertEquals("Taps, counted.", a.more)
+        assertEquals(0xFF8AD7A7.toInt(), a.seed)
         assertEquals(3, a.sizeKb)
         val fw = StoreSite.parseFirmware(
             "https://store.example",
@@ -180,8 +208,13 @@ class PhoneServicesTest {
         assertEquals(9, R1Protocol.buildR1SItem(0, 0, 0, 0, "", "", "").size)
         val up = R1Protocol.buildR1U(R1Protocol.UP_AVAILABLE, 0, "2.3", "one\ntwo|three")
         assertEquals("2.3|one two three", String(up, 6, up.size - 6, Charsets.UTF_8))
-        assertEquals("", R1Protocol.parseR1S("R1S".toByteArray() + byteArrayOf(1)))
-        assertEquals("tally", R1Protocol.parseR1S("R1S".toByteArray() + byteArrayOf(2) + "tally".toByteArray()))
+        assertEquals(R1Protocol.R1SAsk(""), R1Protocol.parseR1S("R1S".toByteArray() + byteArrayOf(1)))
+        assertEquals(R1Protocol.R1SAsk("tally"), R1Protocol.parseR1S("R1S".toByteArray() + byteArrayOf(2) + "tally".toByteArray()))
+        assertEquals(R1Protocol.R1SAsk("tally", true), R1Protocol.parseR1S("R1S".toByteArray() + byteArrayOf(3) + "tally".toByteArray()))
+        val more = R1Protocol.buildR1SAbout("é".repeat(300), 3)
+        assertTrue(more.size > 1 && more.all { it.size <= R1Protocol.MSG_MAX })
+        assertEquals(3 shl 4, u(more[0], 5)); assertEquals((3 shl 4) or 1, u(more.last(), 5))
+        assertEquals("é".repeat(300), more.joinToString("") { String(it, 6, it.size - 6, Charsets.UTF_8) })
         assertEquals(R1Protocol.R1CCmd(2, 10), R1Protocol.parseR1C("R1C".toByteArray() + byteArrayOf(2, 10)))
         assertEquals(2, R1Protocol.parseR1U("R1U".toByteArray() + byteArrayOf(2)))
     }
@@ -252,5 +285,15 @@ class PhoneServicesTest {
         ByteBuffer.wrap(other).order(ByteOrder.LITTLE_ENDIAN).putInt(4, head(other))
         assertFalse("another watch's", good(other))
         assertFalse(good(ByteArray(100)))
+    }
+
+    @Test
+    fun claudeUsageForTheWatch() {
+        val ours = """{"five_hour":{"used_percentage":42,"resets_at":1000900},"seven_day":{"used_percentage":63.7,"resets_at":1300000},"at":999880}"""
+        assertEquals("42 900 63 300000 120", ClaudeUsage.forWatch(ours, 1_000_000))
+        // over already: it starts again at nothing; one of them only; a time in words
+        assertEquals("0 0 -1 0 0", ClaudeUsage.forWatch("""{"five_hour":{"utilization":80,"resets_at":"1970-01-01T00:00:10Z"}}""", 1_000_000))
+        for (bad in listOf("", "[]", "{}", """{"five_hour":null}""")) assertTrue(bad, runCatching { ClaudeUsage.forWatch(bad, 5) }.exceptionOrNull() is ClaudeUsage.NoUsage)
+        assertTrue(runCatching { ClaudeUsage.ask("http://plain.example/x") }.exceptionOrNull() is ClaudeUsage.NoUsage)
     }
 }
