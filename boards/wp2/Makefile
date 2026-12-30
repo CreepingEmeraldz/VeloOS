@@ -38,6 +38,11 @@ CFLAGS += -Dgfx_trunc=1
 CFLAGS += $(if $(SPAN_PROF),-DFIG_SPAN_PROF)
 # the text layers' cache: 256 KB on WP2 to preserve contiguous PSRAM for WAMR linear memory and avoid OOM
 CFLAGS += -D'TEXT_LAYER_BUDGET=(256 * 1024)'
+# the log ring: 24 KB of the 2.7 MB (figOS's 64 elsewhere)
+CFLAGS += -D'LOGRING_SIZE=(24 * 1024)'
+# the image's version code (firmware/build --version-code): Settings > About shows it, and the phone reads it (R1H 12) to
+# know whether the store has a newer one. 0: not given
+FIGOS_BUILD ?= 0
 # Wear OS-style neutral surfaces on black (core/theme.c): charcoal #0F1A21 and slate #20272C cards and pills
 CFLAGS += -DFIG_WEAR_SURFACES=1
 
@@ -49,10 +54,11 @@ OS_SRCS = core/gfx.c core/imu.c core/watch.c core/companion.c core/place.c core/
           ui/text_edit.c ui/textview.c ui/link_status.c ui/loading.c ui/phone_ui.c ui/menu.c ui/top_bar.c ui/app_icon.c \
           sys/nav.c sys/rotary.c sys/leds.c sys/os.c sys/home.c sys/qs.c sys/settings_app.c sys/clock.c sys/datetime_ui.c \
           sys/notify.c sys/voice_ui.c sys/power.c sys/launcher.c sys/tour.c sys/face.c sys/settings_icon.c sys/perm.c sys/recovery.c \
-          sys/recovery_ui.c sys/storage_ui.c sys/recents_ui.c sys/store_api.c sys/fig_err.c sys/wasm_apps.c \
+          sys/recovery_ui.c sys/storage_ui.c sys/recents_ui.c sys/usage.c sys/charge.c sys/health_set.c ui/health_menu.c sys/store_api.c sys/fig_err.c sys/wasm_apps.c \
           core/recstore.c core/store.c core/logring.c core/hwinfo.c core/cdinfo.c
-# the apps that need nothing the watch lacks (Weather and Controller need the network, Lamp the LEDs)
-APPS = timer level notes flashlight heart activity stress oxygen sleep media dialer workout
+# the apps that need nothing the watch lacks (Controller and apps/weather need Wi-Fi, Lamp the LEDs; forecast has the
+# phone's weather)
+APPS = timer level memo flashlight heart activity stress oxygen sleep media dialer workout forecast storage camera shop
 APP_DIRS = $(addprefix $(FIGOS)/apps/,$(APPS))
 APP_SRCS = $(foreach d,$(APP_DIRS),$(wildcard $(d)/*.c))
 PLATFORM_SRCS = $(wildcard $(CURDIR)/*.c)
@@ -116,6 +122,11 @@ HDRS = $(wildcard $(OS)/*/*.h) $(foreach d,$(APP_DIRS),$(wildcard $(d)/*.h))
 $(OUT)/os/%.o: %.c $(HDRS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c $< -o $@
+$(OUT)/build.stamp: FORCE
+	@mkdir -p $(@D)
+	@echo $(FIGOS_BUILD) | cmp -s - $@ || echo $(FIGOS_BUILD) > $@
+$(OUT)/os/settings_app.o $(OUT)/platform/board.o: $(OUT)/build.stamp
+$(OUT)/os/settings_app.o $(OUT)/platform/board.o: CFLAGS += -DFIG_FW_BUILD=$(FIGOS_BUILD)
 $(OUT)/apps/%.o: $(FIGOS)/apps/%.c $(HDRS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -136,4 +147,5 @@ $(OUT)/wamr/wamr_wp2.o: $(CURDIR)/wamr/wamr_wp2.c $(CURDIR)/wamr/platform_intern
 	$(CC) $(ARCH) $(WAMR_CFLAGS) -I$(FIGOS)/tools/host/stubs -c $< -o $@
 clean:
 	rm -rf $(OUT)
-.PHONY: all clean
+FORCE:
+.PHONY: all clean FORCE

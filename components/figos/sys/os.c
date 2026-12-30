@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <time.h>
 
+#include "usage.h"
+#include "charge.h"
+#include "health_set.h"
 #include "fig_os.h"
 #include "fig_hw.h"
 #include "sem.h"
@@ -196,6 +199,7 @@ static int lockLook;
 static void lock(double tn)
 {
     if (locked) return;
+    { extern void fig__nav_leaving(void); fig__nav_leaving(); fig__nav_dark = true; }   // (it wakes on the face: the app is left)
     // whatever a finger was doing is dropped (no tap fires on wake); apps stop what shouldn't go on unseen
     fig_nav_touch_cancel(); fig_dialog_touch_cancel(); fig_notify_touch_cancel();
     for (int i = 0; i < napps; i++) if (apps[i]->on_lock) { const void *b = fig__blame_push(apps[i]); apps[i]->on_lock(); fig__blame_pop(b); }
@@ -219,6 +223,7 @@ static void lock(double tn)
 /// An app was left, or another opened: the text only it drew goes back to the heap. It stayed before, on top of what the
 /// next screen drew, so leaving an app took more memory than staying in it. (Installed apps: IDLE_UNLOAD_S, wasm_apps.c;
 /// the transition's picture: nav.c; an app's own buffers: the app, when its screens are gone.)
+static bool memAgain;                     // (a layer of the system's went: its text too)
 static void memory_step(double fn)
 {
     static const void *front;
@@ -227,7 +232,7 @@ static void memory_step(double fn)
     static const char system;             // (Settings, the launcher: screens of no app)
     const void *fg = fig_app_foreground();
     if (!fg && fig_nav_depth() > 1) fg = &system;
-    if (fg != front) { front = fg; at = fn + 0.3; stage = 1; }
+    if (fg != front || memAgain) { memAgain = false; front = fg; at = fn + 0.3; stage = 1; }
     if (!stage || fig_nav_moving() || fig_dialog_any() || fn < at) return;
     size_t freed = text_trim();
     at = fn + 0.3;
@@ -255,6 +260,7 @@ static void wake(double tn)
     // dialogs and menus put away, the stack down to its root (the face, or the app made the face) at once, no motion
     fig_dialogs_close_now();
     fig_nav_jump(NULL);
+    fig__nav_dark = false;
     fig__home_reset();
     gfx_invalidate();
     wokeAt = tn;
@@ -418,7 +424,7 @@ static void screen_timer(double tn, bool input)
     if (glance && after > GLANCE_S) after = GLANCE_S;
     extern int link_pair_state_i(void);
     extern bool fig__wifi_keep_on(void);
-    bool exempt = after <= 0 || fig_tour_on() || fig_mic_live() || audio_recording() || audio_speaking()   // (speaking: a spoken reply playing)
+    bool exempt = after <= 0 || fig_tour_on() || fig__charge_on() || fig_mic_live() || audio_recording() || audio_speaking()   // (speaking: a spoken reply playing)
                   || cp_waiting()                   // a clip on its way to the phone, Gemini's answer, an SOS
                   || link_pair_state_i() >= 1       // a pairing window open (a code to compare, a choice): locking would cancel it
                   || fig__wifi_keep_on();           // the hotspot's screen (its password on it; sys/wifi_ui.c)
@@ -459,9 +465,12 @@ static void buttons(double tn)
         top.was = t; bot.was = b;
         return;
     }
+    // (the charging motion goes with any press, which is used up, as the lock does)
+    const bool cover = locked || fig__charge_on();
+    if (((board_top() && !top.was) || (board_bottom() && !bot.was)) && fig__charge_on()) fig__charge_end(true);
     // top
     bool on = board_top();
-    if (on && !top.was) { top.t0 = tn; top.held = top.taken = top.power = false; top.used = locked; if (locked) wake(tn); }
+    if (on && !top.was) { top.t0 = tn; top.held = top.taken = top.power = false; top.used = cover; if (locked) wake(tn); }
     if (on && !top.used && !top.held && tn - top.t0 >= TOP_HOLD) { top.held = true; top.taken = top_hold_to_app(FIG_HOLD_DOWN); }
     // a knob's long press (its board has no reachable bottom button: the CrowPanel's BOOT is on its back): the power
     // menu, when the app in front didn't take the hold
@@ -486,8 +495,9 @@ static void buttons(double tn)
     on = board_bottom();
     if (on && !bot.was) {
         recovery_press(esp_timer_get_time() / 1e6);    // five presses in the first 10 s after boot: safe mode (recovery.h)
-        bot.t0 = tn; bot.held = false; bot.used = locked;
+        bot.t0 = tn; bot.held = false; bot.used = cover;
         if (locked) { wake(tn); bot.presses = 0; }
+        else if (cover) bot.presses = 0;
         else if (bot.presses == 1 && tn - bot.up <= DOUBLE_WINDOW) {           // the second press: the screen off now
             bot.presses = 0; bot.used = true;
             lock(tn);
@@ -629,6 +639,7 @@ static void dev_requests(double tn)
 
 static void draw_all(void)
 {
+    if (fig__charge_on()) { if (!fig__nav_still_only) fig__charge_draw(); return; }     // (nothing else is under it)
     fig_xf_t pf;
     float pa, pt;
     fig_dialog_parent(&pf, &pa, &pt);
@@ -665,6 +676,7 @@ static int moving_parts_now(int b[][4], int max)
 {
     extern int fig__nav_moving_boxes(int b[][4], int max);
     int one[4];
+    if (fig__charge_on()) return fig__charge_boxes(b, max);
     if (fig_menu_up() || !fig_nav_top()->moving_boxes) return moving_part_now(one) ? (memcpy(b[0], one, sizeof one), 1) : 0;
     if (fig_notify_showing() || fig_tour_on() || fig__menu_parent_alpha() < 1) return 0;
     fig_xf_t pf; float pa, pt;
@@ -800,7 +812,7 @@ static void frame(float dt, double tn)
     if (on && !was_on) { extern volatile int64_t gfx_mark_t0; gfx_mark_t0 = esp_timer_get_time(); }   // touch-to-photon: this frame's send is timed
     was_on = on;
     phase = "input";
-    bool taken = locked || fig_tour_touch(on, px, py) || fig_notify_touch(on, px, py) || fig_dialog_touch(on, px, py, tn) ||
+    bool taken = locked || fig__charge_touch(on) || fig_tour_touch(on, px, py) || fig_notify_touch(on, px, py) || fig_dialog_touch(on, px, py, tn) ||
                  fig__menu_touch(on, px, py, tn);
     if (taken && !locked) fig_nav_touch_cancel();                       // a layer over the screens took the finger: its gesture ends
     if (!taken) {
@@ -823,7 +835,18 @@ static void frame(float dt, double tn)
     phase = "services";
     { extern void fig__clock_step(void); fig__clock_step(); }   // SNTP's word, the last known time (sys/clock.c)
     fig__imu_frame(fig_now());                     // the IMU's readings for the apps that started it (imu.h)
-    { extern void fig__watch_frame(double now); fig__watch_frame(fig_now()); }   // heart rate, GPS (core/watch.c)
+    { extern void fig__watch_frame(double now); fig__watch_frame(fig_now()); fig__health_frame(fig_now()); }   // heart rate, GPS (core/watch.c)
+    {   // on the charger: the screen comes on, the charging motion plays (sys/charge.c), and it goes off again if it was off
+        const bool plays = fig__charge_on();
+        const int c = fig__charge_step(fig_now(), locked);
+        if (c > 0 && !fig_dialog_any() && !fig_notify_showing() && !fig_tour_on() && !fig_mic_live() && !cp_waiting() && !fig_safe_mode()) {
+            const bool dark = locked;
+            if (locked) wake(tn);
+            fig__charge_start(fig_now(), dark);
+        }
+        if (plays && !fig__charge_on()) memAgain = true;
+        if (c < 0) lock(tn);
+    }
     fig__http_frame();                             // finished HTTPS requests: their callbacks, here on the frame loop (http.h)
     fig__link_frame();                             // figOS Link: its events, the apps' callbacks, which sessions to hold (fig_link.h)
     { extern void fig__wifi_frame(void); fig__wifi_frame(); }   // Wi-Fi: a joined network saved, the hotspot (sys/wifi_ui.c)
@@ -861,6 +884,7 @@ static void frame(float dt, double tn)
     }
     skippedLast = false;
     { extern void fig__leds_step(float dt); fig__leds_step(locked && dt > 0.1f ? 0.1f : dt); }   // the lights (leds.c)
+    fig__usage_step(!locked ? FIG_USE_ON : lockLook == 2 || board_ambient() ? FIG_USE_AOD : FIG_USE_DARK);
     // an always-on display: the ambient face (the time and date, dim) once a minute
     if (locked && (lockLook == 2 || board_ambient())) {
         long m = (long)(time(NULL) / 60);
@@ -913,7 +937,22 @@ static void frame(float dt, double tn)
         stillHash = h; stillValid = !dirty;
     } else stillValid = false;
     int rr, rb[4];
+    static uint32_t ringHash;
+    static bool ringShown;                           // the last frame was the ring's, and this is its hash
+    const bool ringWas = ringShown;
+    ringShown = false;
     if (retained && fig__face_ring(&rr, rb) && !fig_mic_live()) {   // a face's ring: drawn alone over the rest (face.c)
+        // (standing between two steps: nothing is drawn or sent, as for any other face)
+        phase = "probe (the face's ring)";
+        gfx_probe_begin();
+        fig__face_ring_only = true;
+        draw_all();
+        fig__face_ring_only = false;
+        bool dirty;
+        const uint32_t h = gfx_probe_hash(&dirty);
+        ringShown = !dirty;
+        if (ringWas && !dirty && h == ringHash) { gfx_skip(); skippedLast = true; return; }
+        ringHash = h;
         phase = "begin (waiting for the frame to be sent)";
         gfx_ring_next(rr, rb);
         gfx_begin();
@@ -1044,10 +1083,18 @@ static double next_due(double fn)
     double log = pm_log_due() / 1e6 - t0;                      // the power log's minute (µs since boot → fig_now)
     if (log < due) due = log;
     if (fig_tour_on()) due = fmin(due, fn + 0.05);
+    if (fig__health_due() < due) due = fig__health_due();      // limits and times it watches
     if (cp_waiting()) due = fmin(due, fn + 0.25);              // an answer from the phone: its messages and its time limit
     if (locked && (lockLook == 2 || board_ambient())) due = fmin(due, fn + 60 - (double)(time(NULL) % 60) + 0.05);   // the ambient minute
     { extern bool fig__leds_busy(void); if (fig__leds_busy()) due = fmin(due, fn + 0.05); }   // the lights breathing or ringing              // the tour's lock step counts the time it's been off
     return due;
+}
+
+/// (boards/wp2, whose loop waits in host_pace) ms till the next thing due with the screen off, at most cap.
+int fig__due_ms(int cap)
+{
+    double fn = fig_now(), d = next_due(fn) - fn;
+    return d * 1000 < 20 ? 20 : d * 1000 > cap ? cap : (int)(d * 1000) + 1;
 }
 
 /// Wait with the screen off: until a button or a touch (GPIO wake sources), an event for the loop (pm_kick: Link, the

@@ -91,8 +91,13 @@ repository is Apache-2.0 (NOTICE).
   6 KiB ring (out) and from an 8 KiB one (in), in `wp2_input_poll`, which waits 10 ms at most while sound plays or the
   mic records. A track or recorder holds a wake lock while it lives; a stock popup (a call, an alarm) closes both and
   drops what waits; the track closes 1.5 s after the last sound. Sounds play but the click and the armed tick, which
-  stay the motor's. Whether the recorder gives one channel or two is told by its rate (one second in); channel 0 is
-  kept. Not yet heard or recorded on a watch.
+  stay the motor's. The mic (`boards/wp2/mic.h`): a watch's recorder gives two channels at 63,000 B/s, channel 0 quiet
+  speech (peaks 3,500…4,500), the emulator's one. Which it is shows in the rate, counted in 400 ms windows all through
+  the recording (a recorder that starts late, or a lost window, once made two channels pass for one: a clip at half its
+  speed). The meter adds 14 dB, the clip is brought to −20 dBFS (12× at most). The speaker's track is closed before the
+  recorder is made (they were never measured together), so a start is felt, not heard. A recorder that is refused, or
+  gives nothing for a second, is made again, three times; then the screen says so. Each clip leaves one line in the
+  companion's log: `@MIC clip: 4631 ms, 2 ch, 63200 B/s, gain 5.6, try 1`. Tested with a played recorder, not yet on a watch.
 - **Idle.** A frame that sent nothing, with no finger down, no button held and the motor off, lets figOS's thread wait
   up to 1 s for input (`host_pace` in boards/wp2 board.c), so a still screen leaves the CPU to the stock (BLE, flash).
   Something that changes with time alone shows up to 1 s late. `FIGOS_LOG=1` builds log the thread's busy share every

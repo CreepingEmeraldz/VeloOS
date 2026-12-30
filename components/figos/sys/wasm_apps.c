@@ -111,6 +111,7 @@ typedef struct {
     char provId[FIG_WASM_ID_MAX + 8];
     fig_list_t *list;                      // its list (fig_list; PSRAM), or NULL
     int imu;                               // its hold of the motion sensor + 1 (0: none), only while its screen shows
+    uint16_t kb;                           // what its runtime took of the heap when it was loaded (recent apps)
     bool loadReq;                          // load it when its screen has gone (an update of an app with background work)
     uint32_t nCall[NX], usMax[NX];         // each callback's time, for `app stats ID` (measured on the board)
     uint64_t usSum[NX];
@@ -1293,10 +1294,13 @@ static void make_room(void)
 }
 static bool load_room(slot_t *s)
 {
-    if (!s->inst) make_room();   // proactively reclaim idle WASM + text cache before allocating module & linear memory
-    if (load(s) || !s->noMem) return s->inst != NULL;
-    make_room();
-    return load(s);
+    bool was = s->inst != NULL;
+    if (!was) make_room();       // proactively reclaim idle WASM + text cache before allocating module & linear memory
+    board_mem_stats_t a = { 0 }, b = { 0 };
+    board_mem_stats(&a);
+    if (!load(s) && s->noMem) { make_room(); board_mem_stats(&a); load(s); }
+    if (!was && s->inst) { board_mem_stats(&b); s->kb = (uint16_t)(a.free_kb > b.free_kb ? a.free_kb - b.free_kb : 0); }
+    return s->inst != NULL;
 }
 
 // ----- the list: manifests at boot, the sweep -----
@@ -1588,6 +1592,7 @@ int fig__wasm_loaded_count(void)
     for (int i = 0; S && i < FIG_WASM_MAX; i++) if (S[i].used && S[i].inst) k++;
     return k;
 }
+int fig__wasm_kb(const fig_app_t *a) { const slot_t *s = fig__wasm_is(a) ? slot_find(a->id) : NULL; return s && s->inst ? s->kb : 0; }
 bool fig__wasm_unload_id(const char *id)
 {
     slot_t *s = slot_find(id ? id : "");
@@ -1599,7 +1604,9 @@ int fig__wasm_unload_all_idle(void)
 {
     int k = 0;
     for (int i = 0; S && i < FIG_WASM_MAX; i++) {
-        if (S[i].used && S[i].inst && !fig_nav_on_stack(&S[i].scr)) {
+        // (not the face that shows, nor one with something running: its chip is on the face)
+        if (S[i].used && S[i].inst && !S[i].ongoing && fig_face_app() != &S[i].app && !(S[i].drewAt && fig_now() - S[i].drewAt <= 1)
+            && !fig_nav_on_stack(&S[i].scr)) {
             unload(&S[i]);
             k++;
         }

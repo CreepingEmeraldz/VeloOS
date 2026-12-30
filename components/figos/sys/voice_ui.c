@@ -31,6 +31,8 @@
 #define REPLY_CAP_S 20.0f
 #define SILENCE_S 1.5f                   // a question ends when this much follows it
 #define NOTHING_S 7.0f                   // nobody spoke
+#define SPOKE_S 0.25f                    // words, by the meter
+#define OVER 0.2f                        // … this much over the room's own level
 
 enum { ASK, REPLY, TEXT };
 enum { LISTEN, WAIT, ANSWER, WRONG };
@@ -78,7 +80,7 @@ static void send_clip(void)
 {
     size_t n = 0;
     const int16_t *pcm = audio_rec_stop(&n);
-    if (!fig__mic_speech_in(pcm, n)) { wrong(CP_ERR_NO_SPEECH); return; }
+    if (V->spoke < SPOKE_S && !fig__mic_speech_in(pcm, n)) { wrong(CP_ERR_NO_SPEECH); return; }     // (the meter heard words: a quiet voice goes too)
     V->stage = WAIT;
     cp_reply_voice(V->what == ASK ? CP_ASK : V->key, pcm, n);      // (a failure shows in its state, below)
     fig_sfx(FIG_SFX_CLICK);
@@ -106,10 +108,11 @@ static void answer(const cp_ask_t *a)
 
 static void step_listen(float dt)
 {
+    if (!audio_recording()) { wrong(CP_ERR_MIC); return; }          // (the board gave the mic up)
     float l = audio_level();
     l = l < 0 ? 0 : l;
     if (l < V->floor) V->floor = l; else V->floor += (l - V->floor) * dt * 0.1f;        // the room's own level, followed slowly
-    if (l > V->floor + 0.15f) { V->spoke += dt; V->quiet = 0; } else V->quiet += dt;
+    if (l > V->floor + OVER) { V->spoke += dt; V->quiet = 0; } else V->quiet += dt;
     V->barAt += dt;
     while (V->barAt >= 0.06f) {          // each level runs outward from the middle
         V->barAt -= 0.06f;
@@ -120,7 +123,7 @@ static void step_listen(float dt)
     float t = (float)(fig_now() - V->t0);
     V->secs = (int)t;
     if (t >= (V->what == ASK ? ASK_CAP_S : REPLY_CAP_S)) send_clip();
-    else if (V->what == ASK && V->spoke > 0.25f && V->quiet > SILENCE_S) send_clip();
+    else if (V->what == ASK && V->spoke > SPOKE_S && V->quiet > SILENCE_S) send_clip();
     else if (V->spoke < 0.1f && t > NOTHING_S) { mic_off(); wrong(CP_ERR_NO_SPEECH); }
 }
 

@@ -32,7 +32,7 @@ static int mode;
 static int active_idx;
 static int req_id;
 static float wait_s;
-static float scroll_y;
+static float scroll_y, resp_h;   // resp_h: how tall the answer is, as last drawn
 static char resp[RESP_CAP];
 static int resp_len;
 static char err_msg[64];
@@ -42,6 +42,13 @@ static void set_str(char *dst, int cap, const char *src)
     int i = 0;
     while (src[i] && i < cap - 1) { dst[i] = src[i]; i++; }
     dst[i] = 0;
+}
+
+static void scroll_to_text(void)   // the answer's end stops above the button
+{
+    float least = 330 - 114 - resp_h;
+    if (scroll_y < least) scroll_y = least;
+    if (scroll_y > 0) scroll_y = 0;
 }
 
 static void show_list(void)
@@ -112,7 +119,7 @@ FIG_EXPORT(list_row) void list_row(int i, float w, float h, float r, int pressed
                    pressed ? FIG_C_SURFACE_CONTAINER_HIGH : FIG_C_SURFACE_CONTAINER, 1);
     fig_icon(FIG_I_BOLT, 44, h * 0.5f, 28, FIG_C_PRIMARY, 1);
     const char *lbl = LABELS[idx];
-    fig_text(FIG_T_TITLE_SMALL, lbl, fig_strlen(lbl), 78, h * 0.5f, FIG_ALIGN_MIDDLE, FIG_C_ON_SURFACE, 1);
+    fig_text(FIG_T_TITLE_SMALL, lbl, fig_strlen(lbl), 78 + 0.5f * fig_text_width(FIG_T_TITLE_SMALL, lbl, fig_strlen(lbl)), h * 0.5f, FIG_ALIGN_MIDDLE, FIG_C_ON_SURFACE, 1);
 }
 
 FIG_EXPORT(list_tap) void list_tap(int i)
@@ -135,8 +142,7 @@ FIG_EXPORT(rotary) int rotary(int detents)
 {
     if (mode != M_DONE) return 0;
     scroll_y -= detents * 36.0f;
-    if (scroll_y > 0) scroll_y = 0;
-    if (scroll_y < -420.0f) scroll_y = -420.0f;
+    scroll_to_text();
     return 1;
 }
 
@@ -145,8 +151,7 @@ FIG_EXPORT(drag) int drag(int phase, int axis, float dx, float dy, float v)
     (void)phase; (void)dx; (void)v;
     if (mode != M_DONE || axis != 1) return 0;
     scroll_y += dy * 0.15f;
-    if (scroll_y > 0) scroll_y = 0;
-    if (scroll_y < -420.0f) scroll_y = -420.0f;
+    scroll_to_text();
     return 1;
 }
 
@@ -193,7 +198,8 @@ FIG_EXPORT(draw) void draw(void)
 {
     if (mode == M_LIST) return;   // OS renders fig_list
     const char *title = LABELS[active_idx];
-    fig_text(FIG_T_TITLE_SMALL, title, fig_strlen(title), 233, 66, FIG_ALIGN_CENTER, FIG_C_PRIMARY, 1);
+    float gone = -scroll_y / 24;   // the title leaves as the answer comes up under it
+    if (gone < 1) fig_text(FIG_T_TITLE_SMALL, title, fig_strlen(title), 233, 66 + scroll_y, FIG_ALIGN_CENTER, FIG_C_PRIMARY, 1 - gone);
     if (mode == M_WAIT) {
         fig_text(FIG_T_BODY_LARGE, FIG_S("Thinking\xE2\x80\xA6"), 233, 210, FIG_ALIGN_MIDDLE, FIG_C_ON_SURFACE_VARIANT, 1);
         return;
@@ -203,6 +209,6 @@ FIG_EXPORT(draw) void draw(void)
                      58, 160, 350, 5, FIG_ALIGN_CENTER, FIG_C_ERROR, 1);
         return;
     }
-    fig_text_box(FIG_T_BODY_MEDIUM, resp, resp_len,
+    resp_h = fig_text_box(FIG_T_BODY_MEDIUM, resp, resp_len,
                  52, 114 + scroll_y, 362, 16, FIG_ALIGN_LEFT, FIG_C_ON_SURFACE, 1);
 }

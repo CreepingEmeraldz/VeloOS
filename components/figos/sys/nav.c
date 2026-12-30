@@ -1,5 +1,6 @@
 #include "fig_os.h"
 #include "nav.h"
+#include "charge.h"
 #include "recovery.h"
 
 #include <math.h>
@@ -66,6 +67,30 @@ const char *fig__nav_transition(void)
 bool fig_nav_showing(const fig_screen_t *s) { return T.k == T_NONE && depth && fig_nav_top() == s; }
 bool fig_nav_on_stack(const fig_screen_t *s) { for (int i = 0; i < depth; i++) if (stack[i].s == s) return true; return false; }
 
+#define HELD 24
+static struct { void **pp; const fig_screen_t *s; } *held;           // [HELD]
+bool fig__screen_mem(void *pp, size_t n, const fig_screen_t *s)
+{
+    void **p = pp;
+    if (!held) held = heap_caps_calloc(HELD, sizeof *held, MALLOC_CAP_SPIRAM);
+    if (!*p && held) *p = heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM);
+    for (int i = 0; *p && i < HELD; i++) {
+        if (held[i].pp == p && held[i].s == s) break;
+        if (!held[i].pp) { held[i].pp = p; held[i].s = s; break; }     // (none left: it stays, as all of them did before)
+    }
+    return *p != NULL;
+}
+static void screen_mem_step(void)
+{
+    if (!held || fig_nav_moving() || fig_dialog_any()) return;
+    for (int i = 0; i < HELD && held[i].pp; i++) {
+        if (!*held[i].pp) continue;
+        bool up = false;
+        for (int j = 0; j < HELD; j++) up |= held[j].pp == held[i].pp && fig_nav_on_stack(held[j].s);
+        if (!up) { heap_caps_free(*held[i].pp); *held[i].pp = NULL; }
+    }
+}
+
 void nav_init(const fig_screen_t *root)
 {
     depth = 1; stack[0].s = root; stack[0].how = FIG_ENTER_PUSH; stack[0].sa = 0;
@@ -91,6 +116,7 @@ static void enter(const fig_screen_t *s, fig_enter_t how)
 static const fig_screen_t *snapS;
 static bool snapNo;                      // no memory for the picture in this transition: not asked for on each of its frames
 static void finish(void) { T.k = T_NONE; T.interactive = false; snapS = NULL; snapNo = false; gfx_snap_release(); }
+static void leaving(const fig_app_t *to);
 static void touch_drop(void);         // (gestures, below) a finger's gesture ends where it is: the stack is changing
 
 // ----- screens change only on the frame loop -----
@@ -162,6 +188,7 @@ void fig_nav_push(const fig_screen_t *s, fig_enter_t how)
     if (how == FIG_ENTER_PUSH && openR > 0) how = FIG_ENTER_OPEN;
     if (how == FIG_ENTER_OPEN && openR <= 0) how = FIG_ENTER_PUSH;
     const fig_screen_t *prev = fig_nav_top();
+    if (s && !s->app) leaving(NULL);
     enter(s, how);
     if (s && s->app) { extern void fig__recent_note(const fig_app_t *); fig__recent_note(s->app); }
     stack[depth - 1].ox = openX; stack[depth - 1].oy = openY; stack[depth - 1].or_ = openR;
@@ -184,8 +211,20 @@ void fig_nav_push(const fig_screen_t *s, fig_enter_t how)
     }
 }
 
+/// An app is about to be left for something that isn't its own: how it looks now is kept for the recents.
+static void draw(const fig_screen_t *s, fig_xf_t f, float a);
+bool fig__nav_dark;                      // (os.c: the screen went off over it, and what the panel shows isn't it)
+static void leaving(const fig_app_t *to)
+{
+    extern void fig__recent_look(const fig_app_t *app, const fig_screen_t *s);
+    if (T.k != T_NONE || depth < 2 || fig__nav_dark || fig__charge_on()) return;
+    const fig_screen_t *s = fig_nav_top();
+    if (s->app && s->app != to) fig__recent_look(s->app, s);
+}
+void fig__nav_leaving(void) { leaving(NULL); }
 static void start_out(bool tween)
 {
+    leaving(stack[depth - 2].s->app);
     fig_enter_t how = stack[depth - 1].how;
     T.a = fig_nav_top(); T.b = stack[depth - 2].s; T.interactive = false;
     T.k = how == FIG_ENTER_SHEET ? T_SHEET_OUT : how == FIG_ENTER_RISE ? T_RISE_OUT : how == FIG_ENTER_OPEN ? T_OPEN_OUT : T_POP;
@@ -233,6 +272,7 @@ void fig_nav_settle(void) { settle(); }
 void fig_nav_home(void)
 {
     if (wrong_task("fig_nav_home", (defer_t){ .op = D_HOME })) return;
+    leaving(NULL);
     touch_drop();
     settle();
     if (depth < 2) return;
@@ -244,6 +284,7 @@ void fig_nav_home(void)
 void fig_nav_launcher(void)
 {
     if (wrong_task("fig_nav_launcher", (defer_t){ .op = D_LAUNCHER })) return;
+    leaving(NULL);
     touch_drop();
     settle();
     if (!depth) return;
@@ -263,6 +304,7 @@ void fig_nav_launcher(void)
 void fig_nav_jump(const fig_screen_t *s)
 {
     if (wrong_task("fig_nav_jump", (defer_t){ .op = D_JUMP, .s = s })) return;
+    leaving(s ? s->app : NULL);
     touch_drop();
     finish();
     depth = 1;
@@ -803,6 +845,14 @@ static const fig_xf_t *outer;          // nav_draw's f
 static float outerA;
 // what each screen's drawing took this frame (gfx logs it with a slow frame); in PSRAM (internal RAM is the scarce kind)
 char *nav_prof;
+static void draw(const fig_screen_t *s, fig_xf_t f, float a);
+/// s as it is, into the frame that is on now (between frames: gfx_snap_begin's).
+void fig__nav_picture(const fig_screen_t *s)
+{
+    static const fig_xf_t ID = { 1, 0, 0 };
+    outer = &ID; outerA = 1;
+    draw(s, ID, 1);
+}
 static void draw(const fig_screen_t *s, fig_xf_t f, float a)
 {
     a *= outerA;
@@ -1034,6 +1084,7 @@ void nav_step(float dt)
         CALL(T.b, step, dt);                                     // push: b comes in; out: b is the one under
     } else { CALL(T.a, step, dt); CALL(T.b, step, dt); }
     sa_step(dt);
+    screen_mem_step();
 }
 
 bool fig__nav_still_only;

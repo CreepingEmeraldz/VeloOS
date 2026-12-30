@@ -1,0 +1,1 @@
+list-end | heart | *  # the blind's rows rest above its handle, in the list's shrinking edge: the OS's blind (tools/host/allow.txt has the same line for it)

@@ -27,6 +27,7 @@
 #include "figos.h"
 #include "freertos/task.h"
 #include "gfx.h"
+#include "mic.h"
 #include "pm.h"
 #include "secret.h"
 #include "settings.h"
@@ -96,7 +97,7 @@ static void touch_at(int x, int y)
 // The stock opens no popup for them in the figOS firmware (firmware.toml no_message_popup): figOS wakes the screen and
 // buzzes itself, not under the stock's do-not-disturb. Never logged: notification contents are personal data -----
 #define NOTE_POLL_MS 250
-#define SLEEP_POLL_MS 1000 // the screen off or on the always-on face: a quarter of the wakeups, a notification up to 1 s later
+#define SLEEP_POLL_MS 2000 // the screen off or on the always-on face: few wakeups, a notification up to 2 s later
 #define SHOCK_POLL_MS 160  // watching for a fall: the accelerometer's batches are 200 ms each
 #define LINK_POLL_MS 20    // the phone sending (an answer, the queue, an install): the stub's inbox holds 4 messages
 #define AUDIO_POLL_MS 10   // while sound plays or the mic records: the shell's rings hold ~190 ms and ~250 ms
@@ -194,6 +195,7 @@ static bool audio_busy(void);
 static uint32_t woke;                                   // notes_poll: when the wake lock was taken (| 1), 0: none held
 // the screen off or showing the always-on face, and nothing under way that needs figOS sooner
 static bool shock_on(void);
+static int32_t shock_step(void);
 static void shock_poll(void);
 static bool asleep_now(void) { return (in.paused || wp2_ambient()) && !woke && !link_awake() && !audio_busy(); }
 
@@ -300,12 +302,14 @@ static void r1_send_telemetry(void)
     uint16_t ht = (uint16_t)(ms.total_kb > 65535 ? 65535 : ms.total_kb);
     uint16_t nf = (uint16_t)(ni.free_kb > 65535 ? 65535 : ni.free_kb);
     uint16_t nt = (uint16_t)(ni.total_kb > 65535 ? 65535 : ni.total_kb);
-    uint8_t p12[15] = { 'R', '1', 'H', 0x12,
+    const uint32_t fw = FIG_FW_BUILD;                    // which firmware this is: the phone looks for a newer one
+    uint8_t p12[19] = { 'R', '1', 'H', 0x12,
                         (uint8_t)(hf & 0xFF), (uint8_t)((hf >> 8) & 0xFF),
                         (uint8_t)(ht & 0xFF), (uint8_t)((ht >> 8) & 0xFF),
                         (uint8_t)(nf & 0xFF), (uint8_t)((nf >> 8) & 0xFF),
                         (uint8_t)(nt & 0xFF), (uint8_t)((nt >> 8) & 0xFF),
-                        leg, wcnt, (uint8_t)hr };
+                        leg, wcnt, (uint8_t)hr,
+                        (uint8_t)fw, (uint8_t)(fw >> 8), (uint8_t)(fw >> 16), (uint8_t)(fw >> 24) };
     cp_send(p12, (int)sizeof p12);
 }
 
@@ -1059,7 +1063,7 @@ void wp2_input_poll(uint32_t timeout_ms)
         int64_t t0 = esp_timer_get_time();
         bool paused = in.paused && !link_awake();
         int32_t step = audio_busy() ? AUDIO_POLL_MS : link_awake() || cp_sending() ? LINK_POLL_MS : asleep_now() ? SLEEP_POLL_MS : NOTE_POLL_MS;
-        if (shock_on() && step > SHOCK_POLL_MS) step = SHOCK_POLL_MS;
+        if (shock_on() && step > shock_step()) step = shock_step();
         bool got = wp2_event(paused || left > step ? (uint32_t)step : left < 0 ? 0 : (uint32_t)left, &ev);
         wp2_waited_us += esp_timer_get_time() - t0;
         if (!got) {
@@ -1232,7 +1236,8 @@ bool host_pace(double t_start)
     // (a frame drawn but not sent yet, the panel still reading the one before, isn't a still screen: asleep here, no
     // task of figOS's runs, and an animation froze till the next touch, a second at most)
     if (!still || in.on || in.qn || board_top() || vib_until || !gfx_wait_idle(0)) return false;
-    wp2_input_poll(IDLE_MS);
+    extern int fig__due_ms(int cap);
+    wp2_input_poll(asleep_now() ? (uint32_t)fig__due_ms(SLEEP_POLL_MS) : IDLE_MS);
     return false;
 }
 
@@ -1529,13 +1534,19 @@ bool board_imu_read(float a[3], float g[3])
 }
 // Falls: the samples of each batch, its size in g, kept for the app. A batch is replaced after 200 ms, so while a fall is
 // watched for the poll comes round at least every SHOCK_POLL_MS, the screen off too (the peek itself takes microseconds).
-static struct { bool on; uint32_t ms; int n; float *g; } shock;
+// An arm that lies still (a table, sleep) can't be falling: after STILL_MS of it the poll looks once in SHOCK_REST_MS for it to move.
+static struct { bool on; uint32_t ms, moved; int n; float *g; } shock;
 #define SHOCK_KEEP 64
+#define SHOCK_STILL_G 0.03f
+#define SHOCK_STILL_MS 20000
+#define SHOCK_REST_MS 1000
 static bool shock_on(void) { return shock.on; }
+static int32_t shock_step(void) { return wp2_millis() - shock.moved < SHOCK_STILL_MS ? SHOCK_POLL_MS : SHOCK_REST_MS; }
 void board_shock_watch(bool on)
 {
     if (on && !shock.g) shock.g = heap_caps_malloc(SHOCK_KEEP * sizeof *shock.g, MALLOC_CAP_SPIRAM);
     shock.on = on && shock.g;
+    shock.moved = wp2_millis();
     shock.n = 0;
 }
 static void shock_poll(void)
@@ -1549,12 +1560,18 @@ static void shock_poll(void)
     peek(MOTION_DESC, d2, sizeof d2);
     if (memcmp(d, d2, sizeof d)) return;                 // (it moved meanwhile: the next pass reads the new one)
     shock.ms = le32(d + 16);
+    float lo = 99, hi = 0;
     for (uint32_t k = 0; k < count; k++) {
         float q = 0;
         for (int i = 0; i < 3; i++) { float v = (float)((int16_t)(s[6 * k + 2 * i] | s[6 * k + 2 * i + 1] << 8) & ~0xF) / 4096.0f; q += v * v; }
         if (shock.n == SHOCK_KEEP) memmove(shock.g, shock.g + 1, (size_t)--shock.n * sizeof *shock.g);
-        shock.g[shock.n++] = sqrtf(q);
+        q = sqrtf(q);
+        lo = fminf(lo, q); hi = fmaxf(hi, q);
+        shock.g[shock.n++] = q;
     }
+    static float was;                                    // (slow turns too: this batch against the last)
+    if (hi - lo > SHOCK_STILL_G || fabsf(hi - was) > SHOCK_STILL_G) shock.moved = wp2_millis();
+    was = hi;
 }
 int board_shock_read(float *g, int max)
 {
@@ -1621,6 +1638,34 @@ bool board_gps_read(fig_gps_t *out)
 // +0x181), 0x17 SpO2 and 0x80 stress (2 B an hour, max then min, from +0x30 and +0x31), 0x16 sleep (valid +0x5E, start and end +0x64, +0x68, stages {u8 kind, u32 s}
 // 8 B each from +0x6C, count +0x1FC). Hour h is h:00 local.
 static const uint8_t *history(uint32_t id) { uint32_t p = prop_u32(id); return p >= 0x30000000 && p < 0x38800000 ? (const uint8_t *)p : NULL; }
+// What the stock measures by itself, as its phone app switches it (command 0x9B, 0x100D5114): the user block's byte, then the
+// function that starts or stops its timer. Heart rate through ux2sys 0x99 (0x100E24E4: +0x38 and +0x55, every 5
+// minutes); oxygen +0x39 and stress +0x64, every half hour. figOS keeps the user's choice and sets it again at each start
+// (sys/health_set.c), so nothing of the stock's is written to flash for it.
+#define USER_BLOCK 0x380077F8
+int board_health_auto(int kind, int set)
+{
+    static const struct { uint8_t at; uint32_t on, off; } A[3] = { { 0x38, 0, 0 }, { 0x39, 0x100E6E49, 0x100E70B1 }, { 0x64, 0x100E82B1, 0x100E8275 } };
+    if ((unsigned)kind > 2) return -1;
+    volatile uint8_t *b = (volatile uint8_t *)(USER_BLOCK + A[kind].at);
+    if (*b > 1) return -1;                             // (not what it was found to be)
+    if (set < 0 || (set != 0) == *b) return *b;
+    if (kind == 0) prop_set(0x99, set ? 1 : 0);
+    else { *b = set ? 1 : 0; ((void (*)(void))(set ? A[kind].on : A[kind].off))(); }
+    return *b;
+}
+// The goals (ux2sys 0x33's block, the user block's +0x10C: steps, metres, kcal, minutes, …, u8 stand at +0x18), which its
+// phone app writes and its goal check reads
+void board_health_goals(const int goal[4])
+{
+    volatile uint32_t *g = (volatile uint32_t *)(USER_BLOCK + 0x10C);
+    if (g[0] > 200000 || g[2] > 20000 || g[3] > 1440) return;
+    if (goal[0] > 0) g[0] = (uint32_t)goal[0];
+    if (goal[1] > 0) g[2] = (uint32_t)goal[1];
+    if (goal[2] > 0) g[3] = (uint32_t)goal[2];
+    if (goal[3] > 0) *(volatile uint8_t *)&g[6] = (uint8_t)goal[3];
+}
+int board_health_age(void) { uint32_t a = *(volatile uint32_t *)(USER_BLOCK + 0x104); return a < 120 ? (int)a : 0; }
 static uint8_t lo_of(uint8_t a, uint8_t b) { return !a ? b : !b ? a : a < b ? a : b; }
 bool board_health(fig_health_day_t *day, fig_sleep_t *sleep)
 {
@@ -1831,9 +1876,12 @@ static size_t recMax = REC_MAX;
 #define REC_KEEP_MS 10000
 static int16_t *out, *rec;
 static size_t outN, outAt, recN;
-static uint32_t outLast, recAt, recRaw, recEnd;
+static uint32_t outLast, recAt, recEnd;
 static bool trackOpen, speechOn, recOn, micPending;
-static int recStereo = -1;                       // the recorder's channels, found by its rate: −1 not yet
+static mic_t mic;                                // what the recorder gives (mic.h)
+#define MIC_TRIES 3                              // a recorder that can't be made, or gives nothing for a second, is made again
+#define MIC_SILENT_MS 1000
+static int micTries;
 static float liveLevel = -1;
 
 static float level(const int16_t *s, size_t n)  // (core/audio.c's: speech's −45…−10 dBFS as 0…1)
@@ -1884,29 +1932,44 @@ void wp2_sfx_sound(int kind, float gain)        // (stubs.c fig_sfx: the motor t
     }
 }
 
-static void rec_take(void)
+static void mic_line(const char *what, float gain)      // one line for the companion's log: how the mic did, never what it heard
+{
+    char b[96];
+    int n = snprintf(b, sizeof b, "@MIC %s: %u ms, %d ch, %u B/s, gain %d.%d, try %d", what, (unsigned)(recN * 1000 / AUDIO_RATE),
+                     mic.stereo ? 2 : 1, (unsigned)mic.best, (int)gain, (int)(gain * 10) % 10, micTries);
+    ESP_LOGI("audio", "%s", b);
+    if (board_companion_link()) cp_send(b, n);
+}
+
+static void mic_again(uint32_t now, const char *why)
+{
+    wp2_mic(false);
+    if (micTries < MIC_TRIES) { micPending = true; recAt = now + 100; return; }     // (the shell closes it on its next tick)
+    ESP_LOGW("audio", "the mic could not start: %s", why);
+    mic_line(why, 0);
+    recOn = false; liveLevel = -1;
+}
+
+static void rec_take(uint32_t now, bool last)
 {
     if (recN >= recMax) return;
-    int k = wp2_mic_read(rec + recN, (recMax - recN) * 2);
-    if (k < 0) { ESP_LOGW("audio", "the mic could not start"); recOn = false; liveLevel = -1; return; }
+    int k = wp2_mic_read(rec + recN, ((recMax - recN) & ~(size_t)1) * 2);
+    if (k < 0) { if (!last) mic_again(now, "refused"); return; }
+    if (!mic.total && !k) { if (!last && now - recAt >= MIC_SILENT_MS) mic_again(now, "gives nothing"); return; }
     size_t n = (size_t)k / 2;
-    recRaw += (uint32_t)k;
-    if (recStereo < 0 && wp2_millis() - recAt >= 1000) {
-        // ponytail: mono is 32000 B/s, two channels 64000; the factory test keeps channel 0, so do we
-        recStereo = recRaw * 1000u / (wp2_millis() - recAt) > 48000;
-        if (recStereo) { recN /= 2; for (size_t i = 0; i < recN; i++) rec[i] = rec[2 * i]; }
-    }
-    if (recStereo == 1) { n /= 2; for (size_t i = 0; i < n; i++) rec[recN + i] = rec[recN + 2 * i]; }
-    if (n) liveLevel = level(rec + recN, n);
+    bool two = mic.stereo;
+    if (n) liveLevel = mic_meter(liveLevel, mic_dbfs(rec + recN, n, two ? 2 : 1));
+    if (two) n = mic_ch0(rec + recN, rec + recN, n);
     recN += n;
+    if (mic_count(&mic, (uint32_t)k, now, last)) recN = mic_ch0(rec, rec, recN);    // two channels after all: all so far
 }
 
 static void audio_pump(void)
 {
     uint32_t now = wp2_millis();
     if (rec && !recOn && now - recEnd > REC_KEEP_MS) { heap_caps_free(rec); rec = NULL; recN = 0; }
-    if (micPending && outAt == outN && !wp2_audio_queued()) { micPending = false; wp2_mic(true); recAt = now; }
-    if (recOn && !micPending) rec_take();
+    if (micPending && (int32_t)(now - recAt) >= 0) { micPending = false; micTries++; wp2_mic(true); recAt = now; }
+    if (recOn && !micPending) rec_take(now, false);
     if (outAt < outN) {
         int k = wp2_audio_write(out + outAt, (outN - outAt) * 2);
         if (k < 0) { ESP_LOGW("audio", "the speaker could not start"); outAt = outN; wp2_audio_close(); return; }
@@ -1934,23 +1997,24 @@ void audio_rec_start(bool chime)
         ESP_LOGW("audio", "no memory for a recording");
         return;
     }
+    // The speaker gives way first: the stock's recorder was only ever measured with no track open. So the start is felt,
+    // not heard, and the clip begins with the first word, not with a chime.
     speechOn = false;
-    if (chime) wp2_sfx_sound(FIG_SFX_START, 1);
-    recN = recRaw = 0; recStereo = -1; recOn = true;
-    micPending = true;                           // the mic opens once what plays has played (the start sound)
+    outAt = outN = 0;
+    if (trackOpen) { trackOpen = false; wp2_audio_close(); heap_caps_free(out); out = NULL; }
+    if (chime) fig_sfx(FIG_SFX_CLICK);
+    recN = 0; micTries = 0; mic = (mic_t){ 0 }; liveLevel = 0; recOn = true;
+    micPending = true;                           // (audio_pump opens it)
     recAt = wp2_millis();
 }
 const int16_t *audio_rec_stop(size_t *n)
 {
-    if (recOn && !micPending) {
-        rec_take();
-        uint32_t ms = wp2_millis() - recAt;
-        if (recStereo < 0 && ms >= 200 && recRaw * 1000u / ms > 48000) {
-            recN /= 2;
-            for (size_t i = 0; i < recN; i++) rec[i] = rec[2 * i];
-        }
+    if (recOn) {
+        if (!micPending) rec_take(wp2_millis(), true);
+        wp2_mic(false);
+        recEnd = wp2_millis();
+        mic_line("clip", mic_gain(rec, recN));
     }
-    if (recOn) { wp2_mic(false); recEnd = wp2_millis(); }
     recOn = micPending = false;
     liveLevel = -1;
     *n = recN;

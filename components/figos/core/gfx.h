@@ -34,6 +34,9 @@ extern bool gfx_trunc;
 #endif
 void gfx__dither(uint8_t *f, int x0, int y0, int x1, int y1);
 fig_color_t fig__panel_true(uint32_t rgb);   // the colour as the panel shows it flat (theme.c)
+/// The frame the panel shows now, whole, as gfx_rgb's: only on a board that shows whole frames (else NULL: the sender clears
+/// the rows it sent). Good until the next gfx_begin.
+const uint8_t *gfx_shown(void);
 /// Start a frame: everything drawn last frame is cleared to black.
 void gfx_begin(void);
 /// Mark a pixel rectangle as drawn this frame (it will be sent, and cleared next frame).
@@ -143,6 +146,7 @@ void gfx_frame_clip_end_clean(void);
 /// under a black disc (dcx, dcy, dr) of alpha da, inside the glass. tx, ty and the disc in reference pixels.
 bool gfx_snap_begin(void);
 void gfx_snap_end(void);
+const uint8_t *gfx_snap_px(void);         // that frame's pixels, as gfx_rgb's (NULL: none)
 /// The picture's frame back to the heap (a transition over); the next gfx_snap_begin makes it again.
 void gfx_snap_release(void);
 void gfx_snap_blit(float k, float tx, float ty, float a, float dcx, float dcy, float dr, float da);

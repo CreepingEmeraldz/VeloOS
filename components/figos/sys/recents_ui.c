@@ -1,6 +1,12 @@
-// Wear OS-style Recent Apps switcher: MRU ring of opened built-in & WASM apps, live RAM summary,
-// jump back into an app, close/unload individual idle WASM runtimes, and a confirmed "Close all & free RAM" pill.
-// Static RAM rule: one file-scope pointer only (all state lives in PSRAM/heap allocated lazily).
+// The recent apps (the top button pressed twice): each a round picture of how it was left, in a ring, its icon standing on
+// it and its name over it, the next ones smaller at the sides, as Wear's. A tap opens the middle one, a swipe up throws
+// it out (closed: an installed app's runtime, ~90 KB and its memory, goes back to the heap), "Close all" does it to
+// all of them and says how much came back.
+// The pictures are taken as an app is left, from the frame the panel shows (nav.c, leaving): half its size, a run of one
+// colour kept as one, 5–25 KB each instead of 106. Two rows at a time are unpacked as one is drawn, so nothing else is
+// held; they are the first thing to go when memory is short.
+// What an app holds: an installed one its runtime while it is loaded; a built-in one nothing once its screens are gone.
+// An app with something running (a timer, a workout) leaves this list and keeps running: its chip is on the face.
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -8,227 +14,368 @@
 #include "board.h"
 #include "esp_heap_caps.h"
 #include "fig_dialog.h"
-#include "fig_list.h"
 #include "fig_os.h"
 #include "fig_wasm.h"
 #include "figos.h"
+#include "gfx.h"
+#include "phone_ui.h"
 #include "text.h"
-#include "widgets.h"
 
 #define REC_MAX 8
-#define MAXROWS 16
+#define CY 224.0f
+#define R0 115.0f                        // the middle one's ring, outside
+#define R1 68.0f                         // the next ones'
+#define STEP 204.0f                      // from one to the next, px
+#define THROW 84.0f                      // a swipe up this far closes
+#define PIC (FIG_W / 2)                  // a picture's side, px
+#define PICS_KB 160                      // all of them together
 
-enum { K_BUTTON, K_SUB, K_NOTE };
-enum { A_NONE, A_FREE_ALL, A_OPEN_APP };
+typedef struct { uint32_t version, bytes; uint32_t row[PIC + 1]; uint8_t px[]; } look_t;   // row: where each row starts in px
+static look_t *look[REC_MAX];            // the ring's, as ring[]
+static const fig_app_t *ring[REC_MAX];
+static uint8_t ringN;
 
 typedef struct {
-    const fig_app_t *ring[REC_MAX];
-    int ring_n;
-    fig_list_t L;
-    fig_button_t b[MAXROWS];
-    int kind[MAXROWS], act[MAXROWS];
-    char text[MAXROWS][64];
-    char sub[MAXROWS][64];
-    const fig_app_t *row_app[MAXROWS];
-    int n;
+    fig_spring_t pos;                    // which one is in the middle, between two while they move
+    int at;
+    float from;                          // pos as the finger took it
+    bool paging;
+    fig_spring_t up;                     // the middle one's way up under the finger, px
+    float x0, y0;
+    bool pulling, going;                 // going: thrown, on its way out
+    char said[24];                       // "Freed 120 KB" under the name, for a while
+    double saidUntil;
 } recents_t;
-
 static recents_t *R;
 
-static bool ensure_alloc(void)
+extern const fig_screen_t FIG_SCREEN_RECENTS;
+extern int fig__wasm_kb(const fig_app_t *app);          // wasm_apps.c: what its runtime took when it was loaded
+
+static float lim(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+static uint32_t free_kb(void)
 {
-    if (!R) R = heap_caps_calloc(1, sizeof *R, MALLOC_CAP_SPIRAM);
-    return R != NULL;
+    board_mem_stats_t m = { 0 };
+    board_mem_stats(&m);
+    return m.free_kb;
+}
+static void ring_drop(int i)
+{
+    if (i < 0 || i >= ringN) return;
+    heap_caps_free(look[i]);
+    memmove(&ring[i], &ring[i + 1], (size_t)(ringN - i - 1) * sizeof ring[0]);
+    memmove(&look[i], &look[i + 1], (size_t)(ringN - i - 1) * sizeof look[0]);
+    look[ringN - 1] = NULL;
+    ringN--;
+}
+/// Apps removed since are left out.
+static void ring_clean(void)
+{
+    for (int i = ringN - 1; i >= 0; i--) if (!ring[i]->id || fig__app_any(ring[i]->id) != ring[i]) ring_drop(i);
 }
 
 void fig__recent_note(const fig_app_t *app)
 {
-    if (!app || !app->id || !app->on_open || !ensure_alloc()) return;
-    int pos = -1;
-    for (int i = 0; i < R->ring_n; i++) {
-        if (R->ring[i] == app || (R->ring[i] && R->ring[i]->id && !strcmp(R->ring[i]->id, app->id))) {
-            pos = i;
-            break;
+    if (!app || !app->id || !app->on_open) return;
+    int i = 0;
+    while (i < ringN && ring[i] != app) i++;
+    if (i == ringN) {
+        if (ringN < REC_MAX) ringN++; else i = REC_MAX - 1;
+        heap_caps_free(look[i]); look[i] = NULL;
+    }
+    look_t *l = look[i];
+    memmove(&ring[1], &ring[0], (size_t)i * sizeof ring[0]);
+    memmove(&look[1], &look[0], (size_t)i * sizeof look[0]);
+    ring[0] = app; look[0] = l;
+}
+
+// ----- the pictures -----
+
+static bool near565(uint16_t a, uint16_t b)      // the same flat colour, its dither apart
+{
+    int r = (a >> 11) - (b >> 11), g = (a >> 5 & 63) - (b >> 5 & 63), l = (a & 31) - (b & 31);
+    return r >= -1 && r <= 1 && g >= -2 && g <= 2 && l >= -1 && l <= 1;
+}
+/// A row packed: n | 0x80 and a colour (n of it), or n and n colours. How long it came out.
+static size_t pack(const uint16_t *p, uint8_t *o)
+{
+    uint8_t *s = o;
+    for (int x = 0; x < PIC;) {
+        int n = 1;
+        while (x + n < PIC && n < 127 && near565(p[x + n], p[x])) n++;
+        if (n >= 3) { *o++ = (uint8_t)(n | 0x80); memcpy(o, &p[x], 2); o += 2; x += n; continue; }
+        uint8_t *len = o++;
+        int m = 0;
+        while (x < PIC && m < 127 && !(x + 2 < PIC && near565(p[x + 1], p[x]) && near565(p[x + 2], p[x]))) { memcpy(o, &p[x++], 2); o += 2; m++; }
+        *len = (uint8_t)m;
+    }
+    return (size_t)(o - s);
+}
+static void unpack(const look_t *l, int y, uint16_t *p)
+{
+    const uint8_t *s = l->px + l->row[y];
+    for (int x = 0; x < PIC;) {
+        int n = *s & 0x7F;
+        if (*s++ & 0x80) { uint16_t c; memcpy(&c, s, 2); s += 2; while (n--) p[x++] = c; }
+        else { memcpy(&p[x], s, (size_t)n * 2); s += n * 2; x += n; }
+    }
+}
+/// `app`, whose screen s is on top, is being left: what the panel shows is its picture (a board that doesn't keep a whole frame
+/// draws s again, into a transition's frame).
+void fig__recent_look(const fig_app_t *app, const fig_screen_t *s)
+{
+    extern void fig__nav_picture(const fig_screen_t *s);
+    static uint32_t version;
+    int i = 0;
+    while (i < ringN && ring[i] != app) i++;
+    if (i == ringN) return;
+    uint8_t *t = heap_caps_malloc(PIC * (PIC * 2 + 4), MALLOC_CAP_SPIRAM);
+    look_t *l = NULL;
+    const uint8_t *px = gfx_shown();
+    const bool own = !px && t && gfx_snap_begin();
+    if (own) { fig__nav_picture(s); px = gfx_snap_px(); }
+    if (t && px) {
+        uint32_t at[PIC + 1];
+        size_t n = 0;
+        for (int y = 0; y < PIC; y++) {
+            uint16_t row[PIC];
+            const uint8_t *a = px + (size_t)y * 2 * FIG_W * 3, *b = a + FIG_W * 3;
+            const float dy = y + 0.5f - PIC / 2.0f, in = PIC * PIC / 4.0f - dy * dy;
+            const int half = in > 0 ? (int)sqrtf(in) : 0, x0 = PIC / 2 - half, x1 = PIC / 2 + half;
+            for (int x = 0; x < PIC; x++) {
+                if (x < x0 || x > x1) { row[x] = 0; continue; }
+                const uint8_t *p = a + x * 6, *q = b + x * 6;
+                row[x] = (uint16_t)((p[0] + p[3] + q[0] + q[3]) >> 5 << 11 | (p[1] + p[4] + q[1] + q[4]) >> 4 << 5 | (p[2] + p[5] + q[2] + q[5]) >> 5);
+            }
+            at[y] = (uint32_t)n;
+            n += pack(row, t + n);
         }
+        at[PIC] = (uint32_t)n;
+        l = heap_caps_malloc(sizeof *l + n, MALLOC_CAP_SPIRAM);
+        if (l) { l->version = ++version; l->bytes = (uint32_t)(sizeof *l + n); memcpy(l->row, at, sizeof at); memcpy(l->px, t, n); }
     }
-    if (pos == 0) return;
-    if (pos > 0) {
-        memmove(&R->ring[1], &R->ring[0], (size_t)pos * sizeof(R->ring[0]));
-    } else {
-        int move = R->ring_n < REC_MAX ? R->ring_n : REC_MAX - 1;
-        if (move > 0) memmove(&R->ring[1], &R->ring[0], (size_t)move * sizeof(R->ring[0]));
-        if (R->ring_n < REC_MAX) R->ring_n++;
+    if (own) { gfx_snap_end(); gfx_snap_release(); }
+    heap_caps_free(t);
+    if (!l) return;
+    heap_caps_free(look[i]);
+    look[i] = l;
+    // the oldest go past the budget, or when memory is short
+    size_t sum = 0;
+    const bool tight = free_kb() < 300;
+    for (int k = 0; k < ringN; k++) {
+        if (!look[k]) continue;
+        sum += look[k]->bytes;
+        if (k != i && (sum > PICS_KB * 1024 || tight)) { sum -= look[k]->bytes; heap_caps_free(look[k]); look[k] = NULL; }
     }
-    R->ring[0] = app;
+}
+/// The picture round, r about (cx, cy) (screen px).
+static void picture(const look_t *l, float cx, float cy, float r, float a)
+{
+    cx = gfx_px(cx); cy = gfx_px(cy); r = gfx_px(r);
+    const int alpha = (int)(a * 256);
+    if (r < 2 || alpha <= 0) return;
+    int y0 = (int)fmaxf(0, cy - r), y1 = (int)fminf(FIG_H, cy + r + 1), x0 = (int)fmaxf(0, cx - r), x1 = (int)fminf(FIG_W, cx + r + 1);
+    if (x1 <= x0 || y1 <= y0) return;
+    const float v[5] = { (float)(l->version & 0xFFFFF), cx, cy, r, (float)alpha };
+    gfx_op((float)x0, (float)y0, (float)x1, (float)y1);
+    gfx_hash_f(143, v, 5);
+    if (gfx_op_skip()) return;
+    int cx0 = 0, cy0 = 0, cx1 = FIG_W, cy1 = FIG_H;
+    if (gfx__frame_clip_px(&cx0, &cy0, &cx1, &cy1)) { if (cy0 > y0) y0 = cy0; if (cy1 < y1) y1 = cy1; }
+    const int step = (int)(65536.0f * PIC / (2 * r)), top = (PIC - 1) * 65536 - 1;
+    const int ox = (int)(PIC * 32768.0f - cx * step) - 32768, oy = (int)(PIC * 32768.0f - cy * step) - 32768;
+    uint16_t line[2][PIC];
+    int have[2] = { -1, -1 };
+    uint8_t row[FIG_W * 4];
+    for (int y = y0; y < y1; y++) {
+        float dy = (float)y + 0.5f - cy, in = r * r - dy * dy;
+        if (in <= 0) continue;
+        int half = (int)sqrtf(in), a0 = (int)cx - half, a1 = (int)cx + half;
+        if (a0 < cx0) a0 = cx0;
+        if (a1 > cx1) a1 = cx1;
+        if (a0 < 0) a0 = 0;
+        if (a1 > FIG_W) a1 = FIG_W;
+        if (a1 <= a0) continue;
+        int sy = oy + y * step;
+        sy = sy < 0 ? 0 : sy > top ? top : sy;
+        const int j = sy >> 16, fy = sy >> 11 & 31;
+        for (int k = j; k <= j + 1; k++) if (have[k & 1] != k) { unpack(l, k, line[k & 1]); have[k & 1] = k; }
+        const uint16_t *p0 = line[j & 1], *p1 = line[(j + 1) & 1];
+        uint8_t *o = row;
+        for (int x = a0, sx = ox + a0 * step; x < a1; x++, sx += step, o += 4) {
+            const int q = sx < 0 ? 0 : sx > top ? top : sx, i = q >> 16, fx = q >> 11 & 31;
+            const uint16_t A = p0[i], B = p0[i + 1], D = p1[i], E = p1[i + 1];
+            o[3] = 255;
+            if (A == B && D == E && A == D) { o[0] = (uint8_t)((A >> 11) * 33 >> 2); o[1] = (uint8_t)((A >> 5 & 63) * 65 >> 4); o[2] = (uint8_t)((A & 31) * 33 >> 2); continue; }
+            const int w0 = (32 - fx) * (32 - fy), w1 = fx * (32 - fy), w2 = (32 - fx) * fy, w3 = fx * fy;
+            o[0] = (uint8_t)(((A >> 11) * w0 + (B >> 11) * w1 + (D >> 11) * w2 + (E >> 11) * w3) * 33 >> 12);
+            o[1] = (uint8_t)(((A >> 5 & 63) * w0 + (B >> 5 & 63) * w1 + (D >> 5 & 63) * w2 + (E >> 5 & 63) * w3) * 65 >> 14);
+            o[2] = (uint8_t)(((A & 31) * w0 + (B & 31) * w1 + (D & 31) * w2 + (E & 31) * w3) * 33 >> 12);
+        }
+        gfx_rgba_row(a0, y, row, a1 - a0, alpha > 256 ? 256 : alpha);
+    }
+    gfx_touch(x0, y0, x1, y1);
 }
 
-static void recent_avatar(const fig_xf_t *f, float a, float cx, float cy, float size, void *ctx)
+// ----- the row of them -----
+
+/// Where the one `d` places from the middle stands: its middle's x and its ring's radius.
+static float place(float d, float *r)
 {
-    const fig_app_t *app = ctx;
-    if (!app) return;
-    fig__set_theme(fig_theme_for_seed(fig_app_seed(app)));
+    const float n = fminf(fabsf(d), 1);
+    *r = R0 + (R1 - R0) * n;
+    return FIG_REF_C + d * STEP;
+}
+static void one(const fig_xf_t *f, float a, int i)
+{
     const fig_theme_t *th = fig_theme();
-    if (app->icon_image || app->draw_icon) fig_app_icon(f, a, app, cx, cy, size);
-    else {
-        fig_circle(f, cx, cy, size / 2, th->onPrimaryContainer, a);
-        fig_icon(f, app->icon, cx, cy, size * 0.55f, th->primaryContainer, a);
+    const float d = i - R->pos.value, n = fminf(fabsf(d), 1);
+    float r, x = place(d, &r), y = CY;
+    if (fabsf(d) >= 2 || x + r < 0 || x - r > FIG_REF_W) return;
+    if (i == R->at) {                    // under the finger, on its way out
+        const float up = R->up.value;
+        y -= up;
+        a *= 1 - lim(up / 220);
+        r *= 1 - 0.18f * lim(up / 220);
     }
-    fig__set_theme(NULL);
+    if (a <= 0.004f) return;
+    const float X = FIG_X(f, x), Y = FIG_Y(f, y), k = f->k;
+    if (look[i]) picture(look[i], X, Y, (r - 3) * k, a);
+    else { fig_circle(f, x, y, r - 3, th->surfaceContainerLow, a); fig_app_icon(f, a, ring[i], x, y, r * 0.9f); }
+    fig_gfx_arc(X, Y, (r - 1.5f) * k, 3 * k, 0, 2 * FIG_PI, fig_color_mix(th->outline, th->surfaceContainerHigh, n), a);
+    const float ir = 22 - 8 * n;
+    fig_circle(f, x, y - r + 2, ir + 5 - 2 * n, th->surfaceContainerHigh, a);
+    fig_app_icon(f, a, ring[i], x, y - r + 2, 2 * ir);
+}
+static void open_one(int i)
+{
+    const fig_app_t *a = ring[i];
+    if (fig__app_any(a->id) != a) { ring_clean(); return; }
+    fig_sfx(FIG_SFX_CLICK);
+    fig_nav_jump(NULL);
+    fig_nav_open_from(FIG_REF_C, CY, R0);
+    a->on_open();
+}
+static void go(int i)
+{
+    i = i < 0 ? 0 : i >= ringN ? ringN - 1 : i;
+    if (i != R->at) fig_sfx(FIG_SFX_CLICK);
+    R->at = i;
+    fig_spring_to(&R->pos, (float)i);
 }
 
-static void row_draw(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, float h, float r, bool pressed)
+static void close_app(int i)
 {
-    recents_t *st = L->ctx;
-    if (i == 0) { fig_list_header(f, a, "Recent apps", w / 2, 32); return; }
-    if (st->kind[i] == K_SUB) { fig_list_subheader(f, a, st->text[i], 28, 32); return; }
-    if (st->kind[i] == K_NOTE) {
-        fig_layer(fig_text_layer(&FIG_TYPE_BODY_SMALL, st->text[i], w - 48, 4, FIG_TEXT_CENTER),
-                  f, 24, 10, fig_theme()->onSurfaceVariant, a);
-        return;
-    }
-    fig_button_draw(f, a, &st->b[i], 0, 0, w, h, r, 1, pressed);
+    uint32_t was = free_kb();
+    fig__wasm_unload_id(ring[i]->id);    // (a built-in app: nothing to do, its screens are gone)
+    ring_drop(i);
+    uint32_t now = free_kb();
+    R->said[0] = 0;
+    if (now > was) { snprintf(R->said, sizeof R->said, "Freed %lu KB", (unsigned long)(now - was)); R->saidUntil = fig_now() + 2; }
+    if (R->at >= ringN) R->at = ringN ? ringN - 1 : 0;
+    fig_spring_to(&R->pos, (float)R->at);
 }
 
-static int add_row(int kind, const char *label, const char *sub, int icon, int act, const fig_app_t *app)
+static void close_all(void)
 {
-    if (!R || R->n >= MAXROWS) return -1;
-    int i = R->n++;
-    R->kind[i] = kind;
-    R->act[i] = act;
-    R->row_app[i] = app;
-    snprintf(R->text[i], sizeof R->text[i], "%s", label ? label : "");
-    snprintf(R->sub[i], sizeof R->sub[i], "%s", sub ? sub : "");
-    if (kind == K_BUTTON) {
-        R->b[i] = (fig_button_t){
-            .icon = app ? -1 : icon,
-            .draw_avatar = app ? recent_avatar : NULL,
-            .ctx = (void *)app,
-            .label = R->text[i],
-            .sub = R->sub[i][0] ? R->sub[i] : NULL,
-            .trailing = FIG_TRAIL_NONE,
-        };
-    }
-    return i;
-}
-
-static int16_t note_h(const char *text)
-{
-    const fig_text_layer_t *l = fig_text_layer(&FIG_TYPE_BODY_SMALL, text, 340 - 48, 4, FIG_TEXT_CENTER);
-    int h = l ? (int)ceilf(l->box_h) + 20 : 88;
-    return (int16_t)(h > 88 ? h : 88);
-}
-
-static void layout(void)
-{
-    R->L.n = R->n;
-    R->L.draw = row_draw;
-    R->L.ctx = R;
-    R->L.h[0] = FIG_LIST_HEADER_H;
-    R->L.w[0] = FIG_LIST_HEADER_W;
-    R->L.r0[0] = 0;
-    for (int i = 1; i < R->n; i++) {
-        R->L.w[i] = R->kind[i] == K_NOTE ? 340 : FIG_ROW_W;
-        R->L.r0[i] = R->kind[i] == K_BUTTON ? FIG_RADIUS_L : 0;
-        R->L.h[i] = R->kind[i] == K_SUB ? 80
-                  : R->kind[i] == K_NOTE ? note_h(R->text[i])
-                  : (int16_t)fig_button_height(&R->b[i], FIG_ROW_W);
-    }
-    fig_list_reset(&R->L, FIG_LIST_PAD_TOP, FIG_LIST_PAD_BOTTOM, false);
-}
-
-static void rebuild(void)
-{
-    if (!R) return;
-    R->n = 1;
-
-    board_mem_stats_t ms = { 0 };
-    board_mem_stats(&ms);
-    int wloaded = fig__wasm_loaded_count();
-    char lbl[64], sub[64];
-    if (ms.total_kb > 0) snprintf(lbl, sizeof lbl, "RAM: %lu / %lu KB free", (unsigned long)ms.free_kb, (unsigned long)ms.total_kb);
-    else snprintf(lbl, sizeof lbl, "RAM: %lu KB free", (unsigned long)ms.free_kb);
-    snprintf(sub, sizeof sub, "Used %lu KB \xC2\xB7 %d WASM loaded", (unsigned long)ms.used_kb, wloaded);
-    add_row(K_BUTTON, lbl, sub, FIG_ICON_INFO, A_NONE, NULL);
-
-    add_row(K_BUTTON, "Close all & free RAM", "Unloads idle WASM & flushes cache", FIG_ICON_REFRESH, A_FREE_ALL, NULL);
-
-    add_row(K_SUB, "Recent", NULL, 0, A_NONE, NULL);
-    int shown = 0;
-    for (int i = 0; i < R->ring_n; i++) {
-        const fig_app_t *a = R->ring[i];
-        if (!a || !a->id || !fig__app_any(a->id)) continue;   // skip uninstalled apps safely
-        const char *asub = fig__wasm_is(a) ? "WASM app \xC2\xB7 Tap to open" : "Tap to open";
-        add_row(K_BUTTON, a->name ? a->name : a->id, asub, -1, A_OPEN_APP, a);
-        shown++;
-    }
-    if (shown == 0) add_row(K_NOTE, "No recent apps", NULL, 0, A_NONE, NULL);
-}
-
-static void do_free_all(void *ctx)
-{
-    (void)ctx;
-    if (!R) return;
+    uint32_t was = free_kb();
+    while (ringN) ring_drop(ringN - 1);
     fig__wasm_unload_all_idle();
     text_flush();
-    R->ring_n = 0;
-    rebuild();
-    layout();
-}
-
-static void recents_enter(void)
-{
-    if (!ensure_alloc()) return;
-    rebuild();
-    layout();
-}
-
-static void recents_step(float dt) { if (R) fig_list_step(&R->L, dt); }
-static void recents_draw(const fig_xf_t *f, float a) { if (R) fig_list_draw(&R->L, f, a); }
-static void recents_press(float x, float y, bool d) { if (R) fig_list_press(&R->L, x, y, d); }
-
-static void recents_tap(float x, float y)
-{
-    if (!R) return;
-    int i = fig_list_hit(&R->L, x, y);
-    if (i < 1 || i >= R->n) return;
-    int act = R->act[i];
-    if (act == A_NONE) return;
+    uint32_t now = free_kb(), kb = now > was ? now - was : 0;
+    char t[32];
+    if (kb >= 1024) snprintf(t, sizeof t, "Freed %lu.%lu MB", (unsigned long)(kb / 1024), (unsigned long)(kb % 1024 * 10 / 1024));
+    else if (kb) snprintf(t, sizeof t, "Freed %lu KB", (unsigned long)kb);
+    else snprintf(t, sizeof t, "All closed");
     fig_sfx(FIG_SFX_CLICK);
-    if (act == A_FREE_ALL) {
-        fig_alert_open(&(fig_alert_t){
-            .icon = FIG_ICON_REFRESH,
-            .title = "Free RAM & clear recents?",
-            .text = "Unloads idle WASM runtimes, flushes text cache, and clears this list.",
-            .on_confirm = do_free_all,
-        });
-    } else if (act == A_OPEN_APP) {
-        const fig_app_t *a = R->row_app[i];
-        if (!a || !a->id || !fig__app_any(a->id)) return;
-        fig_nav_jump(NULL);
-        if (a->on_open) a->on_open();
+    fig_nav_home();
+    fig_confirm_show(true, t, NULL);
+}
+
+static void enter(void)
+{
+    if (!fig__screen_mem(&R, sizeof *R, &FIG_SCREEN_RECENTS)) return;
+    ring_clean();
+    R->at = 0;
+    fig_spring_init(&R->pos, 0, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.002f);
+    fig_spring_init(&R->up, 0, FIG_SPRING_WEAR_EXPRESSIVE_FAST_SPATIAL, 0.3f);
+}
+static void step(float dt)
+{
+    if (!R || !ringN) return;
+    fig_spring_step(&R->pos, dt);
+    fig_spring_step(&R->up, dt);
+    if (R->going && R->up.value > 200) {
+        R->going = false;
+        fig_spring_init(&R->up, 0, FIG_SPRING_WEAR_EXPRESSIVE_FAST_SPATIAL, 0.3f);
+        close_app(R->at);
     }
 }
-
-static bool recents_drag(int p, int axis, float dx, float dy, float v)
+static void draw(const fig_xf_t *f, float a)
 {
-    (void)dx; (void)v;
-    return R && fig_list_drag(&R->L, p, axis, dy);
+    if (!R) return;
+    if (!ringN) { fig__phone_page(f, a, FIG_ICON_APPS, "No recent apps", "The apps you open are kept here"); return; }
+    const fig_theme_t *th = fig_theme();
+    // which of them, at the top
+    const float gap = ringN > 6 ? 16 : 20;
+    for (int i = 0; ringN > 1 && i < ringN; i++)
+        fig_circle(f, FIG_REF_C + (i - (ringN - 1) / 2.0f) * gap, 12, 6, fig_color_mix(th->surfaceContainerHigh, th->onBackground, 1 - fminf(fabsf(i - R->pos.value), 1)), a);
+    // the farther ones first: the middle one stands over them
+    int mid = (int)(R->pos.value + 0.5f);
+    for (int i = 0; i < ringN; i++) if (i != mid) one(f, a, i);
+    if (mid >= 0 && mid < ringN) one(f, a, mid);
+    // its name, gone halfway to the next one's; or what closing the last one gave back
+    const float away = fabsf(R->pos.value - mid), na = a * lim(1 - away * 2.4f) * (1 - lim(R->up.value / 60));
+    const char *t = R->said[0] && fig_now() < R->saidUntil ? R->said : mid >= 0 && mid < ringN ? ring[mid]->name : "";
+    if (na > 0.004f && t) {
+        const fig_text_layer_t *l = fig_text_layer(&FIG_TYPE_TITLE_LARGE, t, 270, 1, FIG_TEXT_CENTER);
+        if (l) fig_layer(l, f, FIG_REF_C - 135 + (mid - R->pos.value) * 60, 52, th->onBackground, na);
+    }
 }
+static void press(float x, float y, bool d) { if (R && d) { R->x0 = x; R->y0 = y; } }
+static void tap(float x, float y)
+{
+    if (!R || !ringN || R->going || y < CY - R0 - 24 || y > CY + R0 + 4) return;
+    if (fabsf(x - FIG_REF_C) <= R0) open_one(R->at);
+    else go(R->at + (x > FIG_REF_C ? 1 : -1));
+}
+static bool drag(int p, int axis, float dx, float dy, float v)
+{
+    if (!R || !ringN || R->going) return false;
+    if (p == FIG_DRAG_BEGIN) {
+        R->pulling = axis == 1 && hypotf(R->x0 - FIG_REF_C, R->y0 - CY) < R0 + 20;
+        R->paging = axis == 0;
+        R->from = R->pos.value;
+    }
+    if (R->paging) {                     // the row follows the finger, less past its ends
+        float q = R->from - dx / STEP, hi = (float)(ringN - 1);
+        if (q < 0) q *= 0.35f;
+        if (q > hi) q = hi + (q - hi) * 0.35f;
+        if (p != FIG_DRAG_END) { fig_spring_snap(&R->pos, q); return true; }
+        R->paging = false;
+        // a flick: the next one, however fast; else the nearest
+        const int near = (int)floorf(q + 0.5f), was = (int)floorf(R->from + 0.5f);
+        const bool flick = !fig_nav_raw_cancel() && fabsf(v) > 350 && fabsf(dx) > 20 && (v < 0) == (dx < 0);
+        go(flick && near == was ? was + (dx < 0 ? 1 : -1) : near);
+        return true;
+    }
+    if (!R->pulling) return false;
+    float up = -dy > 0 ? -dy : dy > 0 ? -sqrtf(dy) : 0;
+    if (p != FIG_DRAG_END) { fig_spring_snap(&R->up, up); return true; }
+    R->pulling = false;
+    if (!fig_nav_raw_cancel() && (up > THROW || (up > 24 && v < -600))) { R->going = true; fig_sfx(FIG_SFX_CLICK); fig_spring_to(&R->up, 260); }
+    else fig_spring_to(&R->up, 0);
+    return true;
+}
+static bool claim(float x, float y) { (void)x; (void)y; return R && ringN && R->at > 0; }      // (on the first one a swipe right is back)
+static bool rotary(int n) { if (!R || !ringN || R->going) return false; int was = R->at; go(R->at + (n > 0 ? 1 : -1)); return R->at != was; }
+static const char *edge(int *icon, bool *tonal) { (void)icon; *tonal = true; return ringN ? "Close all" : NULL; }
 
-const fig_screen_t FIG_SCREEN_RECENTS = {
-    .name = "recents",
-    .time = true,
-    .enter = recents_enter,
-    .step = recents_step,
-    .draw = recents_draw,
-    .press = recents_press,
-    .tap = recents_tap,
-    .drag = recents_drag,
-};
+const fig_screen_t FIG_SCREEN_RECENTS = { .name = "recents", .enter = enter, .step = step, .draw = draw, .press = press, .tap = tap,
+                                          .drag = drag, .swipe_claim = claim, .rotary = rotary, .edge_action = edge, .edge_tap = close_all };
 
 void fig__recent_open(void)
 {
     if (fig_nav_top() == &FIG_SCREEN_RECENTS) return;
     fig_nav_jump(NULL);
-    fig_nav_push(&FIG_SCREEN_RECENTS, FIG_ENTER_PUSH);
+    fig_nav_push(&FIG_SCREEN_RECENTS, FIG_ENTER_RISE);
 }

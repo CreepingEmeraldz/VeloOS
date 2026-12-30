@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+<!-- figOS sport (wasm-apps/sport): the ring of ticks part full, the time's two bars in it -->
+<circle id="disc" cx="96" cy="96" r="96" fill="#1B2410"/>
+<circle cx="96" cy="96" r="70" fill="none" stroke="#4A6121" stroke-width="16" stroke-dasharray="10 8.33"/>
+<path d="M96 26 A70 70 0 1 1 30 119" fill="none" stroke="#C6FF4D" stroke-width="16" stroke-dasharray="10 8.33"/>
+<path d="M104 56 L72 104 H94 L86 138 L122 86 H98 Z" fill="#FFFFFF"/>
+</svg>

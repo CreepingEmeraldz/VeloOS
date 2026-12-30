@@ -1,0 +1,52 @@
+# The phone's camera: no phone, no permission, a tap wanted there; the picture, a photo, the timer, the other camera; and
+# it closes with its screen
+companion off
+wait 7
+open camera
+wait 1
+expect screen camera
+expect text Phone not connected
+shot 01-no-phone
+companion on
+companion camera denied
+wait 1
+tap 233 420
+wait 1
+expect text Not allowed yet
+shot 02-denied
+companion camera touch
+tap 233 420
+wait 1
+expect text Open it on your phone
+shot 03-touch
+companion camera ok
+tap 233 420
+wait 0.3
+expect text Opening the camera
+shot 04-opening
+wait 2.5
+shot 05-picture
+tap 233 392
+wait 0.12
+film taken 6 2
+shot 06-taken
+expect companion photo back
+wait 2
+expect text 1 photo
+shot 07-one
+tap 345 362
+wait 0.3
+expect text 3s
+tap 233 392
+wait 1.2
+shot 08-counting
+wait 4
+expect text 2 photos
+tap 121 362
+wait 1.5
+shot 09-front
+swipe back
+wait 1
+expect companion camera closed
+home
+wait 0.5

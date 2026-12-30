@@ -94,3 +94,36 @@ int fig_measure_start(const struct fig_app *app, fig_measure_t what);
 void fig_measure_stop(const struct fig_app *app);
 /// How the app's last measurement is going; *value (may be NULL) is written when it is FIG_MEASURE_DONE.
 fig_measure_state_t fig_measure_get(const struct fig_app *app, int *value);
+
+// ----- what the watch measures by itself, its limits and goals: the health apps' settings -----
+// Kept by the system, one value each for every app (Heart rate sets the high limit; Workout reads the maximum for its
+// zones). The system watches the limits and the times itself, screen on or off: every five minutes it reads the records it
+// keeps anyway, and says so in the name of the app the setting is about, at most once an hour. While nothing is set it
+// wakes for nothing.
+typedef enum {
+    FIG_HEALTH_HR_AUTO,                  // 1: heart rate measured by itself, every 5 minutes; 0: only when asked
+    FIG_HEALTH_HR_HIGH,                  // bpm while still that is told about (0: off)
+    FIG_HEALTH_HR_LOW,
+    FIG_HEALTH_HR_MAX,                   // the highest heart rate, bpm: the zones are parts of it
+    FIG_HEALTH_SPO2_AUTO,                // blood oxygen by itself, every half hour
+    FIG_HEALTH_SPO2_LOW,                 // % under which it is told about (0: off)
+    FIG_HEALTH_STRESS_AUTO,
+    FIG_HEALTH_STRESS_HIGH,
+    FIG_HEALTH_GOAL_STEPS,               // the day's goals, as fig_health_today gives them
+    FIG_HEALTH_GOAL_KCAL,
+    FIG_HEALTH_GOAL_ACTIVE,              // minutes of exercise
+    FIG_HEALTH_GOAL_STAND,               // hours with some standing
+    FIG_HEALTH_MOVE,                     // 1: a word ten minutes before an hour with under 250 steps ends (9:00 to 21:00)
+    FIG_HEALTH_GOAL_SLEEP,               // minutes a night
+    FIG_HEALTH_BEDTIME,                  // minutes after midnight it reminds of bed (0: off)
+    FIG_HEALTH_SETTINGS
+} fig_health_setting_t;
+/// Its value; −1: this device can't (it measures by itself whatever is asked, or keeps no records).
+int fig_health_setting(fig_health_setting_t what);
+/// FIG_OK, FIG_ERR_ARG (no such value), FIG_ERR_DENIED (health data isn't allowed), FIG_ERR_UNSUPPORTED.
+int fig_health_set(const struct fig_app *app, fig_health_setting_t what, int v);
+/// The part of its zones a heart rate is in: 0 none (at rest), 1 easy, 2 fat burn, 3 cardio, 4 peak (50, 60, 70 and 85 % of
+/// the maximum); and where zone z begins, bpm.
+int fig_health_zone(int bpm);
+int fig_health_zone_from(int z);
+extern const char *const FIG_HEALTH_ZONE[5];

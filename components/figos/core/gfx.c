@@ -455,6 +455,7 @@ void gfx_init(void)
 }
 
 uint8_t *gfx_rgb(void) { return fb; }
+const uint8_t *gfx_shown(void) { return board_frames ? fbs[cur ^ 1] : NULL; }
 uint8_t *gfx__frame(int i) { return fbs[i & 1]; }
 
 void gfx_invalidate(void) { all = true; }
@@ -728,6 +729,7 @@ void gfx_snap_end(void)
     nraw = 0;
     clip_reset(); shape__clip_apply();
 }
+const uint8_t *gfx_snap_px(void) { return lsnap; }
 void gfx_snap_release(void)              // the transition is over: its picture (a whole frame) goes back to the heap
 {
     heap_caps_free(lsnap); lsnap = NULL;

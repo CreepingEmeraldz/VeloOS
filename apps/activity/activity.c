@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../../components/figos/ui/health_menu.h"
+
 enum { RINGS, STEPS, KCAL, EXERCISE, STAND, NPAGES };
 
 static fig_health_day_t day;
@@ -101,7 +103,9 @@ static void draw_page(const fig_xf_t *f, float a, int p, float cx)
     fig_text_mid(&FIG_TYPE_NUMERAL_MEDIUM, count(n, sizeof n, m.v), f, cx, 144, th->onSurface, a);
     if (m.goal > 0) snprintf(t, sizeof t, "of %s %s", count(n, sizeof n, m.goal), m.unit);
     else snprintf(t, sizeof t, "%s", m.unit);
-    fig_text_mid(&FIG_TYPE_BODY_MEDIUM, t, f, cx, 204, th->onSurfaceVariant, a);
+    float wt = fig_text_width(&FIG_TYPE_BODY_MEDIUM, t);
+    fig_text_mid(&FIG_TYPE_BODY_MEDIUM, t, f, cx - (FIG_ICON_SIZE_S + FIG_SPACE_XS) / 2, 204, th->onSurfaceVariant, a);
+    fig_icon(f, FIG_ICON_EDIT, cx + (wt + FIG_SPACE_XS) / 2, 204, FIG_ICON_SIZE_S, th->onSurfaceVariant, a);
 
     int top = 1;
     for (int i = 0; i < FIG_HEALTH_HOURS; i++) if (hour(p, i) > top) top = hour(p, i);
@@ -152,6 +156,35 @@ static void draw(const fig_xf_t *f, float a)
     fig_page_indicator(f, a, NPAGES, pg.value);
 }
 
+// ----- the goals: a blind that a tap on the page brings down (the rings and the gauge have the rim, so its button is hidden) -----
+FIG_HEALTH_VALUES(G_STEPS, ACTIVITY_APP, "Steps", FIG_HEALTH_GOAL_STEPS, 3000, 4000, 5000, 6000, 7000, 8000, 10000, 12000, 15000, 20000);
+FIG_HEALTH_VALUES(G_KCAL, ACTIVITY_APP, "Calories", FIG_HEALTH_GOAL_KCAL, 200, 300, 400, 500, 600, 700, 800, 1000);
+FIG_HEALTH_VALUES(G_MIN, ACTIVITY_APP, "Exercise", FIG_HEALTH_GOAL_ACTIVE, 15, 20, 30, 45, 60, 90, 120);
+FIG_HEALTH_VALUES(G_STAND, ACTIVITY_APP, "Stand", FIG_HEALTH_GOAL_STAND, 6, 8, 10, 12, 14);
+static int set_n(void) { return 5; }
+static void set_i(int i, fig_menu_item_t *o)
+{
+    if (i == 0) fig__health_pick(o, "Steps", FIG_HEALTH_GOAL_STEPS, &G_STEPS);
+    else if (i == 1) fig__health_pick(o, "Calories", FIG_HEALTH_GOAL_KCAL, &G_KCAL);
+    else if (i == 2) fig__health_pick(o, "Exercise", FIG_HEALTH_GOAL_ACTIVE, &G_MIN);
+    else if (i == 3) fig__health_pick(o, "Stand", FIG_HEALTH_GOAL_STAND, &G_STAND);
+    else { fig__health_switch(o, "Move reminders", "9:00 to 21:00", FIG_HEALTH_MOVE); o->apart = true; }
+}
+static void set_p(int i) { if (i == 4) fig__health_flip(&ACTIVITY_APP, FIG_HEALTH_MOVE); }
+static const fig_menu_t SETTINGS = { .app = &ACTIVITY_APP, .title = "Goals", .count = set_n, .item = set_i, .pick = set_p };
+static const fig_top_bar_t *bar(void)
+{
+    static const fig_top_bar_t B = { .n = 1, .slot = { { .kind = FIG_SLOT_BLIND, .icon = FIG_ICON_TARGET, .label = "Goals", .menu = &SETTINGS } }, .hidden = 1 };
+    return allowed() ? &B : NULL;
+}
+static void tap(float x, float y)
+{
+    (void)x; (void)y;
+    if (!allowed()) return;
+    fig_sfx(FIG_SFX_CLICK);
+    fig_top_bar_open(bar(), 0);
+}
+
 static void go_page(int p) { if (p != page) { page = p; fig_sfx(FIG_SFX_CLICK); } fig_spring_to(&pg, (float)page); }
 static void press(float x, float y, bool down) { if (down) { downX = x; downY = y; } }
 static bool drag(int phase, int axis, float dx, float dy, float v)          // (as Flashlight's pages)
@@ -185,7 +218,7 @@ static bool rotary(int n)
 }
 
 static const fig_screen_t MAIN = { .name = "activity", .app = &ACTIVITY_APP, .enter = enter, .step = step, .draw = draw,
-                                   .press = press, .drag = drag, .rotary = rotary, .swipe = FIG_SWIPE_CONTENT };
+                                   .press = press, .tap = tap, .top_bar = bar, .drag = drag, .rotary = rotary, .swipe = FIG_SWIPE_CONTENT };
 
 static void on_open(void)
 {

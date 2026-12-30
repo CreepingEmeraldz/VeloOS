@@ -108,6 +108,8 @@ int fig_textview_undo_depth(const fig_textview_t *tv);
 
 /// The state: FIG_TV_IDLE, _CURSOR, _SELECTION; the cursor (−1: none) and the selection (a == b: none).
 int fig_textview_state(const fig_textview_t *tv);
+/// How far its text has scrolled up from rest, px (a top bar over it fades away with it).
+float fig_textview_scrolled(const fig_textview_t *tv);
 void fig_textview_range(const fig_textview_t *tv, int *a, int *b);
 /// Put the cursor at byte `at` (a script, or the app opening at the end); a selection a…b; none (leaving).
 void fig_textview_caret(fig_textview_t *tv, int at);

@@ -285,6 +285,7 @@ esp_codec_dev_handle_t board_speaker(void) { return NULL; }
 esp_codec_dev_handle_t board_mic(void) { return NULL; }
 
 float host_level = -1;
+bool host_mic_dead;                      // `voice dead`: the mic is asked for and gives up a second later, as the watch's
 // ----- audio.h: recording gives back a made-up clip as long as it ran (a tone at the `voice` level); nothing plays -----
 static bool recording;
 static int16_t *clip;
@@ -320,7 +321,7 @@ const int16_t *audio_rec_stop(size_t *n)
     *n = k;
     return clip;
 }
-bool audio_recording(void) { return recording; }
+bool audio_recording(void) { if (recording && host_mic_dead && fig_now() - rec_t0 > 1) recording = false; return recording; }
 void audio_play(const int16_t *s, size_t n) { (void)s; (void)n; }
 void audio_play_end(void) {}
 float audio_level(void) { if (host_level > recPeak) recPeak = host_level; return host_level; }
@@ -557,3 +558,12 @@ time_t host_time(time_t *out)
     if (out) *out = t;
     return t;
 }
+
+// ----- what the watch measures by itself (sys/health_set.c): on, as the stock starts -----
+int board_health_auto(int kind, int set)
+{
+    static int on[3] = { 1, 1, 1 };
+    if (set >= 0 && on[kind] != set) { on[kind] = set; printf("health: automatic %s %s\n", kind == 0 ? "heart rate" : kind == 1 ? "oxygen" : "stress", set ? "on" : "off"); }
+    return on[kind];
+}
+int board_health_age(void) { return 25; }

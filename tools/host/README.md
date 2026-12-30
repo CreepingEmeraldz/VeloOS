@@ -74,7 +74,7 @@ the fake clock.
 | `press top\|bottom` | a short click |
 | `button top\|bottom down\|up\|press\|hold\|double` | the buttons by hand, or press 80 ms, hold 800 ms, two presses 120 ms apart |
 | `battery N` | `board_battery` |
-| `voice L` | `audio_level()` (0–1; −1 none) |
+| `voice L`, `voice dead` | `audio_level()` (0–1; −1 none); a mic that gives up a second after it is asked for |
 | `finger on\|off` | a fingertip instead of a mouse point: the touch reports a contact's centroid, which can't come within 16 px of the glass's edge, with ±1.5 px of jitter; a drag lifts while still moving (its release velocity, no 50 ms rest); `swipe back` starts 22 px in, where a fingertip first reports at the edge. Touch is read once a frame: with `--pace` at the board's 59.4, 29.7 or 19.8 Hz, else 30 Hz |
 | `tilt G`, `accel AX AY AZ`, `shake` | the accelerometer, in g |
 | `invalidate [mid]` | `gfx_invalidate()`; mid: while the next partial frame is being drawn, as a watch waking does |
@@ -91,7 +91,7 @@ the fake clock.
 | `knob +N\|-N [S]`, `knob press\|hold [S]\|down\|up` | a board with a knob (caps `"knob"`): N detents (spread over S s, 0.03 s each) / its press (the top button), 80 ms, held 0.8 s (or S), by hand |
 | `ambient on\|off` | the board's always-on display (`board_ambient`): the screen off and the panel lit, the face drawn once a minute; off wakes it |
 | `aod 0\|1\|2` (host) | the watch's always-on setting: off, all day, smart (`tools/host/scenarios/p13-aod-faces.scn`) |
-| `companion on\|off\|deaf`, `companion playing\|paused TITLE\|ARTIST [POS DUR]`, `companion nothing\|noaccess`, `companion queue N\|none\|drop`, `companion gemini HEARD\|ANSWER`, `companion gemini error 1…4`, `companion reply ok\|fail`, `companion call ok\|denied\|fail`, `companion sos call\|alarm\|dial\|fail`, `expect companion WORDS` (host) | the phone with IDK Companion (docs/r1-extensions.md; `tools/host/src/companion_host.c`): its link (deaf: nothing answers), its player and queue, what Gemini answers, what becomes of a reply, a call, an SOS; and what it was asked |
+| `companion on\|off\|deaf`, `companion playing\|paused TITLE\|ARTIST [POS DUR]`, `companion nothing\|noaccess`, `companion queue N\|none\|drop`, `companion gemini HEARD\|ANSWER`, `companion gemini error 1…4`, `companion write WORDS`, `companion weather TEMP WMO CITY\|off\|error E`, `companion camera ok\|touch\|denied\|off`, `companion store N\|off\|error E`, `companion get ok\|error E`, `companion update none\|VERSION\|NOTES`, `companion update error E`, `companion reply ok\|fail`, `companion call ok\|denied\|fail`, `companion sos call\|alarm\|dial\|fail`, `expect companion WORDS` (host) | the phone with IDK Companion (docs/r1-extensions.md; `tools/host/src/companion_host.c`): its link (deaf: nothing answers), its player and queue, what Gemini answers, what becomes of a reply, a call, an SOS; and what it was asked |
 | `leds on\|off` | a board with LEDs (caps `"leds"`): each `shot NAME` also writes `NAME.leds.png`, the panel (black outside the glass) in a margin where each LED glows just outside the glass at its own angle round the rim (`fig_leds_angle`), and the contact sheet's cells and `film` strips show them too (`src/leds_view.c`); `NAME.png` stays as it is. On by default; `--no-leds` on the command line turns it off from the start (`--leds` is still accepted and changes nothing) |
 | `frame-ms N` | the frame loop waits N ms between frames instead of 33 (a loop as slow as the board's; `frame-ms 0`: back to 33) |
 

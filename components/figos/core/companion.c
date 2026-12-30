@@ -62,6 +62,26 @@ static struct {
     uint8_t sosKind, sosId;
     cp_sos_how_t sosHow;
     double sosNext;
+    // the weather
+    cp_weather_t wx;
+    req_t wxReq;
+    uint32_t wxV;
+    double wxAskedAt;
+    // the phone's camera: the picture shown and the one coming, made while it's open
+    cp_cam_t cam;
+    uint16_t *camPx, *camIn;
+    int camW, camH;                      // of the one coming
+    uint8_t camFrame;
+    double camAliveAt;
+    // the store
+    req_t store, get;
+    cp_store_item_t *shelf;
+    int shelfN;
+    uint32_t shelfV, shelfHave;
+    char getId[16];
+    int getPct;
+    // the firmware
+    cp_update_t up;
 } *S;
 
 static bool st(void)
@@ -86,6 +106,11 @@ const char *cp_err_title(cp_err_t e)
     case CP_ERR_NO_NET: return "Phone is offline";
     case CP_ERR_PERMISSION: return "Not allowed yet";
     case CP_ERR_MEMORY: return "Not enough memory";
+    case CP_ERR_MIC: return "The mic didn't start";
+    case CP_ERR_ROOM: return "Storage is full";
+    case CP_ERR_BATTERY: return "Charge the watch first";
+    case CP_ERR_SERVER: return "The site didn't answer";
+    case CP_ERR_PLACE: return "Location unknown";
     default: return "That didn't work";
     }
 }
@@ -99,6 +124,11 @@ const char *cp_err_text(cp_err_t e)
     case CP_ERR_NO_NET: return "It needs the internet for this";
     case CP_ERR_PERMISSION: return "Allow it in IDK Companion";
     case CP_ERR_MEMORY: return "Close an app and try again";
+    case CP_ERR_MIC: return "End any call and try again";
+    case CP_ERR_ROOM: return "Remove an app in Storage";
+    case CP_ERR_BATTERY: return "It needs 30% or the charger";
+    case CP_ERR_SERVER: return "Try again in a few minutes";
+    case CP_ERR_PLACE: return "Allow location in IDK Companion";
     default: return "Try again in a moment";
     }
 }
@@ -140,8 +170,8 @@ bool cp_sending(void) { return S && (S->txn || (S->clip && S->clipAt < S->clipN)
 bool cp_waiting(void)
 {
     if (!S) return false;
-    const req_t *r[] = { &S->reply, &S->ask, &S->sos, &S->dial };
-    for (int i = 0; i < 4; i++) if (r[i]->state == CP_SENDING || r[i]->state == CP_WORKING) return true;
+    const req_t *r[] = { &S->reply, &S->ask, &S->sos, &S->dial, &S->get };
+    for (int i = 0; i < 5; i++) if (r[i]->state == CP_SENDING || r[i]->state == CP_WORKING) return true;
     return false;
 }
 
@@ -192,7 +222,8 @@ static void clip_free(void) { heap_caps_free(S->clip); S->clip = NULL; S->clipN 
 static void put32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
 static uint32_t get32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
-static req_t *clip_req(void) { return S->key == CP_ASK ? &S->ask : &S->reply; }
+static bool asks(uint32_t key) { return key == CP_ASK || key == CP_DICTATE; }
+static req_t *clip_req(void) { return asks(S->key) ? &S->ask : &S->reply; }
 
 static void pump_clip(double t)
 {
@@ -228,7 +259,7 @@ void cp_reply_about(uint32_t key, const char *title, const char *text)
 // so the phone finds the message by its words
 static void tell_note(uint32_t key)
 {
-    if (S->noteKey != key || key == CP_ASK) return;
+    if (S->noteKey != key || asks(key)) return;
     uint8_t m[MSG] = { 'R', '1', 'N' };
     int a = (int)strlen(S->noteTitle), b = (int)strlen(S->noteText);
     put32(m + 3, key);
@@ -245,7 +276,7 @@ int cp_reply_voice(uint32_t key, const int16_t *pcm, size_t n)
     S->key = key;
     req_t *r = clip_req();
     *r = (req_t){ .state = CP_SENDING };
-    if (key == CP_ASK) { S->heardN = S->answerN = S->part = 0; S->heard[0] = S->answer[0] = 0; S->askV++; }
+    if (asks(key)) { S->heardN = S->answerN = S->part = 0; S->heard[0] = S->answer[0] = 0; S->askV++; }
     if (!cp_on()) { fail(r, CP_ERR_OFFLINE); return FIG_ERR_OFFLINE; }
     S->clip = encode(pcm, n, &S->clipN);
     if (!S->clip) { fail(r, CP_ERR_MEMORY); return FIG_ERR_NO_MEM; }
@@ -275,13 +306,13 @@ int cp_reply_text(uint32_t key, const char *s)
 cp_state_t cp_reply_state(cp_err_t *err, float *progress)
 {
     if (err) *err = S ? S->reply.err : CP_OK;
-    if (progress) *progress = S && S->clipN && S->key != CP_ASK ? (float)S->clipAt / S->clipN : 0;
+    if (progress) *progress = S && S->clipN && !asks(S->key) ? (float)S->clipAt / S->clipN : 0;
     return S ? S->reply.state : CP_IDLE;
 }
 void cp_reply_cancel(void)
 {
     if (!S) return;
-    if (S->key != CP_ASK) clip_free();
+    if (!asks(S->key)) clip_free();
     S->reply = (req_t){ 0 };
 }
 
@@ -293,13 +324,13 @@ void cp_ask(cp_ask_t *o)
     o->heard = o->answer = "";
     if (!S) return;
     o->state = S->ask.state; o->err = S->ask.err; o->version = S->askV;
-    o->progress = S->clipN && S->key == CP_ASK ? (float)S->clipAt / S->clipN : 0;
+    o->progress = S->clipN && asks(S->key) ? (float)S->clipAt / S->clipN : 0;
     o->heard = S->heard; o->answer = S->answer;
 }
 void cp_ask_cancel(void)
 {
     if (!S) return;
-    if (S->key == CP_ASK) clip_free();
+    if (asks(S->key)) clip_free();
     if (open_req(&S->ask)) cp_send("R1G\x03", 4);        // (it stops asking)
     S->ask = (req_t){ 0 };
 }
@@ -506,6 +537,226 @@ cp_state_t cp_sos_state(cp_err_t *err, cp_sos_how_t *how)
 }
 void cp_sos_end(void) { if (S) S->sos = (req_t){ 0 }; }
 
+// ----- the weather -----
+
+bool cp_weather(cp_weather_t *o)
+{
+    if (!S || !S->wx.w.received) { memset(o, 0, sizeof *o); return false; }
+    *o = S->wx;
+    return true;
+}
+uint32_t cp_weather_version(void) { return S ? S->wxV : 0; }
+int cp_weather_ask(void)
+{
+    if (!st()) return FIG_ERR_NO_MEM;
+    double t = fig_now();
+    if (S->wxAskedAt && t - S->wxAskedAt < 10) return FIG_OK;
+    int rc = cp_send("R1P\x01", 4);
+    S->wxReq = (req_t){ .state = CP_WORKING, .until = t + ANSWER_S + 10 };        // (it asks its own server)
+    if (rc == FIG_OK) S->wxAskedAt = t; else fail(&S->wxReq, err_of(rc));
+    return rc;
+}
+cp_state_t cp_weather_state(cp_err_t *err) { if (err) *err = S ? S->wxReq.err : CP_OK; return S ? S->wxReq.state : CP_IDLE; }
+static int wmo(uint8_t c) { return 100 + c; }
+static void on_weather(const uint8_t *m, int n)          // m: after "R1P"
+{
+    cp_weather_t *x = &S->wx;
+    if (m[0] == 0x10 && n >= 17) {                       // now: °C, code, feels, humidity, wind, flags (bit 0: day), first
+        x->w.temp_c = (int8_t)m[1]; x->w.code = wmo(m[2]);          // hour, sunrise, sunset (UTC), the place
+        x->feels_c = (int8_t)m[3]; x->humidity = m[4]; x->wind_kmh = m[5]; x->day = m[6] & 1;
+        x->w.first_hour = m[7] % 24;
+        x->w.sunrise = (time_t)get32(m + 8); x->w.sunset = (time_t)get32(m + 12);
+        cut(x->w.city, sizeof x->w.city, (const char *)m + 16, n - 16);
+        x->w.received = time(NULL);
+        if (open_req(&S->wxReq)) done(&S->wxReq);
+    } else if (m[0] == 0x11 && n >= 1 + 2 * FIG_WEATHER_HOURS) {
+        for (int i = 0; i < FIG_WEATHER_HOURS; i++) { x->w.hour[i].temp_c = (int8_t)m[1 + 2 * i]; x->w.hour[i].code = wmo(m[2 + 2 * i]); }
+    } else if (m[0] == 0x12 && n >= 1 + 3 * FIG_WEATHER_DAYS) {
+        for (int i = 0; i < FIG_WEATHER_DAYS; i++) { x->w.day[i].lo_c = (int8_t)m[1 + 3 * i]; x->w.day[i].hi_c = (int8_t)m[2 + 3 * i]; x->w.day[i].code = wmo(m[3 + 3 * i]); }
+    } else if (m[0] == 0x13 && n >= 2) {                 // it couldn't: 1 no internet, 2 the site, 5 it doesn't know where it is
+        if (open_req(&S->wxReq)) fail(&S->wxReq, m[1] == 1 ? CP_ERR_NO_NET : m[1] == 5 ? CP_ERR_PLACE : CP_ERR_SERVER);
+    } else return;
+    S->wxV++;
+}
+
+// ----- the phone's camera -----
+// A picture comes as 4 × 4 blocks of two RGB565 colours and a bit for each pixel (6 bytes), only the blocks that changed:
+// a scene that stands still costs the link nothing. It is shown once all of it is here.
+#define CAM_MAX 128                      // px a side
+#define CAM_ALIVE_S 4                    // the phone is told the watch still looks
+
+static void cam_off(void)
+{
+    heap_caps_free(S->camPx); heap_caps_free(S->camIn);
+    S->camPx = S->camIn = NULL; S->camW = S->camH = 0;
+    S->cam = (cp_cam_t){ 0 };
+}
+int cp_cam_cmd(int cmd, int arg)
+{
+    if (!st()) return FIG_ERR_NO_MEM;
+    uint8_t m[5] = { 'R', '1', 'C', (uint8_t)cmd, (uint8_t)arg };
+    int rc = cp_send(m, sizeof m);
+    if (cmd == CP_CAM_CLOSE) { cam_off(); return rc; }
+    if (cmd == CP_CAM_OPEN) {
+        cam_off();
+        S->cam.state = CP_CAM_OPENING;
+        S->camAliveAt = fig_now();
+        if (rc != FIG_OK) { S->cam.state = CP_CAM_FAILED; S->cam.err = err_of(rc); }
+    }
+    return rc;
+}
+void cp_cam(cp_cam_t *o)
+{
+    if (!S) { memset(o, 0, sizeof *o); return; }
+    *o = S->cam;
+    o->px = S->cam.w ? S->camPx : NULL;
+}
+static void on_camera(const uint8_t *m, int n)           // m: after "R1C"
+{
+    cp_cam_t *c = &S->cam;
+    if (c->state == CP_CAM_OFF) return;                  // (its screen went)
+    if (m[0] == 0x10 && n >= 4) {                        // how it stands: state, a number, flags (bit 0: the front camera)
+        cp_cam_state_t was = c->state;
+        c->state = m[1] >= CP_CAM_OPENING && m[1] <= CP_CAM_FAILED ? (cp_cam_state_t)m[1] : CP_CAM_FAILED;
+        c->front = m[3] & 1;
+        c->count = c->state == CP_CAM_COUNTING ? m[2] : 0;
+        if (c->state == CP_CAM_TAKEN && was != CP_CAM_TAKEN) c->photos++;
+        if (c->state == CP_CAM_FAILED) c->err = m[2] == 1 ? CP_ERR_PERMISSION : CP_ERR_REFUSED;
+    } else if (m[0] == 0x11 && n >= 4) {                 // a picture begins: its number, blocks across and down
+        int w = m[2] * 4, h = m[3] * 4;
+        if (!w || !h || w > CAM_MAX || h > CAM_MAX) return;
+        if (w != S->camW || h != S->camH || !S->camIn) {
+            heap_caps_free(S->camPx); heap_caps_free(S->camIn);
+            S->camPx = heap_caps_calloc((size_t)(w * h), 2, MALLOC_CAP_SPIRAM);
+            S->camIn = heap_caps_calloc((size_t)(w * h), 2, MALLOC_CAP_SPIRAM);
+            if (!S->camPx || !S->camIn) { cam_off(); c->state = CP_CAM_FAILED; c->err = CP_ERR_MEMORY; return; }
+            S->camW = w; S->camH = h; c->w = c->h = 0;
+        }
+        S->camFrame = m[1];
+    } else if (m[0] == 0x12 && n >= 4) {                 // blocks: which picture, where the first one is, 6 bytes each
+        if (!S->camIn || m[1] != S->camFrame) return;
+        int at = m[2] | m[3] << 8, across = S->camW / 4, all = across * (S->camH / 4);
+        for (const uint8_t *b = m + 4; b + 6 <= m + n && at < all; b += 6, at++) {
+            uint16_t lo = (uint16_t)(b[0] | b[1] << 8), hi = (uint16_t)(b[2] | b[3] << 8), bits = (uint16_t)(b[4] | b[5] << 8);
+            uint16_t *p = S->camIn + (at / across * 4) * S->camW + at % across * 4;
+            for (int i = 0; i < 16; i++) p[(i >> 2) * S->camW + (i & 3)] = bits >> i & 1 ? hi : lo;
+        }
+    } else if (m[0] == 0x13 && n >= 2) {                 // … and ends: shown
+        if (!S->camIn || m[1] != S->camFrame) return;
+        memcpy(S->camPx, S->camIn, (size_t)(S->camW * S->camH) * 2);
+        c->w = S->camW; c->h = S->camH; c->frame++;
+    }
+}
+
+// ----- the store -----
+
+int cp_store_ask(void)
+{
+    if (!st()) return FIG_ERR_NO_MEM;
+    if (!S->shelf) S->shelf = heap_caps_calloc(CP_STORE_MAX, sizeof *S->shelf, MALLOC_CAP_SPIRAM);
+    S->store = (req_t){ .state = CP_WORKING, .until = fig_now() + VOICE_S };      // (the phone asks the site)
+    S->shelfHave = 0;
+    if (!S->shelf) { fail(&S->store, CP_ERR_MEMORY); return FIG_ERR_NO_MEM; }
+    int rc = cp_send("R1S\x01", 4);
+    if (rc != FIG_OK) fail(&S->store, err_of(rc));
+    S->shelfV++;
+    return rc;
+}
+cp_state_t cp_store(cp_err_t *err, int *n, uint32_t *version)
+{
+    if (err) *err = S ? S->store.err : CP_OK;
+    if (n) *n = S && S->shelf && S->store.state == CP_DONE ? S->shelfN : 0;
+    if (version) *version = S ? S->shelfV : 0;
+    return S ? S->store.state : CP_IDLE;
+}
+bool cp_store_item(int i, cp_store_item_t *out)
+{
+    if (!S || !S->shelf || i < 0 || i >= S->shelfN) return false;
+    *out = S->shelf[i];
+    return true;
+}
+int cp_store_get(const char *id)
+{
+    if (!st()) return FIG_ERR_NO_MEM;
+    size_t n = id ? strlen(id) : 0;
+    if (!n || n > 15) return FIG_ERR_ARG;
+    if (open_req(&S->get)) return FIG_ERR_BUSY;          // one at a time
+    uint8_t m[4 + 16] = { 'R', '1', 'S', 2 };
+    memcpy(m + 4, id, n);
+    int rc = cp_send(m, 4 + (int)n);
+    memcpy(S->getId, id, n + 1);
+    S->getPct = 0;
+    S->get = (req_t){ .state = CP_WORKING, .until = fig_now() + VOICE_S };
+    if (rc != FIG_OK) fail(&S->get, err_of(rc));
+    S->shelfV++;
+    return rc;
+}
+cp_state_t cp_store_got(cp_err_t *err, int *pct, char *id)
+{
+    if (err) *err = S ? S->get.err : CP_OK;
+    if (pct) *pct = S ? S->getPct : 0;
+    if (id) memcpy(id, S ? S->getId : (char[16]){ 0 }, 16);
+    return S ? S->get.state : CP_IDLE;
+}
+void cp_store_free(void)
+{
+    if (!S) return;
+    heap_caps_free(S->shelf); S->shelf = NULL; S->shelfN = 0;
+    S->store = (req_t){ 0 };
+}
+static cp_err_t phone_err(uint8_t e)                      // 1 no internet, 2 the site, 3 no room here, 4 the battery
+{
+    static const cp_err_t E[] = { CP_ERR_REFUSED, CP_ERR_NO_NET, CP_ERR_SERVER, CP_ERR_ROOM, CP_ERR_BATTERY };
+    return e < 5 ? E[e] : CP_ERR_REFUSED;
+}
+static void on_store(const uint8_t *m, int n)            // m: after "R1S"
+{
+    if (m[0] == 0x10 && n >= 6) {                        // an item: which, how many, flags, KB, "id|name|about"
+        int i = m[1], total = m[2] > CP_STORE_MAX ? CP_STORE_MAX : m[2];
+        if (!S->shelf || !open_req(&S->store)) return;
+        if (!total) { S->shelfN = 0; done(&S->store); S->shelfV++; return; }
+        if (i >= total) return;
+        cp_store_item_t *t = &S->shelf[i];
+        char rest[96];
+        pair(m + 6, n - 6, t->id, sizeof t->id, rest, sizeof rest);
+        pair((const uint8_t *)rest, (int)strlen(rest), t->name, sizeof t->name, t->about, sizeof t->about);
+        t->flags = m[3]; t->kb = (uint16_t)(m[4] | m[5] << 8);
+        S->shelfN = total;
+        S->shelfHave |= 1u << i;
+        S->store.until = fig_now() + ANSWER_S;
+        if (S->shelfHave == (total == 32 ? 0xFFFFFFFFu : (1u << total) - 1)) { done(&S->store); S->shelfV++; }
+    } else if (m[0] == 0x11 && n >= 3) {                 // the app on its way: 1 going (percent), 2 installed, 0 failed (why)
+        if (!open_req(&S->get)) return;
+        S->get.until = fig_now() + VOICE_S;
+        if (m[1] == 1) S->getPct = m[2] > 100 ? 100 : m[2];
+        else if (m[1] == 2) {
+            S->getPct = 100;
+            done(&S->get);
+            for (int i = 0; S->shelf && i < S->shelfN; i++)
+                if (!strcmp(S->shelf[i].id, S->getId)) S->shelf[i].flags = (uint8_t)((S->shelf[i].flags & ~CP_APP_UPDATE) | CP_APP_INSTALLED);
+        } else fail(&S->get, phone_err(m[2]));
+        S->shelfV++;
+    } else if (m[0] == 0x12 && n >= 2 && open_req(&S->store)) { fail(&S->store, phone_err(m[1])); S->shelfV++; }
+}
+
+// ----- a new firmware -----
+
+void cp_update(cp_update_t *o) { if (S) *o = S->up; else memset(o, 0, sizeof *o); }
+int cp_update_cmd(int cmd)
+{
+    if (!st()) return FIG_ERR_NO_MEM;
+    uint8_t m[4] = { 'R', '1', 'U', (uint8_t)cmd };
+    return cp_send(m, sizeof m);
+}
+static void on_update(const uint8_t *m, int n)           // m: after "R1U": state, percent (or why it failed), "version|notes"
+{
+    if (m[0] != 0x10 || n < 3 || m[1] > CP_UP_FAILED) return;
+    cp_update_t u = { .state = (cp_up_state_t)m[1], .v = S->up.v + 1 };
+    if (u.state == CP_UP_FAILED) u.err = phone_err(m[2]); else u.pct = m[2] > 100 ? 100 : m[2];
+    pair(m + 3, n - 3, u.version, sizeof u.version, u.notes, sizeof u.notes);
+    S->up = u;
+}
+
 // ----- the phone's messages -----
 
 bool cp_msg(const void *msg, int n)
@@ -516,6 +767,11 @@ bool cp_msg(const void *msg, int n)
     case 'M': if (n >= 5) on_media(m + 3, n - 3); return true;
     case 'D': on_calls(m + 3, n - 3); return true;
     case 'G': if (n >= 5) on_gemini(m + 3, n - 3); return true;   // (4 bytes: Gemini opened on the phone, or not)
+    case 'P': on_weather(m + 3, n - 3); return true;
+    case 'C': if (m[3] >= ' ') return false;             // "R1C" and an app's id: that app's (sys/wasm_apps.c)
+              on_camera(m + 3, n - 3); return true;
+    case 'S': on_store(m + 3, n - 3); return true;
+    case 'U': on_update(m + 3, n - 3); return true;
     case 'R':                                             // a reply's: 1 sent, 0 no such notification, 2 it takes no reply
         if (n < 8 || !open_req(&S->reply) || get32(m + 4) != S->key) return true;
         if (m[3] == 1) done(&S->reply); else fail(&S->reply, CP_ERR_REFUSED);
@@ -526,7 +782,7 @@ bool cp_msg(const void *msg, int n)
         if (!open_req(r)) return true;
         if (m[3] == 5 && S->clip && !S->again) { S->again = 1; S->clipAt = 0; S->seq = 0; r->state = CP_SENDING; return true; }
         clip_free();
-        if (m[3] == 2) r->until = fig_now() + (S->key == CP_ASK ? ASK_S : VOICE_S);
+        if (m[3] == 2) r->until = fig_now() + (asks(S->key) ? ASK_S : VOICE_S);
         else if (m[3] == 1) { if (r == &S->reply) done(r); }
         else fail(r, m[3] == 3 ? CP_ERR_NO_SPEECH : m[3] == 4 ? CP_ERR_NO_KEY : m[3] == 6 ? CP_ERR_NO_NET : CP_ERR_REFUSED);
         return true;
@@ -571,9 +827,18 @@ void cp_step(void)
             memset(&S->m.now, 0, sizeof S->m.now);
             S->m.pos_s = S->m.dur_s = 0; S->m.volume = -1;
             S->queueAskedAt = 0; queue_state(CP_QUEUE_ASKING, 0);
+            if (S->cam.state != CP_CAM_OFF) { cam_off(); S->cam.state = CP_CAM_FAILED; S->cam.err = CP_ERR_OFFLINE; }
+            S->up.state = CP_UP_UNKNOWN; S->up.v++;
         }
     }
-    timeout(&S->reply, t); timeout(&S->ask, t); timeout(&S->dial, t);
+    timeout(&S->reply, t); timeout(&S->ask, t); timeout(&S->dial, t); timeout(&S->wxReq, t);
+    cp_state_t shelf = S->store.state, get = S->get.state;
+    timeout(&S->store, t); timeout(&S->get, t);
+    if (shelf != S->store.state || get != S->get.state) S->shelfV++;
+    if (S->cam.state != CP_CAM_OFF && S->cam.state != CP_CAM_FAILED && on && t - S->camAliveAt > CAM_ALIVE_S) {
+        S->camAliveAt = t;                               // (the phone closes its camera when this stops coming)
+        cp_send("R1C\x05\0", 5);
+    }
     if (S->clip && !open_req(clip_req())) clip_free();
     if (open_req(&S->sos)) {                              // the phone may only be out of reach for a moment: kept trying
         if (t > S->sos.until) fail(&S->sos, here ? CP_ERR_NO_ANSWER : CP_ERR_OFFLINE);

@@ -11,10 +11,12 @@
 #include <time.h>
 
 #include "board.h"
+#include "companion.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "fig_console.h"
 #include "figos.h"
+#include "../sys/health_set.h"
 
 #define TAG "watch"                      // (a literal: no static pointer in internal RAM)
 
@@ -165,7 +167,7 @@ static int health_gate(const fig_app_t *app)
 int fig_health_today(const fig_app_t *app, fig_health_day_t *out)
 {
     int r = health_gate(app);
-    if (r == FIG_OK) { *out = W->day; out->hr_last = W->hr_last; }
+    if (r == FIG_OK) { *out = W->day; out->hr_last = W->hr_last; fig__health_goals(out); }
     return r;
 }
 int fig_health_sleep(const fig_app_t *app, fig_sleep_t *out)
@@ -212,8 +214,9 @@ bool fig_weather_get(fig_weather_t *out)
     double now = fig_now();
     if (now - W->weatherAt >= 1 || W->weatherAt == 0) {
         W->weatherAt = now;
+        cp_weather_t c;                  // (the companion's, while it is younger than six hours; else the stock's own)
         W->weather_ok = played(FIG_HW_PHONE) ? W->inj.weather.city[0] && (W->weather = W->inj.weather, true)
-                                             : board_weather(&W->weather);
+                      : cp_weather(&c) && time(NULL) - c.w.received < 6 * 3600 ? (W->weather = c.w, true) : board_weather(&W->weather);
     }
     if (W->weather_ok) *out = W->weather;
     return W->weather_ok;
@@ -332,6 +335,7 @@ void fig__watch_frame(double now)
 //   watch phone on | off                         watch media playing|paused TITLE|ARTIST | off
 //   watch weather TEMP CODE CITY | off           watch health KCAL GOAL BPM_LO BPM_HI [STEPS GOAL [MINUTES GOAL STAND GOAL]] | off
 //   watch vibrate on | off                       (fig_vibrate logged instead of buzzing)
+//   watch sleep on | off (last night's record; `watch health` brings one)
 //   watch measure VALUE | fail | off-wrist | off (a measurement's answer; with `watch health`)
 static void day_fill(fig_health_day_t *d, int kcal, int goal, int lo, int hi, int steps, int steps_goal, int act, int act_goal, int stand, int stand_goal)
 {
@@ -352,9 +356,12 @@ static void day_fill(fig_health_day_t *d, int kcal, int goal, int lo, int hi, in
 }
 static void sleep_fill(fig_sleep_t *s)
 {
+    // a night as people sleep it: four turns of light, deep and REM, two short wakes (kinds 0 awake, 1 REM, 2 light, 3 deep)
+    static const uint8_t K[] = { 2, 3, 2, 1, 2, 3, 0, 2, 1, 2, 3, 2, 1, 0, 2, 1, 2 }, M[] = { 25, 55, 30, 15, 35, 45, 5, 30, 25, 40, 20, 30, 35, 5, 25, 30, 10 };
     time_t now = time(NULL);
-    s->valid = true; s->end = now - now % 86400 + 7 * 3600; s->start = s->end - 8 * 3600; s->n = 8;
-    for (int i = 0; i < s->n; i++) { s->stage[i].kind = (uint8_t)((i * 3 + 1) % 4); s->stage[i].seconds = 3600; }
+    s->valid = true; s->n = (int)sizeof K;
+    s->end = now - now % 86400 + 7 * 3600; s->start = s->end;
+    for (int i = 0; i < s->n; i++) { s->stage[i].kind = K[i]; s->stage[i].seconds = M[i] * 60u; s->start -= M[i] * 60; }
 }
 static void weather_fill(fig_weather_t *w, int t, int code, const char *city)
 {
@@ -435,16 +442,21 @@ static void cmd_watch(const char *a0, const char *rest0)
             sleep_fill(&W->inj.sleep);
         } else { printf("@ERR watch health KCAL GOAL BPM_LO BPM_HI [STEPS GOAL [MINUTES GOAL STAND GOAL]] | off\n"); return; }
         W->health_ok = false;
+    } else if (!strcmp(what, "sleep")) {
+        W->inj.hw |= FIG_HW_HEALTH;
+        if (off) memset(&W->inj.sleep, 0, sizeof W->inj.sleep); else sleep_fill(&W->inj.sleep);
+        W->health_ok = false; W->healthAt = 0;
     } else if (!strcmp(what, "measure")) {
         W->inj.measure = !strcmp(arg, "off-wrist") ? -2 : !strcmp(arg, "fail") ? -1 : atoi(arg);
     } else if (!strcmp(what, "vibrate")) {
         if (off) W->inj.hw &= ~FIG_HW_VIBRATE; else W->inj.hw |= FIG_HW_VIBRATE;
-    } else { printf("@ERR watch hr|gps|phone|media|weather|health|measure|vibrate …\n"); return; }
+    } else { printf("@ERR watch hr|gps|phone|media|weather|health|sleep|measure|vibrate …\n"); return; }
     printf("@OK watch %s %s\n", what, off ? "off" : "played");
 }
 
 void fig__watch_init(void)
 {
+    fig__health_start();
     W = heap_caps_calloc(1, sizeof *W, MALLOC_CAP_SPIRAM);
     if (!W) ESP_LOGE(TAG, "no memory for the watch's services");
     fig_console_add("watch", cmd_watch);

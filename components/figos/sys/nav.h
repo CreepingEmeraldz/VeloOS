@@ -3,6 +3,10 @@
 #include "fig_nav.h"
 
 void nav_init(const fig_screen_t *root);
+/// (the OS's) A system screen's state: n zeroed bytes of PSRAM at *(void **)pp while one of the screens it was asked for
+/// is on the stack; given back, and the pointer NULL, once none is and nothing moves. In its .enter; true: it is there.
+/// Its other callbacks look at the pointer first (a picture of the screen may be asked for with no state).
+bool fig__screen_mem(void *pp, size_t n, const fig_screen_t *s);
 /// (the OS's) The root becomes s (an app as the watch face, or the face again), under whatever is above it.
 void nav_set_root(const fig_screen_t *s);
 /// The gesture trace (the console's `trace on`): every touch sample with its time, the owner and the progress, as
@@ -30,6 +34,8 @@ float nav_time_xf(fig_xf_t *f);
 /// and nothing moves (no transition); fig__nav_still_only leaves the moving parts out of nav_draw (the still frame's hash).
 bool fig__nav_moving_box(int box[4]);
 extern bool fig__nav_still_only;
+extern bool fig__nav_dark;
+
 /// Draws the stack through f (a dialog shrinks it) at alpha a; returns TimeText's alpha and the lead to show.
 float nav_draw(const fig_xf_t *f, float a, const char **lead);
 /// The theme screens draw with: the app's seed for an app's screen, the system's for the system's.

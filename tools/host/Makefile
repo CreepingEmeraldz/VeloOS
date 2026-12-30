@@ -47,7 +47,7 @@ B := $(abspath $(B))
 OS_SRCS = core/gfx.c core/imu.c core/watch.c core/companion.c core/place.c core/shapes.c core/shapes_ref.c core/arabic.c core/text.c core/text_fonts.c core/theme.c \
           ui/spring.c ui/curved_text.c ui/scaling_list.c ui/icons.c ui/list.c ui/widgets.c ui/pill.c ui/circ.c ui/carousel.c ui/dot_dial.c ui/wheels.c ui/mode_dial.c ui/thermo.c ui/ring.c ui/slices.c ui/pad.c ui/dialog.c ui/sheet.c ui/talkbar.c ui/text_edit.c ui/textview.c ui/link_status.c ui/loading.c ui/phone_ui.c \
           sys/nav.c sys/rotary.c sys/leds.c sys/os.c sys/home.c sys/qs.c sys/settings_app.c sys/clock.c sys/datetime_ui.c sys/notify.c sys/voice_ui.c sys/power.c sys/launcher.c sys/tour.c sys/face.c ui/menu.c ui/top_bar.c ui/app_icon.c sys/settings_icon.c sys/perm.c \
-          sys/recovery.c sys/recovery_ui.c sys/storage_ui.c sys/recents_ui.c sys/store_api.c sys/fig_err.c core/part.c core/recstore.c core/store.c core/logring.c core/hwinfo.c core/cdinfo.c \
+          sys/recovery.c sys/recovery_ui.c sys/storage_ui.c sys/recents_ui.c sys/usage.c sys/charge.c sys/health_set.c ui/health_menu.c sys/store_api.c sys/fig_err.c core/part.c core/recstore.c core/store.c core/logring.c core/hwinfo.c core/cdinfo.c \
           sys/link_ui.c link/link.c link/lk_proto.c link/noise.c link/lk_crypto.c link/lk_store.c link/lk_queue.c link/lk_flash.c third_party/monocypher/monocypher.c
 OS_SRCS += core/net_saved.c core/portal_http.c sys/wifi_ui.c third_party/qrcodegen/qrcodegen.c
 # figOS Link's network: played by the scenario (link_fake.c, LINK=fake) or real sockets and DNS-SD (link_net.c,
@@ -156,7 +156,8 @@ $(foreach d,$(APP_DIRS),$(eval $(call app_rules,$(d))))
 OBJS = $(addprefix $(B)/os/,$(notdir $(OS_SRCS:.c=.o))) $(APP_OBJS) $(EXT_OBJS) $(MAIN_OBJS) \
        $(addprefix $(B)/,$(notdir $(HOST_SRCS:.c=.o))) $(B)/embed.o $(NET_OBJS)
 # Installed apps (sys/wasm_apps.c, design/os/installable-apps.md): WAMR built from components/wamr with the board's
-# options (its wamr.mk); src/wasm_test.c is the install path's power-cut test. Windows: not yet (sys/wasm_none.c).
+# options (its wamr.mk); src/wasm_test.c is the install path's power-cut test. Windows: on the CMF Watch Pro 2's platform
+# (boards/wp2/wamr: one thread, linear memory on the heap), with the call into native functions of src/wamr_win.
 WAMR_DIR := $(FIGOS)/components/wamr
 ifeq ($(WIN),)
 include $(WAMR_DIR)/wamr.mk
@@ -168,7 +169,30 @@ $(B)/wamr/%.o: $(WAMR_DIR)/%
 	@mkdir -p $(@D)
 	$(CC) $(WAMR_CFLAGS) -c $< -o $@
 else
-OS_SRCS += sys/wasm_none.c
+include $(WAMR_DIR)/wamr.mk
+WAMR_PLAT_DEF = BH_PLATFORM_WP2
+WAMR_TARGET = X86_64
+WAMR_SRCS = $(addprefix $(WAMR_DIR)/,$(shell cat $(WAMR_DIR)/srcs.txt)) $(WAMR_CORE)/iwasm/interpreter/wasm_interp_fast.c \
+            $(WAMR_CORE)/shared/platform/common/memory/mremap.c
+WAMR_INC = -I$(FIGOS)/boards/wp2/wamr -I$(WAMR_CORE) -I$(WAMR_CORE)/iwasm/include -I$(WAMR_CORE)/iwasm/common \
+           -I$(WAMR_CORE)/iwasm/interpreter -I$(WAMR_CORE)/shared/utils -I$(WAMR_CORE)/shared/mem-alloc \
+           -I$(WAMR_CORE)/shared/platform/include
+OS_SRCS += sys/wasm_apps.c
+HOST_SRCS += src/wasm_test.c
+INC_OS += -I$(WAMR_CORE)/iwasm/include
+OBJS += $(patsubst $(WAMR_DIR)/%,$(B)/wamr/%.o,$(WAMR_SRCS)) $(B)/wamr/invoke_win64.o $(B)/wamr/one_thread.o $(B)/wamr/wamr_wp2.o
+$(B)/wamr/%.o: $(WAMR_DIR)/%
+	@mkdir -p $(@D)
+	$(CC) $(WAMR_CFLAGS) -c $< -o $@
+$(B)/wamr/invoke_win64.o: src/wamr_win/invokeNative_win64.s
+	@mkdir -p $(@D)
+	$(CC) -c $< -o $@
+$(B)/wamr/one_thread.o: src/wamr_win/one_thread.c
+	@mkdir -p $(@D)
+	$(CC) $(WAMR_CFLAGS) -c $< -o $@
+$(B)/wamr/wamr_wp2.o: $(FIGOS)/boards/wp2/wamr/wamr_wp2.c
+	@mkdir -p $(@D)
+	$(CC) $(WAMR_CFLAGS) -I$(CURDIR)/stubs -c $< -o $@
 endif
 
 all: $(B)/figos-host$(EXE)
@@ -250,7 +274,9 @@ endif
 # 13.5 KB (13,857 bytes) on 2026-12-20: emoji in text (16), the watch's sensors and permissions, installed apps' glue.
 # The ESP32 boards' tooling is gone (the wp2 build has no internal RAM of the kind), so the budget only guards growth
 # 14.3 KB on 2026-12-21: 48 apps (16 built in and 32 installed: os.c's per-app arrays, the launcher's and Settings' rows)
-OS_STATIC_KB ?= 15
+# 17 KB on 2026-12-30: Windows counts sys/wasm_apps.c too (1.6 KB; its stand-in had none), and what this added since:
+# the health apps' settings, the charging animation, the recent apps' cards (1 KB). On the watch it is one heap of 3 MB
+OS_STATIC_KB ?= 17
 # The timing budgets (smooth, no stalls) depend on this computer's speed and load, so `make test` prints them as
 # warnings. FIGOS_HOST_TIMING=strict fails on them and on the OS's motion.
 FIGOS_HOST_TIMING ?= warn
@@ -268,7 +294,7 @@ test: $(TB)/figos-host
 	$(TB)/figos-host textview-test
 	$(TB)/figos-host sys-test
 	$(TB)/figos-host link-test
-	@if [ -z "$(WIN)" ]; then FIGOS=$(FIGOS) $(TB)/figos-host wasm-test; fi   # installed apps: the install path through power cuts
+	FIGOS=$(FIGOS) $(TB)/figos-host wasm-test   # installed apps: the install path through power cuts
 	@$(MAKE) -s fuzz
 	./test.sh $(TB)
 	@if [ "$(ROOT)" = "$(FIGOS)" ]; then $(PYTHON) -I $(CURDIR)/test_sim_socket.py $(TB)/figos-host; fi   # the control socket: one simulator per socket
@@ -284,6 +310,10 @@ $(B)/fuzz: src/fuzz.c $(OS)/core/cdinfo.c $(OS)/core/store.c $(OS)/core/cdinfo.h
 fuzz: $(B)/fuzz
 	$(B)/fuzz $(FUZZ_N)
 
+# the CMF Watch Pro 2 with all its apps and the games (src/wp2_main.c), for trying them in a window: tools/watch-sim.py
+wp2:
+	@$(MAKE) -s B=$(B)/wp2 MAIN_SRC=$(CURDIR)/src/wp2_main.c TEST_MAIN= $(B)/wp2/figos-host$(EXE)
+
 sheet: $(B)/figos-host
 	$(B)/figos-host sheet --out $(B)/sheet.png
 
@@ -298,4 +328,4 @@ os-baseline: $(TB)/figos-host
 clean:
 	rm -rf $(B)
 
-.PHONY: all test fuzz sheet update-goldens os-baseline clean FORCE
+.PHONY: all test wp2 fuzz sheet update-goldens os-baseline clean FORCE

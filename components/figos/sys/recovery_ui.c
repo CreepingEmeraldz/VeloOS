@@ -17,7 +17,7 @@
 #define MAXROWS 20
 enum { K_BUTTON, K_SUB, K_NOTE };
 enum { A_NONE, A_RESTART, A_SAFE, A_UNQ, A_RESET_NET, A_RESET_APPS, A_RESET_ALL, A_RESET_RETRY, A_RESET_CANCEL, A_STORAGE };
-extern const fig_screen_t FIG_SCREEN_STORAGE;
+extern const fig_screen_t FIG_SCREEN_STORAGE, FIG_SCREEN_SYSTEM;
 typedef struct {
     fig_list_t L;
     fig_button_t b[MAXROWS];
@@ -196,8 +196,7 @@ const fig_screen_t FIG_SCREEN_SAFE = { .name = "safe-mode", .time = true, .enter
 static rows_t *Sy;
 static void system_enter(void)
 {
-    if (!Sy) Sy = heap_caps_calloc(1, sizeof *Sy, MALLOC_CAP_SPIRAM);
-    if (!Sy) return;
+    if (!fig__screen_mem(&Sy, sizeof *Sy, &FIG_SCREEN_SYSTEM)) return;
     Sy->n = 1; Sy->head = "System";
     add(Sy, K_BUTTON, "Restart in safe mode", FIG_ICON_RESTART, "No apps, for when one misbehaves", A_SAFE);
     common_rows(Sy);

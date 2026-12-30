@@ -14,5 +14,12 @@ static inline const char *fig_os_commit(void)
     return p ? p + 1 : "unknown";
 }
 #else
+// a firmware built from the host's sources (boards/wp2): its image's version code, which its build gives (firmware/build)
+#ifdef FIG_FW_BUILD
+#define FIG__STR2(x) #x
+#define FIG__STR(x) FIG__STR2(x)
+static inline const char *fig_os_commit(void) { return "build " FIG__STR(FIG_FW_BUILD); }
+#else
 static inline const char *fig_os_commit(void) { return "simulator"; }
+#endif
 #endif

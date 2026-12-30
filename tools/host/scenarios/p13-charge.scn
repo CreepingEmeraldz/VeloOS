@@ -1,0 +1,41 @@
+# Put on the charger (sys/charge.c): from the dark, over an app, a touch puts it away, a notification too
+set charge.look 1
+battery 81
+wait 1
+console lock
+wait 1
+battery 81 charging
+film charge 36 3
+wait 3.5
+expect text 81%
+shot 01-there
+wait 5
+shot 02-off-again
+battery 81
+press top
+wait 4
+# over an app: it comes back
+open timer
+wait 1
+battery 34 charging
+wait 4.2
+expect text 34%
+shot 03-over-an-app
+tap 233 233
+wait 0.6
+expect app timer
+expect no-text 34%
+shot 04-back
+battery 34
+wait 4
+home
+wait 1
+battery 100 charging
+wait 4.2
+shot 05-full
+notify timer Hello|It goes for this
+wait 1
+expect no-text Wed 30
+shot 06-notified
+battery 100
+wait 6

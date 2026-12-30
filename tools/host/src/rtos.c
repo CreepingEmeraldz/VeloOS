@@ -545,9 +545,9 @@ static bool heap_fits(size_t n, uint32_t caps)
     return ok;
 }
 #define HMAP (1 << 16)
-static struct { void *p; size_t n; uint8_t pool; } hmap[HMAP];
+static struct { void *p, *by; size_t n; uint8_t pool; } hmap[HMAP];      // by: who asked for it (`heap`)
 static size_t hslot(void *p) { return ((uintptr_t)p >> 4) * 0x9E3779B1u & (HMAP - 1); }
-static void heap_note(void *p, size_t n, uint32_t caps)
+static void heap_note(void *p, size_t n, uint32_t caps, void *by)
 {
     int pool = pool_of(caps, n);
     heap_used[pool] += n;
@@ -555,10 +555,10 @@ static void heap_note(void *p, size_t n, uint32_t caps)
     if (heap_live[pool] > heap_peak[pool]) heap_peak[pool] = heap_live[pool];
     if (pool_free(pool) < heap_low[pool]) heap_low[pool] = pool_free(pool);
     for (size_t i = hslot(p), k = 0; k < HMAP; k++, i = (i + 1) & (HMAP - 1))
-        if (!hmap[i].p || hmap[i].p == (void *)1) { hmap[i].p = p; hmap[i].n = n; hmap[i].pool = (uint8_t)pool; return; }
+        if (!hmap[i].p || hmap[i].p == (void *)1) { hmap[i].p = p; hmap[i].n = n; hmap[i].pool = (uint8_t)pool; hmap[i].by = by; return; }
 }
-void *heap_caps_malloc(size_t n, uint32_t caps) { if (!heap_fits(n, caps)) return NULL; void *p = malloc(n ? n : 1); heap_note(p, n, caps); return p; }
-void *heap_caps_calloc(size_t n, size_t size, uint32_t caps) { if (!heap_fits(n * size, caps)) return NULL; void *p = calloc(n ? n : 1, size ? size : 1); heap_note(p, n * size, caps); return p; }
+void *heap_caps_malloc(size_t n, uint32_t caps) { if (!heap_fits(n, caps)) return NULL; void *p = malloc(n ? n : 1); heap_note(p, n, caps, __builtin_return_address(0)); return p; }
+void *heap_caps_calloc(size_t n, size_t size, uint32_t caps) { if (!heap_fits(n * size, caps)) return NULL; void *p = calloc(n ? n : 1, size ? size : 1); heap_note(p, n * size, caps, __builtin_return_address(0)); return p; }
 void *heap_caps_realloc(void *old, size_t n, uint32_t caps)
 {
     if (!old) return heap_caps_malloc(n, caps);
@@ -583,6 +583,16 @@ void heap_caps_free(void *p)
     free(p);
 }
 size_t host_heap_live(bool psram) { return heap_live[psram]; }
+/// `heap [KB]`: what is live, the blocks of KB (default 8) or more, each with who asked for it as an address of the program
+/// (llvm-symbolizer --obj=figos-host.exe says the line).
+void host_heap_print(int kb)
+{
+    printf("heap: %zu KB of PSRAM, %zu KB of internal RAM live\n", heap_live[1] / 1024, heap_live[0] / 1024);
+    extern char __ImageBase __attribute__((weak));
+    for (size_t i = 0; i < HMAP; i++)
+        if ((uintptr_t)hmap[i].p > 1 && hmap[i].n >= (size_t)kb * 1024)
+            printf("heap:   %5zu KB  0x%llx\n", hmap[i].n / 1024, (unsigned long long)((uintptr_t)hmap[i].by - (&__ImageBase ? (uintptr_t)&__ImageBase - 0x140000000u : 0)));
+}
 size_t host_heap_peak(bool psram) { return heap_peak[psram]; }
 void host_heap_peak_reset(void) { heap_peak[0] = heap_live[0]; heap_peak[1] = heap_live[1]; }
 size_t heap_caps_get_free_size(uint32_t caps) { return pool_free((caps & MALLOC_CAP_SPIRAM) ? 1 : 0); }

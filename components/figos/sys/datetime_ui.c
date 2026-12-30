@@ -52,7 +52,7 @@ typedef struct {
     char yearLabel[NYEARS][12], ylab[12];
 } dt_t;
 static dt_t *D;
-static bool alloc(void) { if (!D) D = heap_caps_calloc(1, sizeof *D, MALLOC_CAP_SPIRAM); return D != NULL; }
+static bool alloc(const fig_screen_t *s) { return fig__screen_mem(&D, sizeof *D, s); }
 
 static void card_draw(const fig_xf_t *f, float a, float w, float h, float r)
 {
@@ -155,7 +155,7 @@ static void dt_fill(void)
 
 static void dt_enter(void)
 {
-    if (!alloc()) return;
+    if (!alloc(&FIG_SCREEN_DATETIME)) return;
     rows_t *R = &D->dt;
     memset(R, 0, sizeof *R);
     R->head = "Date & time";
@@ -270,7 +270,7 @@ static const fig_top_bar_t *time_bar(void)
 }
 static void time_enter(void)
 {
-    if (!alloc()) return;
+    if (!alloc(&FIG_SCREEN_SET_TIME)) return;
     D->h24 = fig__clock_24h();
     if (!D->timeDone) {
         struct tm tm = picker_start();
@@ -341,7 +341,7 @@ static const fig_top_bar_t *date_bar(void)
 }
 static void date_enter(void)
 {
-    if (!alloc()) return;
+    if (!alloc(&FIG_SCREEN_SET_DATE)) return;
     if (!D->dateDone) {
         struct tm tm = picker_start();
         D->day = tm.tm_mday - 1; D->mon = tm.tm_mon; D->year = tm.tm_year + 1900;
@@ -393,7 +393,7 @@ static void rg_fill(void)
 }
 static void rg_enter(void)
 {
-    if (!alloc()) return;
+    if (!alloc(&FIG_SCREEN_TZ_REGIONS)) return;
     rows_t *R = &D->rg;
     memset(R, 0, sizeof *R);
     R->head = "Time zone";
@@ -438,7 +438,7 @@ static void zn_fill(void)
 }
 static void zn_enter(void)
 {
-    if (!alloc()) return;
+    if (!alloc(&FIG_SCREEN_TZ_ZONES)) return;
     rows_t *R = &D->zn;
     memset(R, 0, sizeof *R);
     R->head = fig__zone_region_name(D->region);

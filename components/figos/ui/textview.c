@@ -1205,6 +1205,7 @@ const char *fig_textview_text(const fig_textview_t *tv, int *n)
     return tv->p->text;
 }
 
+float fig_textview_scrolled(const fig_textview_t *tv) { return tv && tv->p ? tv->p->scroll : 0; }
 int fig_textview_state(const fig_textview_t *tv)
 {
     if (!tv || !tv->p) return FIG_TV_IDLE;

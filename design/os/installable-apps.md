@@ -233,4 +233,3 @@ never a damaged one, and no chunks left in the store.
 - AOT once modules are signed (signed by figOS's own build service, compiled there): find the crash, measure the speed.
 - fast-interp's handler table out of internal RAM (1 KB: a `const` table, a patch to WAMR).
 - A wall-clock budget inside long computations (now checked at host calls; the instruction count bounds the rest).
-- The Windows simulator (sys/wasm_none.c stands in: WAMR's Windows port not built there yet).

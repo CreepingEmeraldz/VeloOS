@@ -1,0 +1,27 @@
+# Its settings: measured by itself or not, the alerts, the zones; and an alert told
+console watch hr 72
+console watch health 320 500 52 148
+open heart
+wait 1.5
+expect text Automatic
+tap 233 30
+wait 1
+shot 01-settings
+expect text Every 5 minutes
+drag 233 330 233 120 0.3
+wait 1.2
+shot 02-more
+expect text Zones
+drag 233 120 233 380 0.3
+wait 1.2
+tap 233 246
+wait 1
+shot 03-high
+expect text Above 100 bpm
+tap 233 246
+wait 1
+shot 04-picked
+swipe up
+wait 1
+home
+wait 1

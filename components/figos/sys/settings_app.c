@@ -15,6 +15,7 @@
 #include "fig_device.h"
 #include "fig_home.h"
 #include "figos.h"
+#include "usage.h"
 #include "widgets.h"
 
 #define C 233.0f
@@ -86,7 +87,7 @@ static const float VOL_AT[VOL_STOPS] = { 0, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 
 static const float BRIGHT_AT[BRIGHT_STOPS] = { 0.125f, 0.25f, 0.375f, 0.5f, 0.625f, 0.75f, 0.875f, 1 };
 static struct { fig_pill_t vol, bright, row; float volV, brightV, rowV; fig_xf_t rowF; float rowA; bool rowShown; } *Pl;
 
-static void pills_alloc(void) { if (!Pl) Pl = heap_caps_calloc(1, sizeof *Pl, MALLOC_CAP_SPIRAM); }
+static void pills_alloc(const fig_screen_t *s) { fig__screen_mem(&Pl, sizeof *Pl, s); }
 /// Where the row draws: through its item's transform, shrunk about its middle so its ends stay inside the glass as it
 /// scrolls toward the edge (a list re-outlines its buttons' corners; a capsule keeps its shape).
 static void pill_row_at(const fig_xf_t *f, float a)
@@ -193,8 +194,7 @@ static void settings_fill(void)
 }
 static void settings_enter(void)
 {
-    if (!Sp) Sp = heap_caps_calloc(1, sizeof(rows_t), MALLOC_CAP_SPIRAM);
-    if (!Sp) return;
+    if (!fig__screen_mem(&Sp, sizeof(rows_t), &FIG_SCREEN_SETTINGS)) return;
     settings_fill(); rows_layout(&S, sN);
 }
 static void settings_step(float dt) { if (!Sp) return; settings_fill(); fig_list_step(&S.L, dt); }
@@ -223,6 +223,7 @@ const fig_screen_t FIG_SCREEN_SETTINGS = { .name = "settings", .time = true, .en
 
 // ----- Vibration: one radio row a level; a pick buzzes once at it -----
 
+extern const fig_screen_t FIG_SCREEN_VIBRATION;
 static rows_t *Vp;
 static void vib_fill(void)
 {
@@ -234,8 +235,7 @@ static void vib_fill(void)
 }
 static void vib_enter(void)
 {
-    if (!Vp) Vp = heap_caps_calloc(1, sizeof(rows_t), MALLOC_CAP_SPIRAM);
-    if (!Vp) return;
+    if (!fig__screen_mem(&Vp, sizeof(rows_t), &FIG_SCREEN_VIBRATION)) return;
     vib_fill(); rows_layout(Vp, 1 + NVIB);
 }
 static void vib_step(float dt) { if (Vp) { vib_fill(); fig_list_step(&Vp->L, dt); } }
@@ -319,8 +319,8 @@ static int display_fill(void)
 }
 static void display_enter(void)
 {
-    if (!Dp) Dp = heap_caps_calloc(1, sizeof(rows_t), MALLOC_CAP_SPIRAM);
-    pills_alloc();
+    fig__screen_mem(&Dp, sizeof(rows_t), &FIG_SCREEN_DISPLAY);
+    pills_alloc(&FIG_SCREEN_DISPLAY);
     if (!Dp || !Pl) return;
     raiseOn = (int8_t)board_raise_wake(-1);
     aodMode = (int8_t)board_aod_get();
@@ -392,7 +392,7 @@ static void vol_changed(float v, bool done, void *ctx)
 }
 static void volume_enter(void)
 {
-    pills_alloc();
+    pills_alloc(&FIG_SCREEN_VOLUME);
     if (!Pl) return;
     Pl->volV = volume / 10.0f;
     Pl->vol = (fig_pill_t){ .axis = FIG_PILL_V, .size = FIG_PILL_DISC, .value = &Pl->volV, .stops = VOL_AT, .n = VOL_STOPS,
@@ -410,7 +410,7 @@ const fig_screen_t FIG_SCREEN_VOLUME = { .name = "volume", .enter = volume_enter
 
 static void bright_enter(void)
 {
-    pills_alloc();
+    pills_alloc(&FIG_SCREEN_BRIGHTNESS);
     if (!Pl) return;
     Pl->brightV = brightness / (float)BRIGHT_STOPS;
     Pl->bright = (fig_pill_t){ .axis = FIG_PILL_V, .size = FIG_PILL_DISC, .value = &Pl->brightV, .stops = BRIGHT_AT, .n = BRIGHT_STOPS,
@@ -473,7 +473,16 @@ static void battery_draw(const fig_xf_t *f, float a)
     snprintf(b, sizeof b, "%d%%", bat < 0 ? 0 : bat);
     fig_text_c(&FIG_TYPE_NUMERAL_LARGE, b, f, C, 186, th->onSurface, a);
     fig_text_c(&FIG_TYPE_BODY_MEDIUM, usb ? "On USB power" : "On battery", f, C, 282, th->onSurface, a);
-    fig_text_c(&FIG_TYPE_BODY_SMALL, charging ? "Charging" : "Not charging", f, C, 318, th->onSurfaceVariant, a);
+    if (usb) { fig_text_c(&FIG_TYPE_BODY_SMALL, charging ? "Charging" : "Not charging", f, C, 318, th->onSurfaceVariant, a); return; }
+    static const char *const WAY[3] = { "Screen on", "Always-on", "Screen off" };
+    for (int k = 0, y = 316; k < 3; k++) {       // what it loses an hour, once it has been measured
+        float r = fig__usage_rate(k);
+        char l[40];
+        if (r < 0) continue;
+        snprintf(l, sizeof l, "%s: %.*f%% an hour", WAY[k], r < 10 ? 1 : 0, (double)r);
+        fig_text_c(&FIG_TYPE_BODY_SMALL, l, f, C, (float)y, th->onSurfaceVariant, a);
+        y += 32;
+    }
 }
 const fig_screen_t FIG_SCREEN_BATTERY = { .name = "battery", .time = true, .enter = battery_enter, .step = battery_step, .draw = battery_draw };
 
@@ -564,8 +573,7 @@ static void app_avatar(const fig_xf_t *f, float a, float cx, float cy, float siz
 }
 static void apps_enter(void)
 {
-    if (!Ap) Ap = heap_caps_calloc(1, sizeof(rows_t), MALLOC_CAP_SPIRAM);
-    if (!Ap) return;
+    if (!fig__screen_mem(&Ap, sizeof(rows_t), &FIG_SCREEN_APPS)) return;
     memset(Ap->kind, 0, sizeof Ap->kind);
     Ap->head = "Apps";
     int n = 1;
@@ -592,6 +600,7 @@ static bool apps_drag(int p, int axis, float dx, float dy, float v) { return Ap 
 const fig_screen_t FIG_SCREEN_APPS = { .name = "apps", .time = true, .enter = apps_enter, .step = apps_step, .draw = apps_draw,
                                        .press = apps_press, .tap = apps_tap, .drag = apps_drag };
 
+extern const fig_screen_t FIG_SCREEN_APP;
 static rows_t *Pp;                        // an app's page
 static int rowFace = -1, rowOpen = -1;
 static int8_t rowPerm[FIG_PERM_KINDS];
@@ -623,8 +632,7 @@ static void app_fill(void)
 }
 static void app_enter(void)
 {
-    if (!Pp) Pp = heap_caps_calloc(1, sizeof(rows_t), MALLOC_CAP_SPIRAM);
-    if (!Pp || !appShown) return;
+    if (!fig__screen_mem(&Pp, sizeof(rows_t), &FIG_SCREEN_APP) || !appShown) return;
     app_fill();
     rows_layout(Pp, Pp->L.n);
 }

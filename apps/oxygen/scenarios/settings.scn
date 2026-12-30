@@ -1,0 +1,18 @@
+# Its settings: measured by itself or not, and the limit it tells about
+console watch health 320 500 52 148
+open oxygen
+wait 1.5
+expect text Automatic
+tap 233 30
+wait 1
+expect text Every 30 minutes
+shot 01-settings
+tap 233 160
+wait 0.8
+shot 02-manual
+swipe up
+wait 1
+expect text Manual
+shot 03-manual
+home
+wait 1

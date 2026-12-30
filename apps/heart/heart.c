@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../../components/figos/ui/health_menu.h"
+
 static const fig_screen_t MAIN;
 static bool held;                                           // the sensor, held for MAIN
 static bool have;                                           // a reading came (h)
@@ -28,6 +30,39 @@ static void step(float dt)
     (void)dt;
     have = fig_hr_get(&HEART_APP, &h);
     if (allowed()) fig_health_today(&HEART_APP, &day);                      // (the OS reads the records every 5 s)
+}
+
+// ----- its settings: the blind of its top bar -----
+FIG_HEALTH_VALUES(HIGH, HEART_APP, "High heart rate", FIG_HEALTH_HR_HIGH, 0, 100, 110, 120, 130, 140, 150);
+FIG_HEALTH_VALUES(LOW, HEART_APP, "Low heart rate", FIG_HEALTH_HR_LOW, 0, 40, 45, 50);
+FIG_HEALTH_VALUES(TOP, HEART_APP, "Maximum", FIG_HEALTH_HR_MAX, 160, 165, 170, 175, 180, 185, 190, 195, 200, 205, 210);
+static int zone_n(void) { return 5; }
+static void zone_i(int i, fig_menu_item_t *o)
+{
+    if (i == 4) { fig__health_pick(o, "Maximum", FIG_HEALTH_HR_MAX, &TOP); o->apart = true; return; }
+    int z = 4 - i;
+    char *b = fig__health_room();
+    if (z == 4) snprintf(b, FIG_HEALTH_ROOM, "%d bpm and up", fig_health_zone_from(z));
+    else snprintf(b, FIG_HEALTH_ROOM, "%d\u2013%d bpm", fig_health_zone_from(z), fig_health_zone_from(z + 1) - 1);
+    *o = (fig_menu_item_t){ .label = FIG_HEALTH_ZONE[z], .sub = b, .icon = -1, .kind = FIG_MENU_INFO };
+}
+static const fig_menu_t ZONES = { .app = &HEART_APP, .title = "Zones", .count = zone_n, .item = zone_i };
+static int set_n(void) { return 4; }
+static void set_i(int i, fig_menu_item_t *o)
+{
+    if (i == 0) fig__health_switch(o, "Automatic", "Every 5 minutes", FIG_HEALTH_HR_AUTO);
+    else if (i == 1) fig__health_pick(o, "High alert", FIG_HEALTH_HR_HIGH, &HIGH);
+    else if (i == 2) fig__health_pick(o, "Low alert", FIG_HEALTH_HR_LOW, &LOW);
+    else { o->label = "Zones"; o->sub = "Workout uses them too"; o->kind = FIG_MENU_SUBMENU; o->submenu = &ZONES; }
+}
+static void set_p(int i) { if (i == 0) fig__health_flip(&HEART_APP, FIG_HEALTH_HR_AUTO); }
+static const fig_menu_t SETTINGS = { .app = &HEART_APP, .title = "Heart rate", .count = set_n, .item = set_i, .pick = set_p };
+static const fig_top_bar_t *bar(void)
+{
+    static fig_top_bar_t b;
+    b = (fig_top_bar_t){ .n = 1, .slot = { { .kind = FIG_SLOT_BLIND, .icon = FIG_ICON_SETTINGS,
+        .label = fig_health_setting(FIG_HEALTH_HR_AUTO) > 0 ? "Automatic" : "Manual", .menu = &SETTINGS } } };
+    return allowed() ? &b : NULL;
 }
 
 // ----- today by hour -----
@@ -70,11 +105,14 @@ static void draw(const fig_xf_t *f, float a)
     char b[8] = "--";
     if (have && h.bpm) snprintf(b, sizeof b, "%d", h.bpm);
     bool ok = b[0] != '-';
+    char unit[24] = "bpm";
+    int z = ok ? fig_health_zone(h.bpm) : 0;
+    if (z) snprintf(unit, sizeof unit, "bpm, %s", FIG_HEALTH_ZONE[z]);
     const fig_text_style_t *st = &FIG_TYPE_NUMERAL_LARGE;
     float w = fig_text_width(st, b), x = FIG_REF_C - (ICON + FIG_SPACE_S + w) / 2;
     if (!measuring()) fig_icon(f, FIG_ICON_HEART, x + ICON / 2, 118, ICON, ok ? th->vivid : th->outline, a);
     fig_text_mid(st, b, f, x + ICON + FIG_SPACE_S + w / 2, 118, ok ? th->onSurface : th->onSurfaceVariant, a);
-    fig_text_mid(&FIG_TYPE_TITLE_SMALL, ok ? "bpm" : measuring() ? "Measuring" : "Not on your wrist", f, FIG_REF_C, 188, th->onSurfaceVariant, a);
+    fig_text_mid(&FIG_TYPE_TITLE_SMALL, ok ? unit : measuring() ? "Measuring" : "Not on your wrist", f, FIG_REF_C, 188, th->onSurfaceVariant, a);
     draw_day(f, a);
 }
 // while it measures: the loading indicator in the heart's place
@@ -83,7 +121,7 @@ static void moving(const fig_xf_t *f, float a) { if (measuring()) fig_loading(f,
 static bool box(int b[4]) { return measuring() && fig_loading_box(load_x(), 118, FIG_LOADING_S, b); }
 
 static const fig_screen_t MAIN = { .name = "heart", .app = &HEART_APP, .step = step, .draw = draw, .draw_moving = moving,
-                                   .moving_box = box };
+                                   .moving_box = box, .top_bar = bar };
 
 static void on_open(void)
 {
@@ -117,7 +155,7 @@ static void heart_tile_draw(const fig_xf_t *f, float a)
     bool ok = allowed() && fig_health_today(&HEART_APP, &t) == FIG_OK;
     int bpm = ok && t.hr_last > 0 ? t.hr_last : 0;
 
-    fig_icon(f, FIG_ICON_HEART, FIG_REF_C, 134.0f, 38.0f, fig_hex(0xEA4335u), a);
+    fig_icon(f, FIG_ICON_HEART, FIG_REF_C, 134.0f, 38.0f, th->vivid, a);
 
     char num[12];
     if (bpm > 0) snprintf(num, sizeof num, "%d", bpm);

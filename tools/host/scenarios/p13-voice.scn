@@ -68,6 +68,22 @@ voice 0
 wait 5
 shot 10-no-internet
 expect target Try again
+# a quiet voice, as the watch's own mic gives it, is heard and sent; a mic that can't start says so, and the next try works
+tap 233 420
+wait 0.5
+voice 0.3
+wait 1
+voice 0.05
+wait 1.8
+expect text Sending to your phone
+wait 4
+voice dead
+tap 233 420
+wait 2
+expect text The mic didn't start
+expect target Try again
+shot 10b-no-mic
+voice 0
 companion deaf
 tap 233 420
 wait 0.5

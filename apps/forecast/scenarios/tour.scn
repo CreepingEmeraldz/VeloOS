@@ -1,0 +1,59 @@
+# Weather from the phone: no phone; asking; the phone doesn't know where it is; the forecast from top to bottom; the next
+# hours; the blind (Fahrenheit, Refresh, how old); the tile
+companion off
+wait 7
+open forecast
+wait 1
+expect screen forecast
+expect text Phone not connected
+shot 01-no-phone
+companion weather error 5
+companion on
+wait 2.5
+expect text Location unknown
+shot 02-no-place
+companion weather 24 2 Cairo
+tap 233 420
+wait 0.3
+shot 03-asking
+wait 2
+expect text Partly cloudy
+expect text Cairo
+shot 04-now
+film scroll 14 2
+drag 233 360 233 150 0.4
+wait 1.2
+shot 05-hours
+tap 233 160
+wait 1
+expect screen forecast-hours
+shot 05b-hours
+swipe back
+wait 0.8
+drag 233 380 233 80 0.3
+wait 1.2
+shot 06-week
+drag 233 380 233 60 0.3
+wait 1.2
+drag 233 380 233 60 0.3
+wait 1.5
+shot 07-facts
+drag 233 80 233 420 0.2
+wait 1
+drag 233 80 233 420 0.2
+wait 1
+drag 233 80 233 420 0.2
+wait 1.5
+tap 233 34
+wait 1
+expect text Fahrenheit
+shot 08-blind
+tap 340 200
+wait 0.6
+shot 09-fahrenheit
+swipe up
+wait 1
+expect text 75°
+shot 10-now-f
+home
+wait 0.6

@@ -53,6 +53,7 @@ void host_console(const char *cmd, const char *a);   // an app's console command
 extern int host_battery;
 extern bool host_usb, host_charging;
 extern float host_level;
+extern bool host_mic_dead;
 void host_settings_load(const char *path);       // settings in a key=value file (the simulator's NVS)
 
 // probe.c: what app code draws each frame (its translucent area: the "full-screen alpha" check)

@@ -4,6 +4,8 @@
 
 #include <stdio.h>
 
+#include "../../components/figos/ui/health_menu.h"
+
 static const fig_screen_t MAIN;
 static fig_health_day_t day;
 static fig_measure_state_t ms;                              // this app's measurement
@@ -41,7 +43,7 @@ static int latest(void) { return ms == FIG_MEASURE_DONE ? value : day.spo2_last;
 #define PITCH 11.0f
 #define BAR 8.0f
 #define CH_X (FIG_REF_C - 12 * PITCH)
-#define CH_Y 196.0f                                         // the plot's top and height
+#define CH_Y 206.0f                                         // the plot's top and height
 #define CH_H 72.0f
 static void draw_day(const fig_xf_t *f, float a)
 {
@@ -71,7 +73,7 @@ static void draw_day(const fig_xf_t *f, float a)
 }
 
 #define ICON FIG_ICON_SIZE_XL
-#define TOP_Y 98.0f                                         // the value's middle
+#define TOP_Y 112.0f                                         // the value's middle
 static void draw(const fig_xf_t *f, float a)
 {
     const fig_theme_t *th = fig_theme();
@@ -90,7 +92,7 @@ static void draw(const fig_xf_t *f, float a)
     fig_text_mid(st, b, f, x + ICON + FIG_SPACE_S + w / 2, TOP_Y, v ? th->onSurface : th->onSurfaceVariant, a);
     const char *say = measuring() ? "Keep your wrist still" : ms == FIG_MEASURE_FAILED ? "Couldn't measure"
                     : ms == FIG_MEASURE_OFF_WRIST ? "Not on your wrist" : v ? "Latest reading" : "Not measured yet";
-    fig_text_mid(&FIG_TYPE_TITLE_SMALL, say, f, FIG_REF_C, 160, th->onSurfaceVariant, a);
+    fig_text_mid(&FIG_TYPE_TITLE_SMALL, say, f, FIG_REF_C, 172, th->onSurfaceVariant, a);
     draw_day(f, a);
 }
 // while it measures: the loading indicator in the icon's place
@@ -110,8 +112,26 @@ static void edge_tap(void)
     else fig_measure_start(&OXYGEN_APP, FIG_MEASURE_SPO2);
 }
 
+// ----- its settings: the blind of its top bar -----
+FIG_HEALTH_VALUES(LIMIT, OXYGEN_APP, "Low alert", FIG_HEALTH_SPO2_LOW, 0, 95, 92, 90, 88, 85);
+static int set_n(void) { return 2; }
+static void set_i(int i, fig_menu_item_t *o)
+{
+    if (i == 0) fig__health_switch(o, "Automatic", "Every 30 minutes", FIG_HEALTH_SPO2_AUTO);
+    else fig__health_pick(o, "Low alert", FIG_HEALTH_SPO2_LOW, &LIMIT);
+}
+static void set_p(int i) { if (i == 0) fig__health_flip(&OXYGEN_APP, FIG_HEALTH_SPO2_AUTO); }
+static const fig_menu_t SETTINGS = { .app = &OXYGEN_APP, .title = "Blood oxygen", .count = set_n, .item = set_i, .pick = set_p };
+static const fig_top_bar_t *bar(void)
+{
+    static fig_top_bar_t b;
+    b = (fig_top_bar_t){ .n = 1, .slot = { { .kind = FIG_SLOT_BLIND, .icon = FIG_ICON_SETTINGS,
+        .label = fig_health_setting(FIG_HEALTH_SPO2_AUTO) > 0 ? "Automatic" : "Manual", .menu = &SETTINGS } } };
+    return allowed() ? &b : NULL;
+}
+
 static const fig_screen_t MAIN = { .name = "oxygen", .app = &OXYGEN_APP, .enter = enter, .step = step, .draw = draw,
-                                   .draw_moving = moving, .moving_box = box, .edge_action = edge, .edge_tap = edge_tap };
+                                   .draw_moving = moving, .moving_box = box, .edge_action = edge, .edge_tap = edge_tap, .top_bar = bar };
 
 static void on_open(void)
 {

@@ -1226,4 +1226,4 @@ def main():
     else: die(f'unknown command {c}\n{__doc__}')
 
 
-main()
+if __name__ == '__main__': main()

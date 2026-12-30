@@ -282,10 +282,16 @@ static void run_line(char *line)
     sscanf(hash, "%31s", cmd);
     const char *args = rest_of(hash, 1);
     if (!strcmp(cmd, "boot")) {}                  // (read before the start: cmd_run)
-    else if (!strcmp(cmd, "push")) {             // push settings|system: a system screen pushed (the recovery scenarios)
-        extern const fig_screen_t FIG_SCREEN_SETTINGS, FIG_SCREEN_SYSTEM;
-        if (!strncmp(args, "system", 6)) fig_nav_push(&FIG_SCREEN_SYSTEM, FIG_ENTER_PUSH);
-        else fig_nav_push(&FIG_SCREEN_SETTINGS, FIG_ENTER_PUSH);
+    else if (!strcmp(cmd, "push")) {             // push settings|system|battery|…: a system screen pushed
+        extern const fig_screen_t FIG_SCREEN_SETTINGS, FIG_SCREEN_SYSTEM, FIG_SCREEN_BATTERY, FIG_SCREEN_DISPLAY, FIG_SCREEN_APPS,
+                                  FIG_SCREEN_ABOUT, FIG_SCREEN_VOLUME, FIG_SCREEN_VIBRATION, FIG_SCREEN_DATETIME;
+        static const struct { const char *name; const fig_screen_t *s; } TO[] = {
+            { "settings", &FIG_SCREEN_SETTINGS }, { "system", &FIG_SCREEN_SYSTEM }, { "battery", &FIG_SCREEN_BATTERY },
+            { "display", &FIG_SCREEN_DISPLAY }, { "apps", &FIG_SCREEN_APPS }, { "about", &FIG_SCREEN_ABOUT },
+            { "volume", &FIG_SCREEN_VOLUME }, { "vibration", &FIG_SCREEN_VIBRATION }, { "datetime", &FIG_SCREEN_DATETIME } };
+        const fig_screen_t *to = &FIG_SCREEN_SETTINGS;
+        for (size_t i = 0; i < sizeof TO / sizeof *TO; i++) if (!strcmp(args, TO[i].name)) to = TO[i].s;
+        fig_nav_push(to, FIG_ENTER_PUSH);
     }
     else if (!strcmp(cmd, "wait")) { if (sscanf(args, "%f", &f[0]) != 1) bad(line); wait_s(f[0]); }
     else if (!strcmp(cmd, "frames")) { int n = atoi(args), until = frame + n; while (frame < until) wait_s(0.001); }
@@ -322,7 +328,8 @@ static void run_line(char *line)
         host_console(a, rest_of(args, 1));
     }
     else if (!strcmp(cmd, "companion")) { extern bool host_companion(const char *); if (!host_companion(args)) bad(line); }   // the phone with IDK Companion (companion_host.c)
-    else if (!strcmp(cmd, "voice")) host_level = (float)atof(args);
+    else if (!strcmp(cmd, "voice")) { host_mic_dead = !strcmp(args, "dead"); host_level = host_mic_dead ? -1 : (float)atof(args); }     // (dead: a mic that can't start)
+    else if (!strcmp(cmd, "heap")) { extern void host_heap_print(int kb); host_heap_print(atoi(args) ? atoi(args) : 8); }   // heap [KB]: what is live, and whose
     else if (!strcmp(cmd, "finger")) host_in.finger = !strcmp(args, "on");   // finger on|off: a fingertip, not a mouse point
     else if (!strcmp(cmd, "seed")) host_seed(strtoull(args, NULL, 10));
     else if (!strcmp(cmd, "invalidate")) { if (!strcmp(args, "mid")) invalMid = true; else gfx_invalidate(); }
@@ -1660,9 +1667,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "textview-test")) { extern int textview_test(void); r = textview_test(); }
     else if (!strcmp(argv[1], "sys-test")) { extern int sys_test(void); r = sys_test(); }
     else if (!strcmp(argv[1], "link-test")) { extern int link_test(void); r = link_test(); }
-#ifndef _WIN32
     else if (!strcmp(argv[1], "wasm-test")) { extern int wasm_test(void); r = wasm_test(); }   // installed apps (src/wasm_test.c)
-#endif
     else { fprintf(stderr, "unknown command %s\n", argv[1]); return 2; }
     if (opt.hashes) fclose(opt.hashes);
     if (opt.frames) fclose(opt.frames);

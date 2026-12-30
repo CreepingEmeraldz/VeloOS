@@ -7,6 +7,11 @@
 //   companion queue N|none|drop      N songs of a made-up list; the player shares none; one item is lost on the way
 //   companion gemini HEARD|ANSWER    the next questions' answer (cut into messages as the app cuts it)
 //   companion gemini error 1…4       no key, no words heard, no internet, refused
+//   companion write WORDS            what the next dictations say (Notes; a missing key, no internet: gemini error)
+//   companion weather error E|off|TEMP WMO CITY       a forecast around it, sent when asked for
+//   companion camera ok|touch|denied|off      the phone's camera: a moving picture; it wants a tap; no permission; none
+//   companion store N|off|error E    the store's first N apps (off: no answer); companion get ok|error E
+//   companion update none|VERSION|NOTES       companion update error E
 //   companion reply ok|fail          companion call ok|denied|fail      companion sos call|alarm|dial|fail
 //   expect companion WORDS           among what it was asked since the start (its log)
 #include <math.h>
@@ -14,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "board.h"
 #include "companion.h"
@@ -38,8 +44,15 @@ static struct {
     char heard[256], answer[2048];
     int gemErr, reply, call, sos, sosLast;
     uint8_t *clip; size_t clipN; uint32_t key; int seq; bool lost;
+    char write[1024];
+    int temp, wmo; char city[32];        // city empty: no forecast
+    int wxErr;
+    int cam;                             // 0 ok, 1 it wants a tap, 2 no permission, 3 no camera
+    bool camOn, camFront; double camNext, camShot; int camN;
+    int shelf, shelfErr, getErr; double getAt; char getId[16]; int getPct;
+    char ver[24], notes[90]; int upErr;
     char log[8192];
-} P = { .playing = -1, .queue = 4, .vol = 40, .reply = 1, .call = 1, .sos = 1, .sosLast = -1 };
+} P = { .write = "Buy milk, eggs and bread on the way home", .shelf = 6, .playing = -1, .queue = 4, .vol = 40, .reply = 1, .call = 1, .sos = 1, .sosLast = -1 };
 
 static const cp_item_t SONGS[8] = {
     { "\xD8\xAA\xD9\x85\xD9\x84\xD9\x8A \xD9\x85\xD8\xB9\xD8\xA7\xD9\x83", "\xD8\xB9\xD9\x85\xD8\xB1\xD9\x88 \xD8\xAF\xD9\x8A\xD8\xA7\xD8\xA8" },
@@ -117,23 +130,120 @@ static void clip_end(void)
         ix += IDX[c & 7]; ix = ix < 0 ? 0 : ix > 88 ? 88 : ix;
         sum += (double)p * p;
     }
-    note("voice %s %.1f s level %.0f%s", P.key == CP_ASK ? "gemini" : "reply", P.clipN / 4000.0,
+    note("voice %s %.1f s level %.0f%s", P.key == CP_ASK ? "gemini" : P.key == CP_DICTATE ? "dictation" : "reply", P.clipN / 4000.0,
          P.clipN ? sqrt(sum / (P.clipN * 2)) : 0, P.lost ? " (a part missing)" : "");
+    bool dictation = P.key == CP_DICTATE;
     uint8_t r[8] = { 'R', '1', 'V', P.lost ? 5 : 2, (uint8_t)P.key, (uint8_t)(P.key >> 8), (uint8_t)(P.key >> 16), (uint8_t)(P.key >> 24) };
     say(0.1, r, 8);
     if (P.lost) { P.lost = false; return; }
-    if (P.key != CP_ASK) { r[3] = (uint8_t)P.reply; say(1.2, r, 8); return; }
+    if (P.key != CP_ASK && !dictation) { r[3] = (uint8_t)P.reply; say(1.2, r, 8); return; }
     if (P.gemErr) { uint8_t e[5] = { 'R', '1', 'G', 0x2F, (uint8_t)P.gemErr }; say(1.5, e, 5); return; }
-    say_text(1.0, "R1G\x20\x01", 5, P.heard);
-    int n = (int)strlen(P.answer), at = 0, k = 0;
+    if (!dictation) say_text(1.0, "R1G\x20\x01", 5, P.heard);
+    const char *words = dictation ? P.write : P.answer;
+    int n = (int)strlen(words), at = 0, k = 0;
     do {
         int l = n - at > 122 ? 122 : n - at;
-        while (at + l < n && ((uint8_t)P.answer[at + l] & 0xC0) == 0x80) l--;
+        while (at + l < n && ((uint8_t)words[at + l] & 0xC0) == 0x80) l--;
         uint8_t b[128] = { 'R', '1', 'G', 0x21, (uint8_t)k, (uint8_t)(at + l == n) };
-        memcpy(b + 6, P.answer + at, (size_t)l);
+        memcpy(b + 6, words + at, (size_t)l);
         say(2.5 + 0.05 * k++, b, 6 + l);
         at += l;
     } while (at < n);
+}
+
+static void say_weather(double in)
+{
+    if (P.wxErr) { say(in, ((uint8_t[]){ 'R', '1', 'P', 0x13, (uint8_t)P.wxErr }), 5); return; }
+    if (!P.city[0]) return;
+    extern time_t host_time(time_t *out);
+    time_t now = host_time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    uint32_t mid = (uint32_t)(now - tm.tm_hour * 3600 - tm.tm_min * 60 - tm.tm_sec), rise = mid + 6 * 3600 + 48 * 60, set = mid + 17 * 3600 + 3 * 60;
+    uint8_t b[19 + 32] = { 'R', '1', 'P', 0x10, (uint8_t)P.temp, (uint8_t)P.wmo, (uint8_t)(P.temp - 2), 58, 14, tm.tm_hour > 6 && tm.tm_hour < 17,
+                           (uint8_t)tm.tm_hour, (uint8_t)rise, (uint8_t)(rise >> 8), (uint8_t)(rise >> 16), (uint8_t)(rise >> 24),
+                           (uint8_t)set, (uint8_t)(set >> 8), (uint8_t)(set >> 16), (uint8_t)(set >> 24) };
+    int c = (int)strlen(P.city);
+    memcpy(b + 19, P.city, (size_t)c);
+    say(in, b, 19 + c);
+    static const uint8_t KIND[] = { 0, 1, 2, 3, 61, 80, 3, 2 };
+    uint8_t h[4 + 48] = { 'R', '1', 'P', 0x11 };
+    for (int i = 0; i < 24; i++) { h[4 + 2 * i] = (uint8_t)(P.temp + (int)lrint(5 * cos((tm.tm_hour + i - 14) * M_PI / 12) - 5 * cos((tm.tm_hour - 14) * M_PI / 12))); h[5 + 2 * i] = i ? KIND[i / 3 % 8] : (uint8_t)P.wmo; }
+    say(in + 0.02, h, sizeof h);
+    uint8_t d[4 + 21] = { 'R', '1', 'P', 0x12 };
+    for (int i = 0; i < 7; i++) { d[4 + 3 * i] = (uint8_t)(P.temp - 7 + i % 3); d[5 + 3 * i] = (uint8_t)(P.temp + 3 + i % 4); d[6 + 3 * i] = i ? KIND[(i * 3) % 8] : (uint8_t)P.wmo; }
+    say(in + 0.04, d, sizeof d);
+}
+
+static void cam_state(double in, int st, int v) { say(in, ((uint8_t[]){ 'R', '1', 'C', 0x10, (uint8_t)st, (uint8_t)v, P.camFront }), 7); }
+/// A picture as the app sends it: a room's light, and something that moves through it.
+static void cam_picture(void)
+{
+    enum { ACROSS = 28, DOWN = 28 };
+    uint8_t f = (uint8_t)++P.camN;
+    say(0.01, ((uint8_t[]){ 'R', '1', 'C', 0x11, f, ACROSS, DOWN }), 7);
+    int at = 0;
+    while (at < ACROSS * DOWN) {
+        uint8_t b[128] = { 'R', '1', 'C', 0x12, f, (uint8_t)at, (uint8_t)(at >> 8) };
+        int n = 7;
+        for (; n + 6 <= 128 && at < ACROSS * DOWN; n += 6, at++) {
+            uint16_t px[16], lo = 0xFFFF, hi = 0;
+            for (int i = 0; i < 16; i++) {
+                int x = at % ACROSS * 4 + (i & 3), y = at / ACROSS * 4 + (i >> 2);
+                float dx = x - 56 - 22 * sinf((float)P.camN * 0.7f), dy = y - 60, r = sqrtf(dx * dx + dy * dy);
+                int R = 40 + y, G = 60 + y / 2, B = P.camFront ? 60 : 130 - y / 2;
+                if (y > 80) { R = 120; G = 90; B = 60; }
+                if (r < 24) { R = 230; G = 180; B = 140; }
+                if (r < 24 && dy > 6 && dy < 10 && fabsf(dx) < 10) { R = 150; G = 60; B = 60; }
+                px[i] = (uint16_t)((R >> 3) << 11 | (G >> 2) << 5 | B >> 3);
+                if (px[i] < lo) lo = px[i];
+                if (px[i] > hi) hi = px[i];
+            }
+            uint16_t bits = 0;
+            for (int i = 0; i < 16; i++) if (px[i] - lo > hi - px[i]) bits |= (uint16_t)(1 << i);
+            uint8_t c[6] = { (uint8_t)lo, (uint8_t)(lo >> 8), (uint8_t)hi, (uint8_t)(hi >> 8), (uint8_t)bits, (uint8_t)(bits >> 8) };
+            memcpy(b + n, c, 6);
+        }
+        say(0.02 + 0.004 * at / 20, b, n);
+    }
+    say(0.25, ((uint8_t[]){ 'R', '1', 'C', 0x13, f }), 5);
+}
+
+static const struct { const char *id, *name, *about; int kb, flags; } SHELF[] = {
+    { "tiles", "2048", "Slide the tiles, make 2048", 41, CP_APP_GAME }, { "orbit", "Orbit", "A paddle round the rim", 58, CP_APP_GAME | CP_APP_INSTALLED | CP_APP_UPDATE },
+    { "tiltmaze", "Tilt Maze", "Roll the ball by tilting", 62, CP_APP_GAME }, { "pomodoro", "Pomodoro", "Focus and breaks", 47, CP_APP_INSTALLED },
+    { "nocturne", "Nocturne", "A thin face for the night", 12, CP_APP_FACE }, { "agenda", "Calendar", "Your day from the phone", 73, 0 },
+};
+static void say_store(double in)
+{
+    if (P.shelf < 0) return;
+    if (P.shelfErr) { say(in, ((uint8_t[]){ 'R', '1', 'S', 0x12, (uint8_t)P.shelfErr }), 5); return; }
+    if (!P.shelf) say(in, "R1S\x10\0\0\0\0\0", 9);
+    for (int i = 0; i < P.shelf; i++) {
+        char t[120];
+        uint8_t h[9] = { 'R', '1', 'S', 0x10, (uint8_t)i, (uint8_t)P.shelf, (uint8_t)SHELF[i % 6].flags, (uint8_t)SHELF[i % 6].kb, 0 };
+        snprintf(t, sizeof t, "%s|%s|%s", SHELF[i % 6].id, SHELF[i % 6].name, SHELF[i % 6].about);
+        say_text(in + 0.02 * i, (const char *)h, 9, t);
+    }
+}
+static void say_update(double in, int st, int v)
+{
+    char t[120];
+    uint8_t h[6] = { 'R', '1', 'U', 0x10, (uint8_t)st, (uint8_t)v };
+    snprintf(t, sizeof t, "%s|%s", P.ver, P.notes);
+    say_text(in, (const char *)h, 6, t);
+}
+/// What goes on by itself on the phone: the camera's pictures, an app on its way to the watch.
+static void phone_goes(void)
+{
+    double t = fig_now();
+    if (P.camOn && t >= P.camNext) { P.camNext = t + 0.7; cam_picture(); }
+    if (P.camShot && t >= P.camShot) { P.camShot = 0; note("photo %s", P.camFront ? "front" : "back"); cam_state(0.05, CP_CAM_TAKEN, 0); cam_state(1.3, CP_CAM_READY, 0); }
+    if (P.getAt && t >= P.getAt) {
+        P.getPct += 20; P.getAt = P.getPct >= 100 ? 0 : t + 0.5;
+        if (P.getErr) { say(0, ((uint8_t[]){ 'R', '1', 'S', 0x11, 0, (uint8_t)P.getErr }), 6); P.getAt = 0; }
+        else say(0, ((uint8_t[]){ 'R', '1', 'S', 0x11, P.getAt ? 1 : 2, (uint8_t)P.getPct }), 6);
+    }
 }
 
 static void heard(const uint8_t *m, int n)
@@ -175,6 +285,27 @@ static void heard(const uint8_t *m, int n)
         if (m[4] != P.sosLast) note("sos %s", m[3] == 0x10 ? "fall" : "manual");      // (the same one again: the same call)
         P.sosLast = m[4];
         say(0.8, ((uint8_t[]){ 'R', '1', 'F', 0x10, (uint8_t)P.sos }), 5);
+    } else if (m[2] == 'P') { note("weather"); say_weather(0.4); }
+    else if (m[2] == 'C') {
+        if (m[3] == CP_CAM_OPEN) {
+            note("camera open");
+            if (P.cam) cam_state(0.4, P.cam == 1 ? CP_CAM_TOUCH : CP_CAM_FAILED, P.cam == 2);
+            else { P.camOn = true; P.camNext = fig_now() + 0.7; cam_state(0.5, CP_CAM_READY, 0); }
+        } else if (m[3] == CP_CAM_SHOOT && P.camOn) {
+            int s = n > 4 ? m[4] : 0;
+            note("shutter %d", s);
+            for (int i = s; i > 0; i--) cam_state(0.05 + s - i, CP_CAM_COUNTING, i);
+            P.camShot = fig_now() + 0.2 + s;
+        } else if (m[3] == CP_CAM_FLIP) { P.camFront = !P.camFront; note("flip"); cam_state(0.3, CP_CAM_READY, 0); }
+        else if (m[3] == CP_CAM_CLOSE) { P.camOn = false; P.camShot = 0; note("camera closed"); }
+    } else if (m[2] == 'S') {
+        if (m[3] == 1) { note("store"); say_store(0.6); }
+        else { note("get %.*s", n - 4, m + 4); P.getPct = 0; P.getAt = fig_now() + 0.5; }
+    } else if (m[2] == 'U') {
+        note(m[3] == CP_UP_CHECK ? "update check" : "update install");
+        if (P.upErr) say_update(0.4, CP_UP_FAILED, P.upErr);
+        else if (m[3] == CP_UP_CHECK) say_update(0.4, P.ver[0] ? CP_UP_AVAILABLE : CP_UP_NONE, 0);
+        else for (int i = 0; i <= 10; i++) say_update(0.2 + i * 0.4, i < 10 ? CP_UP_FETCHING : CP_UP_INSTALLING, i < 10 ? i * 10 : 0);
     } else if (m[2] == 'V') {
         int seq = m[8] | m[9] << 8, h = m[3] & 1 ? 12 : 10;
         if (m[3] & 1) { P.clipN = 0; P.seq = 0; P.lost = false; memcpy(&P.key, m + 4, 4); }
@@ -199,6 +330,7 @@ int board_phone_rpc(const void *msg, int n)
 bool board_companion_link(void) { return P.on; }
 int board_companion_recv(void *b, int cap)
 {
+    if (P.on && !P.deaf) phone_goes();
     for (int i = 0; i < P.inN; i++) {
         if (P.in[i].at > fig_now()) continue;
         int n = P.in[i].n < cap ? P.in[i].n : cap;
@@ -238,6 +370,25 @@ bool host_companion(const char *args)
         P.gemErr = !strcmp(v, "error") ? atoi(rest + 5) : 0;
         const char *bar = strchr(rest, '|');
         if (!P.gemErr && bar) { snprintf(P.heard, sizeof P.heard, "%.*s", (int)(bar - rest), rest); snprintf(P.answer, sizeof P.answer, "%s", bar + 1); }
+    }
+    else if (!strcmp(w, "write")) snprintf(P.write, sizeof P.write, "%s", rest);
+    else if (!strcmp(w, "weather")) {
+        P.city[0] = 0;
+        P.wxErr = !strcmp(v, "error") ? atoi(rest + 5) : 0;       // 1 no internet, 2 the site, 5 no location
+        int at = 0;
+        if (sscanf(rest, "%d %d %n", &P.temp, &P.wmo, &at) >= 2 && at) { snprintf(P.city, sizeof P.city, "%s", rest + at); if (P.on) say_weather(0.1); }
+    }
+    else if (!strcmp(w, "camera")) P.cam = !strcmp(v, "touch") ? 1 : !strcmp(v, "denied") ? 2 : !strcmp(v, "off") ? 3 : 0;
+    else if (!strcmp(w, "store")) { P.shelfErr = !strcmp(v, "error") ? atoi(rest + 5) : 0; P.shelf = !strcmp(v, "off") ? -1 : P.shelfErr ? 0 : atoi(v); }
+    else if (!strcmp(w, "get")) P.getErr = !strcmp(v, "error") ? atoi(rest + 5) : 0;
+    else if (!strcmp(w, "update")) {
+        P.upErr = !strcmp(v, "error") ? atoi(rest + 5) : 0;
+        if (!strcmp(v, "none")) P.ver[0] = 0;
+        else if (!P.upErr) {
+            const char *bar = strchr(rest, '|');
+            snprintf(P.ver, sizeof P.ver, "%.*s", bar ? (int)(bar - rest) : 23, rest); snprintf(P.notes, sizeof P.notes, "%s", bar ? bar + 1 : "");
+            if (P.on) say_update(0.1, CP_UP_AVAILABLE, 0);
+        }
     }
     else if (!strcmp(w, "reply")) P.reply = !strcmp(v, "ok");
     else if (!strcmp(w, "call")) P.call = !strcmp(v, "ok") ? 1 : !strcmp(v, "denied") ? 2 : 0;

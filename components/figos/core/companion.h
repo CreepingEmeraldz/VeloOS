@@ -31,7 +31,9 @@ int cp_send(const void *msg, int n);
 typedef enum { CP_IDLE, CP_SENDING, CP_WORKING /* the phone has it */, CP_DONE, CP_FAILED } cp_state_t;
 /// Why it failed.
 typedef enum { CP_OK, CP_ERR_OFFLINE, CP_ERR_NO_ANSWER, CP_ERR_REFUSED /* the phone couldn't */, CP_ERR_NO_SPEECH,
-               CP_ERR_NO_KEY /* no Gemini key in the companion */, CP_ERR_NO_NET, CP_ERR_PERMISSION, CP_ERR_MEMORY } cp_err_t;
+               CP_ERR_NO_KEY /* no Gemini key in the companion */, CP_ERR_NO_NET, CP_ERR_PERMISSION, CP_ERR_MEMORY,
+               CP_ERR_MIC /* the watch's own mic gave nothing */, CP_ERR_ROOM /* the watch's storage is full */,
+               CP_ERR_BATTERY, CP_ERR_SERVER /* the site didn't answer */, CP_ERR_PLACE } cp_err_t;
 /// The error in the user's words: a title and what to do about it.
 const char *cp_err_title(cp_err_t e);
 const char *cp_err_text(cp_err_t e);
@@ -49,6 +51,8 @@ void cp_reply_cancel(void);
 
 // ----- Gemini: a spoken question (cp_reply_voice(CP_ASK, …)) answered here, or opened on the phone -----
 #define CP_ASK 0xFFFFFFFFu
+/// The same with this key: the words are written down and come back as the answer (Notes); Gemini isn't asked anything.
+#define CP_DICTATE 0xFFFFFFFEu
 #define CP_ANSWER_MAX 2048
 typedef struct {
     cp_state_t state;                    // CP_WORKING: sent, being answered; CP_DONE: the whole answer is here
@@ -104,3 +108,58 @@ int cp_sos(uint8_t kind);
 typedef enum { CP_SOS_CALLS = 1, CP_SOS_ALARM = 2, CP_SOS_DIALLED = 3 } cp_sos_how_t;
 cp_state_t cp_sos_state(cp_err_t *err, cp_sos_how_t *how);
 void cp_sos_end(void);
+
+// ----- the weather (R1P): fig_weather_get gives it too, a condition's code as 100 + its WMO code -----
+typedef struct {
+    fig_weather_t w;                     // w.received 0: none came yet
+    int feels_c, humidity, wind_kmh;     // now (−999, −1, −1: not given)
+    bool day;                            // the sun is up there
+} cp_weather_t;
+bool cp_weather(cp_weather_t *out);
+uint32_t cp_weather_version(void);
+/// Asked for again (at most once in ten seconds).
+int cp_weather_ask(void);
+/// The last asking: CP_WORKING, CP_DONE, or why it failed (CP_ERR_PLACE: the phone doesn't know where it is).
+cp_state_t cp_weather_state(cp_err_t *err);
+
+// ----- the phone's camera, seen and pressed from here (R1C) -----
+typedef enum {
+    CP_CAM_OFF, CP_CAM_OPENING, CP_CAM_READY,
+    CP_CAM_COUNTING,                     // a timer runs: cp_cam_t.count
+    CP_CAM_TAKEN,                        // a photo was saved on the phone (then READY again)
+    CP_CAM_TOUCH,                        // Android wants a tap on the phone first
+    CP_CAM_FAILED,
+} cp_cam_state_t;
+typedef struct {
+    cp_cam_state_t state;
+    cp_err_t err;
+    int count, photos;                   // seconds left; photos taken since it opened
+    bool front;
+    int w, h;                            // the picture (0: none yet), RGB565, whole frames only
+    const uint16_t *px;
+    uint32_t frame;                      // changes with the picture
+} cp_cam_t;
+enum { CP_CAM_OPEN = 1, CP_CAM_SHOOT = 2 /* arg: seconds to wait */, CP_CAM_FLIP = 3, CP_CAM_CLOSE = 4 };
+int cp_cam_cmd(int cmd, int arg);
+void cp_cam(cp_cam_t *out);
+
+// ----- the store (R1S): its list, and an app installed from it (the phone fetches it and sends it over) -----
+#define CP_STORE_MAX 32
+enum { CP_APP_INSTALLED = 1, CP_APP_UPDATE = 2, CP_APP_FACE = 4, CP_APP_GAME = 8 };
+typedef struct { char id[16], name[28], about[60]; uint16_t kb; uint8_t flags; } cp_store_item_t;
+int cp_store_ask(void);
+/// The list: CP_DONE when all of it is here.
+cp_state_t cp_store(cp_err_t *err, int *n, uint32_t *version);
+bool cp_store_item(int i, cp_store_item_t *out);
+int cp_store_get(const char *id);
+/// The app on its way: pct 0…100; id (16 bytes) which.
+cp_state_t cp_store_got(cp_err_t *err, int *pct, char *id);
+/// The list given back (its screen went).
+void cp_store_free(void);
+
+// ----- a new firmware (R1U): the phone finds it, fetches it and hands it to the watch's own updater -----
+typedef enum { CP_UP_UNKNOWN, CP_UP_NONE, CP_UP_AVAILABLE, CP_UP_FETCHING, CP_UP_READY, CP_UP_INSTALLING, CP_UP_FAILED } cp_up_state_t;
+typedef struct { cp_up_state_t state; cp_err_t err; int pct; char version[20], notes[90]; uint32_t v; } cp_update_t;
+void cp_update(cp_update_t *out);
+enum { CP_UP_CHECK = 1, CP_UP_INSTALL = 2 };
+int cp_update_cmd(int cmd);

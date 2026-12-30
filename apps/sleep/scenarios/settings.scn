@@ -1,0 +1,18 @@
+# Its settings: the goal and the reminder of bed
+console watch sleep on
+open sleep
+wait 1.5
+expect text 8 hours
+tap 233 30
+wait 1
+expect text Bedtime reminder
+shot 01-settings
+tap 233 160
+wait 1
+shot 02-goal
+swipe back
+wait 1
+swipe up
+wait 1
+home
+wait 1

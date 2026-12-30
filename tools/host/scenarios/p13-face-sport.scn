@@ -1,0 +1,44 @@
+# The sport face (wasm-apps/sport): its slots, a second's tick, midnight, its palettes, the always-on display
+console app file ../../wasm-apps/sport/sport.wasm
+frames 3
+console watch health 312 500 55 120 8432 10000 38 30 9 12
+console watch hr 72
+console time set 2026-12-30 10:09
+face app sport
+wait 37
+expect screen face
+expect text 82
+shot 01-ten-past-ten
+film second 24 2
+console time set 2026-12-30 23:58
+wait 12
+shot 02-before-midnight
+wait 121
+shot 03-after-midnight
+hold 233 60 0.7
+wait 1
+expect text Edit
+shot 04-picker
+tap 233 420
+wait 1
+shot 05-editor
+knob +1
+wait 0.5
+shot 06-palette
+knob +1
+wait 0.5
+shot 07-palette
+press top
+wait 1
+console time set 2026-12-30 12:34
+wait 1
+shot 08-half-past
+ambient on
+wait 1
+shot 09-aod
+wait 60
+shot 10-aod-next-minute
+ambient off
+wait 2
+expect screen face
+shot 11-awake

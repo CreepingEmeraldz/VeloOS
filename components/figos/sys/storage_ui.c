@@ -302,10 +302,10 @@ static void do_clear_app(void *ctx)
     refresh_list();
 }
 
+extern const fig_screen_t FIG_SCREEN_STORAGE;
 static void storage_enter(void)
 {
-    if (!U) U = heap_caps_calloc(1, sizeof *U, MALLOC_CAP_SPIRAM);
-    if (!U) return;
+    if (!fig__screen_mem(&U, sizeof *U, &FIG_SCREEN_STORAGE)) return;
     U->sysrec_checked = false;
     refresh_list();
 }

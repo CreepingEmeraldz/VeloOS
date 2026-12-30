@@ -9,7 +9,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifndef LOGRING_SIZE                     // (a board with less memory sets its own: boards/wp2/Makefile)
 #define LOGRING_SIZE (64 * 1024)
+#endif
 
 /// Hooks ESP-IDF's log output (esp_log_set_vprintf) and adds the previous boot's last lines (RTC) to the ring.
 void logring_init(void);

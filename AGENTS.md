@@ -122,6 +122,9 @@ bin/figos check NAME --quick           # lint + static RAM + every scenario agai
 bin/figos check NAME                   # the same + the host harness's tests (about 6–7 minutes on a MacBook Pro)
 ```
 
+`python tools/watch-sim.py` (Windows: double-click `tools/watch-sim.cmd`) opens the whole CMF Watch Pro 2 in a window: its
+built-in apps, every module of `wasm-apps/` installed, and a phone with IDK Companion played. `… watch-sim.py ID` opens an app.
+
 Run these from the repository root. Paths printed by the tools are absolute; open the PNGs and look at them. Every
 change to an app goes edit → `bin/figos sim NAME tour` → look at `contact.png` and the films → fix → repeat. Use
 `bin/figos check NAME --quick` in that loop, and finish with the full `bin/figos check NAME` passing before a pull request.
@@ -639,6 +642,9 @@ fig_vibrate(40, 0.5f);                    // one buzz (≤ 2 s); a pattern is th
 
 - The watch's speaker and mic are the usual ones: `fig_sfx` plays (the click and the armed tick stay the motor's),
   `fig_mic_*` records (`FIG_HW_SPEAKER`, `FIG_HW_MIC`), as on any board.
+- What the system measures by itself, its limits and goals (`fig_health_setting`, `fig_health_set`: heart rate every 5
+  minutes, high and low limits, goals, bedtime …) are one set of values for all apps; −1: this board can't. The system
+  watches them and notifies. `ui/health_menu.h` has the rows the health apps' Settings share; `fig_health_zone(bpm)` the zones.
 - A built-in app with `FIG_HW_HEART` or `FIG_HW_HEALTH` in its `.needs` has health data without a question (installed
   apps always ask); the user turns it off in Settings › Apps, so draw that state (`FIG_PERM_DENIED`).
 - Heart rate, the records and location are personal data: never log them, never send them off the device without the
@@ -1249,7 +1255,7 @@ supports them, `bin/figos dev --target board`.
 | `battery N [charging]`, `tilt G`, `accel X Y Z`, `shake`, `seed N` | the board's inputs |
 | `ambient on\|off` (host) | an always-on display: the screen off, the panel lit, the face drawn once a minute |
 | `aod 0\|1\|2` (host) | the watch's always-on setting: off, all day, smart (`tools/host/scenarios/p13-aod-faces.scn`) |
-| `companion on\|off\|deaf`, `companion playing\|paused TITLE\|ARTIST [POS DUR]`, `companion nothing\|noaccess`, `companion queue N\|none\|drop`, `companion gemini HEARD\|ANSWER`, `companion gemini error 1…4`, `companion reply ok\|fail`, `companion call ok\|denied\|fail`, `companion sos call\|alarm\|dial\|fail`, `expect companion WORDS` (host) | the phone with IDK Companion (docs/r1-extensions.md; `tools/host/src/companion_host.c`): its link (deaf: nothing answers), its player and queue, what Gemini answers, what becomes of a reply, a call, an SOS; and what it was asked |
+| `companion on\|off\|deaf`, `companion playing\|paused TITLE\|ARTIST [POS DUR]`, `companion nothing\|noaccess`, `companion queue N\|none\|drop`, `companion gemini HEARD\|ANSWER`, `companion gemini error 1…4`, `companion write WORDS`, `companion weather TEMP WMO CITY\|off\|error E`, `companion camera ok\|touch\|denied\|off`, `companion store N\|off\|error E`, `companion get ok\|error E`, `companion update none\|VERSION\|NOTES`, `companion update error E`, `companion reply ok\|fail`, `companion call ok\|denied\|fail`, `companion sos call\|alarm\|dial\|fail`, `expect companion WORDS` (host) | the phone with IDK Companion (docs/r1-extensions.md; `tools/host/src/companion_host.c`): its link (deaf: nothing answers), its player and queue, what Gemini answers, what becomes of a reply, a call, an SOS; and what it was asked |
 | `knob +N\|-N [S]`, `knob press\|hold [S]\|down\|up` (host) | a board with a knob (the CrowPanel): N detents over S s / its press (the top button); the window: wheel or `[` `]` turn it, `\` or Enter press it |
 | `leds`, `leds on\|off`, `expect leds lit N\|dark` (host) | a board with LEDs: what they were sent (`ok leds RRGGBB …`, as the board's console) / shots also as `NAME.leds.png` (the LEDs glowing round the glass at their places; the contact sheet and films too; on by default, `--no-leds` from the start) / how many are lit now; the window shows them always |
 | `alloc fail internal\|psram\|any N` (host) | the next N allocations from that pool return NULL, as when the board's memory runs out |

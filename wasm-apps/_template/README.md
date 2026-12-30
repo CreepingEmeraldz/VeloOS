@@ -3,7 +3,7 @@
 Reusable ABI 1 WebAssembly app template targeting **WAMR 2.4.5** on the CMF Watch Pro 2 (`boards/wp2`).
 Extra apps placed here keep the base firmware lean and add **0 bytes** to the OS's 15 KB static RAM ceiling.
 
-> **Note:** On Windows, the host simulator compiles with `sys/wasm_none.c`, so `.wasm` apps cannot be executed inside `figos-host.exe`. Test them on the watch (BLE) or in the `cmf-watch-sdk` emulator.
+> **Try it on the computer first**, Windows too: `python tools/watch-sim.py` opens the watch with every module of `wasm-apps/` installed (Windows: double-click `tools/watch-sim.cmd`); `python tools/watch-sim.py <id>` opens straight in yours.
 
 ## 1. Copy & Customize
 1. Duplicate this folder to `wasm-apps/<your_app>/`.

@@ -1,0 +1,100 @@
+# Notes: none yet; one said and written down by the phone; edited; more words at its end; the list; deleted; and each
+# way it can go wrong (the phone away, nobody spoke, no internet)
+companion on
+open memo
+wait 1
+expect screen memo
+expect text No notes yet
+expect target New
+shot 01-none
+tap 233 420
+wait 1
+expect dialog
+shot 02-asks
+tap 305 357
+wait 1
+expect screen memo-note
+expect text Listening
+voice 0.6
+shot 03-listening
+wait 2.2
+tap 233 420
+wait 0.4
+shot 04-writing
+wait 5
+expect companion voice dictation
+expect text Buy milk
+expect no-text Writing
+shot 05-written
+wait 2
+swipe back
+wait 1
+expect screen memo
+expect text Buy milk
+shot 06-list
+open memo
+wait 0.5
+tap 233 180
+wait 1
+expect screen memo-note
+shot 07-opened
+tap 233 34
+wait 1
+expect text Say more
+expect text Delete note
+shot 08-choices
+companion write And call Omar about Friday
+tap 233 130
+wait 0.8
+voice 0.6
+wait 2.2
+tap 233 420
+wait 5.5
+expect text And call Omar
+shot 09-more
+wait 2
+swipe back
+wait 1
+expect screen memo
+# the phone away: the notes stay, a new one can't be said
+companion off
+wait 8
+tap 233 420
+wait 1.5
+expect text Phone not connected
+shot 10-offline
+wait 5
+expect screen memo
+companion on
+wait 1
+# no internet on the phone: said, and no empty note left
+companion gemini error 3
+tap 233 420
+wait 1
+voice 0.6
+wait 2
+tap 233 420
+wait 4
+shot 11-no-internet
+wait 5
+expect screen memo
+expect text Buy milk
+# deleted
+tap 233 210
+wait 1
+expect screen memo-note
+tap 233 34
+wait 1
+tap 233 200
+wait 1
+expect dialog
+expect text Delete this note
+shot 12-sure
+tap 305 357
+wait 1.5
+shot 13-deleted
+wait 4
+expect screen memo
+expect text No notes yet
+home
+wait 1

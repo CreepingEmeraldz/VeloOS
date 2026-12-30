@@ -315,7 +315,7 @@ int wasm_test(void)
             CHECK(!why, "%s: %s", A[i], why ? why : "");
             free(b);
         }
-        for (int i = 0; i < 3; i++) CHECK(fig__wasm_test_open(ids[i]), "%s opens", ids[i]);
+        for (int i = 0; i < 3; i++) CHECK(fig__wasm_test_call(ids[i], "enter") >= 0 && fig__wasm_test_loaded(ids[i]), "%s opens", ids[i]);   // (an open as its screen's unloads the others first)
         host_heap_pools(1024, 60, 1024);
         CHECK(fig__wasm_test_call(ids[3], "enter") == -1 && fig__wasm_test_nomem(ids[3]), "60 KB: no room for Tilt Maze as it is");
         bool ok = fig__wasm_test_open(ids[3]);

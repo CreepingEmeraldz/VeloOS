@@ -1,0 +1,83 @@
+# The recent apps (sys/recents_ui.c): a round picture of each as it was left, paged, opened, thrown out, all closed
+companion on
+wait 2
+expect no-dialog
+console app file ../../wasm-apps/tally/tally.wasm
+wait 1.5
+console app file ../../wasm-apps/pomodoro/pomodoro.wasm
+wait 1.5
+console app file ../../wasm-apps/tiles/tiles.wasm
+wait 1.5
+open timer
+wait 1
+home
+wait 1
+open tiles
+wait 1
+home
+wait 1
+open pomodoro
+wait 1
+home
+wait 1
+open tally
+wait 1
+home
+wait 1
+button top double
+wait 1.2
+expect screen recents
+expect text Tally
+expect text Close all
+shot 1-recents
+film page 10 1
+swipe left
+wait 1
+expect text Pomodoro
+shot 2-next
+down 233 224
+move 215 224
+wait 0.05
+move 160 224
+wait 0.05
+move 131 224
+wait 0.1
+shot 3-between
+move 200 224
+wait 0.05
+up
+wait 1
+shot 3-settled
+film throw 14 2
+drag 233 260 233 90 0.18
+wait 0.8
+shot 4-thrown
+wait 2
+tap 233 224
+wait 1.2
+expect no-text Close all
+shot 5-opened
+button top double
+wait 1.2
+expect screen recents
+tap 233 420
+wait 0.8
+shot 6-all
+wait 5
+button top double
+wait 1.2
+shot 7-none
+home
+wait 1
+open timer
+wait 1
+console lock
+wait 1
+press top
+wait 1
+button top double
+wait 1.2
+shot 8-after-a-lock
+swipe back
+wait 1
+expect screen face

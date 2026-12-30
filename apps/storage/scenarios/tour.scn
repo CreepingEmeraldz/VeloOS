@@ -1,0 +1,49 @@
+# Storage: how much is left and what takes it; an installed app's page; its data cleared; the app removed; space freed
+console app file ../../wasm-apps/tally/tally.wasm
+wait 1
+console app file ../../wasm-apps/analog/analog.wasm
+wait 1
+open timer
+wait 0.5
+open storage
+wait 1
+expect screen storage-app
+expect text left of
+shot 01-left
+drag 233 380 233 120 0.35
+wait 1.3
+shot 02-kinds
+drag 233 380 233 60 0.3
+wait 1.3
+expect text Tally
+shot 03-apps
+tap 233 190
+wait 1
+expect screen storage-page
+shot 04-page
+drag 233 380 233 120 0.3
+wait 1.2
+shot 05-page-end
+tap 233 320
+wait 1
+expect dialog
+shot 06-remove
+tap 305 357
+wait 1.2
+shot 07-removed
+wait 4
+expect screen storage-app
+drag 233 380 233 40 0.2
+wait 1
+drag 233 380 233 40 0.2
+wait 1.5
+shot 08-end
+tap 233 420
+wait 1
+expect dialog
+expect text Free up space
+shot 09-free
+tap 305 357
+wait 1
+shot 10-freed
+wait 4

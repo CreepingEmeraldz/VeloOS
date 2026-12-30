@@ -18,6 +18,13 @@ sdk=$here/cmf-watch-sdk
 export CMF_WATCH_UTILS=${CMF_WATCH_UTILS:-$(cd "$root/.." && pwd)/cmf-watch-utils}
 out=$here/target
 mkdir -p "$out"
+# figOS knows its own version code (Settings > About; the phone compares it with the store's firmware)
+prev=
+for a in "$@"; do
+    case $prev in --version-code) export FIGOS_BUILD=$a ;; esac
+    case $a in --version-code=*) export FIGOS_BUILD=${a#*=} ;; esac
+    prev=$a
+done
 elf=thumbv7em-none-eabi/release
 # the stub: NOR, inside app.bin
 (cd "$here/stub" && cargo build --release)

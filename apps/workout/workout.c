@@ -134,7 +134,8 @@ static void run_draw(const fig_xf_t *f, float a)
     if (hr) snprintf(v[0], sizeof v[0], "%d", hr); else strcpy(v[0], "--");
     if (far) snprintf(v[1], sizeof v[1], "%.2f", (double)((float)st * STEP_M / 1000)); else snprintf(v[1], sizeof v[1], "%d", st);
     snprintf(v[2], sizeof v[2], "%d", kcal());
-    const char *u[3] = { hr >= 160 ? "Peak" : hr >= 135 ? "Cardio" : hr >= 115 ? "Burn" : hr ? "Easy" : "bpm", far ? "km" : "Steps", "kcal" };
+    static const char *const ZONE[5] = { "Easy", "Easy", "Burn", "Cardio", "Peak" };
+    const char *u[3] = { hr ? ZONE[fig_health_zone(hr)] : "bpm", far ? "km" : "Steps", "kcal" };
     const fig_color_t c[3] = { th->ringMove, th->ringExercise, th->ringStand };
     for (int i = 0; i < 3; i++) {
         float x = C + (float)(i - 1) * 128;
