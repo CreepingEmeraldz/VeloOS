@@ -1,0 +1,22 @@
+{
+  "name": "idk-watch-store",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Apps, faces and firmware for a CMF Watch Pro 2 with figOS, through IDK Companion",
+  "type": "module",
+  "engines": { "node": "24.x" },
+  "scripts": {
+    "build": "esbuild src/admin.js --bundle --minify --format=esm --target=es2022 --outfile=public/admin.js",
+    "dev": "npm run build && node tools/dev.js",
+    "test": "node --test",
+    "bundle": "node tools/bundle.js",
+    "deploy": "node tools/deploy.js",
+    "password": "node tools/deploy.js password"
+  },
+  "dependencies": {
+    "@vercel/blob": "^3.0.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

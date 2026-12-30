@@ -1,0 +1,14 @@
+[
+  { "id": "concentric", "kind": "face", "author": "IDK", "description": "Rings of seconds and minutes turn past the time. One value of yours, and palettes." },
+  { "id": "sport", "kind": "face", "author": "IDK", "description": "Big digits, the seconds round the rim, and three values of yours." },
+  { "id": "chrono", "kind": "face", "author": "IDK", "description": "A chronograph with hands and three values of yours." },
+  { "id": "regulator", "kind": "face", "author": "figOS", "description": "A turning ring of seconds and three values of yours that move out of the hands' way." },
+  { "id": "dial", "kind": "face", "author": "figOS", "description": "Twelve numerals, two hands and one value of yours." },
+  { "id": "analog", "kind": "face", "author": "figOS", "description": "Bare hands, the date and the battery." },
+  { "id": "tiltmaze", "kind": "game", "author": "figOS", "description": "Tilt your wrist and roll the ball to the middle. Every level is a new maze." },
+  { "id": "orbit-rim", "kind": "game", "author": "figOS", "description": "Turn the crown to keep the ball inside the ring." },
+  { "id": "tiles", "kind": "game", "author": "figOS", "description": "Slide the tiles, and equal ones add up. Get to 2048." },
+  { "id": "pomodoro", "kind": "app", "author": "figOS", "description": "Focus, break, focus. The time left shows on your watch face." },
+  { "id": "ai", "kind": "app", "author": "IDK", "file": "ai/app.wasm", "description": "Six quick questions for Gemini, answered through your phone with your own key." },
+  { "id": "tally", "kind": "app", "author": "figOS", "description": "Counts whatever you count, and remembers it." }
+]

@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "store", "runtimeExecutable": "node", "runtimeArgs": ["store/tools/dev.js"], "port": 3000 }
+  ]
+}
