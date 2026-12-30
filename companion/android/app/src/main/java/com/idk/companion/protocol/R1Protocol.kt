@@ -15,6 +15,32 @@ object R1Protocol {
     /** R1V's note key for a question to Gemini, not a reply (core/companion.h CP_ASK). */
     const val ASK_KEY = 0xFFFFFFFFL
 
+    /** R1V's note key for words to write down, a note: they come back as an answer does (core/companion.h CP_DICTATE). */
+    const val DICTATE_KEY = 0xFFFFFFFEL
+
+    // R1C's states of the phone's camera (core/companion.h cp_cam_state_t)
+    const val CAM_OPENING = 1
+    const val CAM_READY = 2
+    const val CAM_COUNTING = 3
+    const val CAM_TAKEN = 4
+    const val CAM_TOUCH = 5
+    const val CAM_FAILED = 6
+
+    // R1U's states of a new firmware (core/companion.h cp_up_state_t)
+    const val UP_NONE = 1
+    const val UP_AVAILABLE = 2
+    const val UP_FETCHING = 3
+    const val UP_READY = 4
+    const val UP_INSTALLING = 5
+    const val UP_FAILED = 6
+
+    // why something from the store failed (core/companion.c phone_err)
+    const val WHY_REFUSED = 0
+    const val WHY_NO_INTERNET = 1
+    const val WHY_SITE = 2
+    const val WHY_NO_ROOM = 3
+    const val WHY_BATTERY = 4
+
     data class R1NNote(val noteKey: Long, val title: String, val text: String)
     data class R1RReply(val flags: Int, val noteKey: Long, val text: String)
     data class R1VChunk(val flags: Int, val noteKey: Long, val seq: Int, val rate: Int, val adpcm: ByteArray) {
@@ -22,6 +48,7 @@ object R1Protocol {
         val isEnd: Boolean get() = (flags and 2) != 0
     }
     data class R1MCmd(val cmd: Int, val arg: Int)
+    data class R1CCmd(val cmd: Int, val arg: Int)
     data class R1QRequest(val reqId: Int, val cmd: Int, val prompt: String)
     /** id: the same on every resend of one SOS (0: an older watch, which gave none). */
     data class R1FSos(val kind: Int, val id: Int) {
@@ -57,7 +84,8 @@ object R1Protocol {
             val nandTotalKb: Int,
             val legacyCount: Int,
             val wasmCount: Int,
-            val hrBpm: Int
+            val hrBpm: Int,
+            val build: Long = 0L // the firmware's version code (0: one that doesn't say it)
         ) : R1HTelemetry()
     }
 
@@ -185,11 +213,34 @@ object R1Protocol {
                     nandTotalKb = bb.getShort(10).toInt() and 0xFFFF,
                     legacyCount = data[12].toInt() and 0xFF,
                     wasmCount = data[13].toInt() and 0xFF,
-                    hrBpm = data[14].toInt() and 0xFF
+                    hrBpm = data[14].toInt() and 0xFF,
+                    build = if (data.size >= 19) bb.getInt(15).toLong() and 0xFFFFFFFFL else 0L
                 )
             }
             else -> null
         }
+    }
+
+    /** R1C: the watch's shutter: 1 open, 2 a photo (arg: after so many seconds), 3 the other camera, 4 close, 5 still here. */
+    fun parseR1C(data: ByteArray): R1CCmd? {
+        if (data.size < 5 || !hasPrefix(data, "R1C")) return null
+        return R1CCmd(data[3].toInt() and 0xFF, data[4].toInt() and 0xFF)
+    }
+
+    /** R1S: the app the watch wants from the store; "" for the store's list. */
+    fun parseR1S(data: ByteArray): String? {
+        if (data.size < 4 || !hasPrefix(data, "R1S")) return null
+        return when (data[3].toInt()) {
+            1 -> ""
+            2 -> data.copyOfRange(4, data.size).toString(Charsets.UTF_8).trim().ifEmpty { null }
+            else -> null
+        }
+    }
+
+    /** R1U: 1 is there a new firmware, 2 install it. */
+    fun parseR1U(data: ByteArray): Int? {
+        if (data.size < 4 || !hasPrefix(data, "R1U")) return null
+        return data[3].toInt() and 0xFF
     }
 
     /** R1W ACK: "R1W" <status:u8> (1 = committed, 0 = cleared, 2 = a part is missing: send it again). */
@@ -379,6 +430,48 @@ object R1Protocol {
     /** R1W Clear: "R1W" <0x04>. */
     fun buildR1WClear(): ByteArray =
         byteArrayOf('R'.code.toByte(), '1'.code.toByte(), 'W'.code.toByte(), 0x04)
+
+    // ----- the weather, the camera, the store, a new firmware (core/companion.c) -----
+
+    /** R1P 0x10 (now), 0x11 (24 hours), 0x12 (7 days). */
+    fun buildR1P(w: WeatherClient.Weather, city: String): List<ByteArray> {
+        val now = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
+            .put(head('P', 0x10, w.tempC, w.code, w.feelsC, w.humidity, w.windKmh, if (w.day) 1 else 0, w.firstHour))
+            .putInt(w.sunrise.toInt()).putInt(w.sunset.toInt()).array()
+        return listOf(
+            now + truncateUtf8(city.ifBlank { "-" }, MSG_MAX - now.size),
+            head('P', 0x11, *w.hours.flatMap { listOf(it.tempC, it.code) }.toIntArray()),
+            head('P', 0x12, *w.days.flatMap { listOf(it.loC, it.hiC, it.code) }.toIntArray())
+        )
+    }
+
+    /** R1P 0x13: no weather: 1 no internet, 2 the site, 5 the phone doesn't know where it is. */
+    fun buildR1PError(why: Int): ByteArray = head('P', 0x13, why)
+
+    /** R1C 0x10: how the camera stands (CAM_…), a number (seconds left; why it failed: 1 it isn't allowed), which camera. */
+    fun buildR1CState(state: Int, value: Int, front: Boolean): ByteArray = head('C', 0x10, state, value, if (front) 1 else 0)
+
+    /** R1S 0x10: one app of the store's list; total 0: it has none. */
+    fun buildR1SItem(i: Int, total: Int, flags: Int, kb: Int, id: String, name: String, about: String): ByteArray {
+        val h = head('S', 0x10, i, total, flags, kb.coerceIn(0, 0xFFFF) and 0xFF, kb.coerceIn(0, 0xFFFF) shr 8)
+        val said = listOf(id, name, about).joinToString("|") { it.replace('|', ' ').replace('\n', ' ') }
+        return if (total == 0) h else h + truncateUtf8(said, MSG_MAX - h.size)
+    }
+
+    /** R1S 0x11: the app on its way: its percent. */
+    fun buildR1SGoing(pct: Int): ByteArray = head('S', 0x11, 1, pct.coerceIn(0, 100))
+    fun buildR1SInstalled(): ByteArray = head('S', 0x11, 2, 0)
+    fun buildR1SNotInstalled(why: Int): ByteArray = head('S', 0x11, 0, why)
+
+    /** R1S 0x12: no list, and why. */
+    fun buildR1SError(why: Int): ByteArray = head('S', 0x12, why)
+
+    /** R1U 0x10: a new firmware: its state (UP_…), the percent (or why it failed), what it is. */
+    fun buildR1U(state: Int, value: Int, version: String, notes: String): ByteArray {
+        val h = head('U', 0x10, state, value)
+        val said = "${version.replace('|', ' ')}|${notes.replace('|', ' ').replace('\n', ' ')}"
+        return h + truncateUtf8(said, MSG_MAX - h.size)
+    }
 
     fun truncateUtf8(text: String, maxBytes: Int): ByteArray {
         if (maxBytes <= 0) return ByteArray(0)

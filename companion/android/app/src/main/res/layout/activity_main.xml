@@ -674,7 +674,7 @@
             </LinearLayout>
         </ScrollView>
 
-        <!-- TAB 4: STORE (Vercel-Ready) -->
+        <!-- TAB 4: STORE -->
         <ScrollView
             android:id="@+id/tabStore"
             android:layout_width="match_parent"
@@ -705,6 +705,63 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:text="Watch firmware"
+                            android:textColor="@color/text_primary"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvFirmware"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnFirmware"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:text="Check for an update"
+                            app:backgroundTint="@color/accent_green"
+                            app:cornerRadius="24dp" />
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/swAutoApps"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="Update the watch's store apps by themselves"
+                            android:textColor="@color/text_primary" />
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/swAutoFirmware"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Install new firmware at night, on the charger"
+                            android:textColor="@color/text_primary" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <com.google.android.material.card.MaterialCardView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    app:cardBackgroundColor="@color/surface_charcoal"
+                    app:cardCornerRadius="20dp"
+                    app:strokeColor="@color/surface_slate"
+                    app:strokeWidth="1dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
                             android:text="IDK Watch Store"
                             android:textColor="@color/text_primary"
                             android:textSize="16sp"
@@ -715,7 +772,6 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="Configure your Vercel Store Base URL in System tab (Phase 10)."
                             android:textColor="@color/text_secondary"
                             android:textSize="12sp" />
 
@@ -724,7 +780,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="42dp"
                             android:layout_marginTop="10dp"
-                            android:text="Fetch Store Catalog (/api/apps)"
+                            android:text="Show the store's apps"
                             app:backgroundTint="@color/accent_green"
                             app:cornerRadius="21dp" />
 
@@ -907,7 +963,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
                             android:backgroundTint="@color/surface_slate"
-                            android:hint="Gemini API Key (for 20s R1V auto-reply)"
+                            android:hint="Gemini API key"
                             android:inputType="textPassword"
                             android:textColor="@color/text_primary"
                             android:textColorHint="@color/text_secondary"
@@ -919,11 +975,32 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
                             android:backgroundTint="@color/surface_slate"
-                            android:hint="Store Base URL (e.g. https://idk-store.vercel.app)"
+                            android:hint="Store address (empty: the app's own)"
                             android:inputType="textUri"
                             android:textColor="@color/text_primary"
                             android:textColorHint="@color/text_secondary"
                             android:textSize="13sp" />
+
+                        <EditText
+                            android:id="@+id/etCity"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:backgroundTint="@color/surface_slate"
+                            android:hint="City for the weather (empty: this phone's place)"
+                            android:importantForAutofill="no"
+                            android:inputType="textCapWords"
+                            android:textColor="@color/text_primary"
+                            android:textColorHint="@color/text_secondary"
+                            android:textSize="13sp" />
+
+                        <TextView
+                            android:id="@+id/tvPlace"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnSaveSettings"

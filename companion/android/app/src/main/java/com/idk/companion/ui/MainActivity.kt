@@ -37,23 +37,24 @@ import com.idk.companion.protocol.ConnectionState
 import com.idk.companion.protocol.DiscoveredWatch
 import com.idk.companion.protocol.FigLinkBridge
 import com.idk.companion.protocol.PacketLogBus
+import com.idk.companion.protocol.R1Protocol
+import com.idk.companion.protocol.StoreSite
 import com.idk.companion.service.BleWatchService
 import com.idk.companion.service.DialerBridge
 import com.idk.companion.service.SosAlarm
+import com.idk.companion.service.StoreBridge
 import com.idk.companion.service.WatchNotificationListener
+import com.idk.companion.service.WeatherBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -63,18 +64,8 @@ class MainActivity : AppCompatActivity() {
     private var logFilterText: String = ""
     private var pickerDialog: AlertDialog? = null
 
-    private data class StoreApp(
-        val id: String,
-        val name: String,
-        val author: String,
-        val version: String,
-        val sizeKb: Int,
-        val description: String,
-        val downloadUrl: String,
-        val versionCode: Int
-    )
-
     private var afterPermissions: (() -> Unit)? = null
+    private var shownPlaceAsk = false // (Android asks for the place once; then the user writes a city)
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -115,8 +106,8 @@ class MainActivity : AppCompatActivity() {
                 return@launch
             }
             val svc = connectedService() ?: return@launch
-            val ok = withContext(Dispatchers.IO) { svc.installWasm(bytes, 1) }
-            toast(if (ok) "Installed on the watch" else "Install failed: see the log in System")
+            val why = withContext(Dispatchers.IO) { svc.installWasm(bytes, 1) }
+            toast(if (why == null) "Installed on the watch" else "Install failed: $why")
         }
     }
 
@@ -128,9 +119,9 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(BleWatchService.PREFS_NAME, Context.MODE_PRIVATE)
         b.swAutoReconnect.isChecked = prefs.getBoolean(BleWatchService.KEY_AUTO_RECONNECT, true)
         b.etGeminiKey.setText(prefs.getString(BleWatchService.KEY_GEMINI_API_KEY, "").orEmpty())
-        val savedStoreUrl = prefs.getString(BleWatchService.KEY_STORE_URL, "").orEmpty()
-        b.etStoreUrl.setText(savedStoreUrl)
-        updateStoreInfo(savedStoreUrl)
+        b.etStoreUrl.setText(prefs.getString(BleWatchService.KEY_STORE_URL, "").orEmpty())
+        b.etCity.setText(WeatherBridge.city(this))
+        updateStoreInfo()
         b.etSosNumber.setText(prefs.getString(BleWatchService.KEY_SOS_NUMBER, "").orEmpty())
         b.swSosAutoCall.isChecked = SosAlarm.autoCall(this)
         b.swSosDryRun.isChecked = SosAlarm.testMode(this)
@@ -144,6 +135,7 @@ class MainActivity : AppCompatActivity() {
         observeFlows()
         updatePermissionsChecklist()
         updateSosSummary()
+        if (savedInstanceState == null) openStoreLink(intent)
     }
 
     override fun onStart() {
@@ -154,6 +146,10 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updatePermissionsChecklist()
+        lifecycleScope.launch { // where the weather is for, while the app is open
+            withContext(Dispatchers.IO) { WeatherBridge.locate(this@MainActivity) }
+            showPlace()
+        }
     }
 
     override fun onDestroy() {
@@ -233,6 +229,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupStoreActions() {
         b.btnRefreshStore.setOnClickListener { fetchStoreCatalog() }
+        b.swAutoApps.isChecked = StoreBridge.autoApps(this)
+        b.swAutoApps.setOnCheckedChangeListener { _, on -> StoreBridge.setAutoApps(this, on) }
+        b.swAutoFirmware.isChecked = StoreBridge.autoFirmware(this)
+        b.swAutoFirmware.setOnCheckedChangeListener { _, on -> StoreBridge.setAutoFirmware(this, on) }
+        b.btnFirmware.setOnClickListener {
+            val svc = connectedService() ?: return@setOnClickListener
+            val fw = StoreBridge.update.value.firmware
+            if (fw == null) svc.later { svc.store.check() }
+            else AlertDialog.Builder(this)
+                .setTitle("Install ${fw.version} on the watch?")
+                .setMessage(
+                    "It takes about 3 minutes. Keep the phone next to the watch, and the watch at 40% or more. It restarts by itself." +
+                        if (fw.notes.isBlank()) "" else "\n\n${fw.notes}"
+                )
+                .setPositiveButton("Install") { _, _ -> svc.later { svc.store.installFirmware() } }
+                .setNegativeButton("Not now", null)
+                .show()
+        }
     }
 
     private fun setupSystemActions() {
@@ -267,8 +281,9 @@ class MainActivity : AppCompatActivity() {
                 .putBoolean(BleWatchService.KEY_SOS_AUTO_CALL, sosAuto)
                 .putBoolean(BleWatchService.KEY_SOS_DRY_RUN, sosDry)
                 .apply()
-            updateStoreInfo(url)
+            updateStoreInfo()
             updateSosSummary()
+            saveCity(b.etCity.text?.toString().orEmpty().trim())
             toast("Settings saved")
         }
         b.swSosAutoCall.setOnCheckedChangeListener { _, checked ->
@@ -326,6 +341,9 @@ class MainActivity : AppCompatActivity() {
                 b.tvTransferLabel.text = tr.label
                 b.pbTransfer.progress = tr.progressPct
             }
+        }
+        launch {
+            combine(StoreBridge.update, PacketLogBus.telemetry) { u, t -> u to t.build }.collect { (u, build) -> showFirmware(u, build) }
         }
         launch {
             PacketLogBus.telemetry.collect { t ->
@@ -497,67 +515,75 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateStoreInfo(url: String) {
-        b.tvStoreUrlInfo.text = if (url.isBlank()) {
-            "Configure your Vercel Store Base URL in System tab (Phase 10)."
-        } else {
-            "Catalog: $url/api/apps"
+    private fun updateStoreInfo() {
+        val url = StoreBridge.url(this)
+        b.tvStoreUrlInfo.text = if (url.isBlank()) "Write the store's address in the System tab first." else url
+    }
+
+    /** The city in the weather's box; none: where this phone is. */
+    private fun saveCity(city: String) {
+        if (city == WeatherBridge.city(this) && WeatherBridge.place(this) != null) return
+        lifecycleScope.launch {
+            if (city.isNotEmpty()) {
+                if (!withContext(Dispatchers.IO) { WeatherBridge.setCity(this@MainActivity, city) }) toast("Weather: no city \"$city\" found")
+            } else if (WeatherBridge.mayLocate(this@MainActivity)) {
+                withContext(Dispatchers.IO) { WeatherBridge.locate(this@MainActivity, forget = true) }
+            } else if (!shownPlaceAsk) {
+                shownPlaceAsk = true
+                afterPermissions = { saveCity("") }
+                permLauncher.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION))
+            }
+            showPlace()
+            BleWatchService.instance?.takeIf { it.isReady && WeatherBridge.place(this@MainActivity) != null }?.let { svc -> svc.later { svc.weather.send() } }
         }
+    }
+
+    private fun showPlace() {
+        val p = WeatherBridge.place(this)
+        b.tvPlace.text = when {
+            p != null -> "Weather for ${p.name} (Open-Meteo.com)"
+            WeatherBridge.mayLocate(this) -> "Weather: Android doesn't know where this phone is yet. Write a city."
+            else -> "Weather: write a city, or save it empty to use this phone's place."
+        }
+    }
+
+    private fun showFirmware(u: StoreBridge.Update, build: Long) {
+        val has = if (build > 0) "On the watch: 0x%X".format(build) else "On the watch: an older firmware that doesn't say its number"
+        val fw = u.firmware
+        b.tvFirmware.text = has + "\n" + when (u.state) {
+            R1Protocol.UP_NONE -> "It's the newest."
+            R1Protocol.UP_AVAILABLE, R1Protocol.UP_READY -> "New: ${fw?.version}" + if (fw?.notes.isNullOrBlank()) "" else "\n${fw?.notes}"
+            R1Protocol.UP_FETCHING -> "Downloading ${fw?.version}: ${u.pct}%"
+            R1Protocol.UP_INSTALLING -> if (u.pct < 100) "Installing ${fw?.version}: ${u.pct}%" else "The watch installs ${fw?.version} and restarts."
+            R1Protocol.UP_FAILED -> StoreBridge.words(u.why)
+            else -> "Not checked yet."
+        }
+        b.btnFirmware.text = if (fw == null) "Check for an update" else if (u.state == R1Protocol.UP_FAILED) "Try again" else "Install on the watch"
+        b.btnFirmware.isEnabled = u.state != R1Protocol.UP_FETCHING && u.state != R1Protocol.UP_INSTALLING
     }
 
     private fun fetchStoreCatalog() {
-        val baseUrl = getSharedPreferences(BleWatchService.PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(BleWatchService.KEY_STORE_URL, "").orEmpty().trim().trimEnd('/')
-        if (baseUrl.isBlank()) {
-            toast("Set Store Base URL in System tab first")
-            return
-        }
         lifecycleScope.launch {
             val apps = withContext(Dispatchers.IO) {
-                runCatching {
-                    val conn = (URL("$baseUrl/api/apps").openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 8_000
-                        readTimeout = 8_000
-                    }
-                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    conn.disconnect()
-                    val arr = if (body.trimStart().startsWith("[")) JSONArray(body) else JSONObject(body).optJSONArray("apps") ?: JSONArray()
-                    List(arr.length()) { i ->
-                        val o = arr.getJSONObject(i)
-                        StoreApp(
-                            id = o.optString("id"),
-                            name = o.optString("name", o.optString("id")),
-                            author = o.optString("author", "IDK"),
-                            version = o.optString("version", "1.0.0"),
-                            sizeKb = o.optInt("sizeKb", 0),
-                            description = o.optString("description", ""),
-                            downloadUrl = o.optString("url", ""),
-                            versionCode = o.optInt("versionCode", 1)
-                        )
-                    }
-                }.onFailure {
-                    PacketLogBus.log("STORE", "Fetch failed: ${it.message}")
-                }.getOrNull()
+                runCatching { StoreBridge.catalog(this@MainActivity) }.onFailure { PacketLogBus.log("STORE", "Fetch failed: ${it.message}") }
             }
-            if (apps == null) {
-                toast("Store fetch failed")
-                return@launch
-            }
-            renderStoreApps(apps)
+            apps.onSuccess(::renderStoreApps).onFailure { toast(if (it is IOException) StoreBridge.words(StoreBridge.why(it)) else "Store fetch failed") }
         }
     }
 
-    private fun renderStoreApps(apps: List<StoreApp>) {
+    private fun renderStoreApps(apps: List<StoreSite.App>) {
         b.containerStoreApps.removeAllViews()
         if (apps.isEmpty()) {
             b.containerStoreApps.addView(TextView(this).apply {
-                text = "No apps found in catalog."
+                text = "The store has no apps yet."
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
                 textSize = 12f
             })
             return
         }
+        val has = PacketLogBus.installedApps.value.associateBy { it.id }
         for (app in apps) {
+            val mine = has[app.id]
             val card = MaterialCardView(this).apply {
                 setCardBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.surface_slate))
                 radius = 18f
@@ -571,33 +597,51 @@ class MainActivity : AppCompatActivity() {
                 setPadding(24, 18, 24, 18)
             }
             inner.addView(TextView(this).apply {
-                text = "${app.name} · v${app.version} (${app.sizeKb} KB)\nBy ${app.author} — ${app.description}"
+                text = "${app.name} · ${app.version} (${app.sizeKb} KB)\n${app.about}" + if (app.author.isBlank()) "" else "\nBy ${app.author}"
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
                 textSize = 12f
             })
             inner.addView(MaterialButton(this).apply {
-                text = "Install to Watch"
+                text = if (mine == null) "Install" else if (mine.version < app.versionCode) "Update" else "Install again"
                 setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.accent_green))
-                setOnClickListener {
-                    val svc = connectedService() ?: return@setOnClickListener
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        val bytes = runCatching {
-                            URL(app.downloadUrl).openStream().use { it.readAtMost(FigLinkBridge.WASM_SIZE_MAX) }
-                        }.getOrNull()
-                        if (bytes == null) {
-                            withContext(Dispatchers.Main) { toast("Download failed") }
-                            return@launch
-                        }
-                        val ok = svc.installWasm(bytes, app.versionCode)
-                        withContext(Dispatchers.Main) {
-                            toast(if (ok) "Installed ${app.name}!" else "Install failed")
-                        }
-                    }
-                }
+                setOnClickListener { install(app, this) }
             })
             card.addView(inner)
             b.containerStoreApps.addView(card)
         }
+    }
+
+    private fun install(app: StoreSite.App, button: View? = null) {
+        val svc = connectedService() ?: return
+        button?.isEnabled = false
+        lifecycleScope.launch {
+            val why = withContext(Dispatchers.IO) { svc.store.put(app) }
+            button?.isEnabled = true
+            toast(if (why == null) "${app.name} is on the watch" else StoreBridge.words(why))
+        }
+    }
+
+    /** The site's "Install on my watch" (idkstore://app/ID): the app is the store's own with that id, after a yes here. */
+    private fun openStoreLink(link: Intent) {
+        val id = link.data?.takeIf { it.scheme == "idkstore" && it.host == "app" }?.lastPathSegment ?: return
+        link.data = null
+        b.bottomNav.selectedItemId = R.id.nav_store
+        lifecycleScope.launch {
+            val apps = withContext(Dispatchers.IO) { runCatching { StoreBridge.catalog(this@MainActivity) }.getOrNull() }
+            if (apps != null) renderStoreApps(apps)
+            val app = apps?.find { it.id == id } ?: return@launch toast("The store in this app doesn't have it: look at its address in the System tab")
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Install ${app.name} on the watch?")
+                .setMessage("${app.about}\n\n${app.sizeKb} KB, version ${app.version}")
+                .setPositiveButton("Install") { _, _ -> install(app) }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openStoreLink(intent)
     }
 
     private fun startServiceAction(action: String): Boolean {

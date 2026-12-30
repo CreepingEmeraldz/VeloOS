@@ -4,14 +4,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 
 /** Gemini over HTTPS: what a recording says, and answers to spoken or typed questions. Every call blocks: not on main. */
 object GeminiClient {
-    // The alias Google keeps on its newest Flash model, then a fixed one: gemini-2.0-flash, which this app used, was shut
-    // down on 1 June 2026 and answered nothing after it.
-    private val MODELS = listOf("gemini-flash-latest", "gemini-3.8-flash")
+    // The aliases Google keeps on its newest Flash and Flash-Lite, then a fixed one. The big one is often overloaded: it
+    // answers 503, or nothing for half a minute, while the small ones answer in 2 to 5 s (measured 30 December 2026).
+    internal val MODELS = listOf("gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.1-flash-lite")
+    private val WAIT_MS = intArrayOf(9_000, 15_000, 12_000) // for each: 36 s in all, and the watch waits 45
+    private const val SKIP_MS = 10 * 60_000L // a model that failed isn't asked first again for this long
     private const val BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
     private const val TALK_MS = 10 * 60_000L // a question later than this starts a new conversation
     private const val TALK_TURNS = 6
@@ -29,6 +33,12 @@ object GeminiClient {
         "You are the assistant on the user's round smartwatch. Answer in the language and dialect the user speaks " +
             "(Egyptian Arabic when they speak it). Plain text only: no markdown, no lists, no emoji. Be brief: one to " +
             "four short sentences."
+
+    /** One request: its HTTP code and body, or TIMED_OUT. The tests play it. */
+    internal const val TIMED_OUT = 0
+    internal var http: (url: String, key: String, body: String, waitMs: Int) -> Pair<Int, String> =
+        { url, key, body, waitMs -> post(url, key, body, waitMs) }
+    internal val failedAt = ConcurrentHashMap<String, Long>()
 
     private val turns = ArrayDeque<Answer>()
     private var talkedAt = 0L
@@ -101,25 +111,36 @@ object GeminiClient {
         if (key.isEmpty()) throw GeminiException(Failure.NO_KEY, "no key")
         val body = JSONObject().put("contents", JSONArray().also { a -> contents.forEach { a.put(it) } })
         if (system != null) body.put("systemInstruction", JSONObject().put("parts", JSONArray().put(text(system))))
+        val plain = body.toString()
         // less thinking, a quicker answer; a model that doesn't know a setting answers 400: asked again without them
         val quick = JSONObject().put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
         if (json) quick.put("responseMimeType", "application/json")
+        return words(firstAnswer(key, listOf(body.put("generationConfig", quick).toString(), plain)))
+    }
+
+    /** The first model that answers one of [bodies]. One that is gone, busy, over its quota or silent gives way to the next. */
+    internal fun firstAnswer(key: String, bodies: List<String>, now: Long = System.currentTimeMillis()): String {
         var last = 0
-        for (model in MODELS) {
-            for (config in listOf(quick, null)) {
-                if (config != null) body.put("generationConfig", config) else body.remove("generationConfig")
-                val (code, reply) = post("$BASE$model:generateContent", key, body.toString())
+        val order = MODELS.indices.sortedBy { i -> if (failedAt[MODELS[i]]?.let { now - it in 0 until SKIP_MS } == true) 1 else 0 }
+        for (i in order) {
+            val model = MODELS[i]
+            for (body in bodies) {
+                val (code, reply) = http("$BASE$model:generateContent", key, body, WAIT_MS[i])
                 last = code
-                if (code in 200..299) return words(reply)
-                PacketLogBus.log("GEMINI", "$model: HTTP $code")
+                if (code in 200..299) {
+                    failedAt.remove(model)
+                    return reply
+                }
+                PacketLogBus.log("GEMINI", if (code == TIMED_OUT) "$model: no answer in ${WAIT_MS[i] / 1000} s" else "$model: HTTP $code")
                 if (code == 401 || code == 403 || reply.contains("API_KEY_INVALID")) {
                     throw GeminiException(Failure.NO_KEY, "HTTP $code")
                 }
                 if (code != 400) break
             }
-            if (last != 404 && last != 503) break // another model helps only when this one is gone, or overloaded
+            if (last == 400) break // the request itself: another model says the same
+            failedAt[model] = now
         }
-        throw GeminiException(Failure.REFUSED, "HTTP $last")
+        throw GeminiException(Failure.REFUSED, if (last == TIMED_OUT) "no model answered" else "HTTP $last")
     }
 
     private fun words(reply: String): String {
@@ -133,19 +154,25 @@ object GeminiClient {
         }
     }
 
-    private fun post(url: String, key: String, body: String): Pair<Int, String> {
+    private fun post(url: String, key: String, body: String, waitMs: Int): Pair<Int, String> {
         val conn = URL(url).openConnection() as HttpURLConnection
+        var sent = false
         try {
             conn.requestMethod = "POST"
             conn.doOutput = true
-            conn.connectTimeout = 10_000
-            conn.readTimeout = 35_000 // the watch waits 45 s
+            conn.connectTimeout = 8_000
+            conn.readTimeout = waitMs
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             conn.setRequestProperty("x-goog-api-key", key)
+            conn.connect() // (a phone with no internet fails here, before the question counts as sent)
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            sent = true
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             return code to stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        } catch (e: SocketTimeoutException) {
+            if (sent) return TIMED_OUT to "" // it has the question: Google is slow, not the phone offline
+            throw GeminiException(Failure.NO_INTERNET, e.javaClass.simpleName)
         } catch (e: IOException) {
             throw GeminiException(Failure.NO_INTERNET, e.javaClass.simpleName)
         } finally {

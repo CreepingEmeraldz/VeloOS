@@ -35,6 +35,8 @@ data class WatchTelemetry(
     val nandTotalKb: Int = 0,
     val legacyCount: Int = 0,
     val wasmCount: Int = 0,
+    /** The firmware on the watch, its version code; 0: it doesn't say. */
+    val build: Long = 0L,
     val updatedAtMs: Long = 0L
 )
 
@@ -184,6 +186,7 @@ object PacketLogBus {
                 legacyCount = pkt.legacyCount,
                 wasmCount = pkt.wasmCount,
                 hrBpm = pkt.hrBpm,
+                build = pkt.build,
                 updatedAtMs = now
             )
         }

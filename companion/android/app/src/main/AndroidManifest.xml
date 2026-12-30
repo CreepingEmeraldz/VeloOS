@@ -17,8 +17,16 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
-    <!-- Network (Store downloads, figOS Link HTTPS proxy, Gemini STT) -->
+    <!-- Network (the store, the weather, figOS Link's HTTPS proxy, Gemini) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- The weather's place, to about a kilometre and only while the app is open; a city can be written instead -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
+    <!-- The camera the watch is the shutter of; its photos on Android 9 and older -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <!-- Contacts & Dialer (R1D) -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
@@ -31,6 +39,8 @@
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
 
     <!-- What the app looks for on the phone: Gemini or another assistant, and the dialler -->
     <queries>
@@ -65,7 +75,24 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The store site's "Install on my watch" -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="idkstore" android:host="app" />
+            </intent-filter>
         </activity>
+
+        <!-- Opened by the watch, over the lock screen too -->
+        <activity
+            android:name=".ui.CameraActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:turnScreenOn="true" />
 
         <service
             android:name=".service.BleWatchService"

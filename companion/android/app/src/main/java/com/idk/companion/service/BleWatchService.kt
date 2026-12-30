@@ -55,6 +55,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.Locale
 
 /**
@@ -80,6 +81,8 @@ class BleWatchService : Service(), WatchLink.Listener {
         private const val NOTIF_ID = 1001
         private const val GEMINI_NOTIF_ID = 1002
         private const val PERM_NOTIF_ID = 1003
+        const val CAMERA_NOTIF_ID = 1004
+        private const val TICK_MS = 15 * 60_000L
 
         const val PREFS_NAME = "idk_companion_prefs"
         private const val KEY_MAC = "watch_mac"
@@ -151,6 +154,8 @@ class BleWatchService : Service(), WatchLink.Listener {
     @Volatile private var line: Line? = null
     @Volatile private var wallAck: CompletableDeferred<Int>? = null
     private val transfer = Mutex()
+    val store by lazy { StoreBridge(this) }
+    val weather by lazy { WeatherBridge(this) }
 
     val isReady: Boolean get() = link?.ready == true
 
@@ -183,6 +188,12 @@ class BleWatchService : Service(), WatchLink.Listener {
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
             addAction(Intent.ACTION_TIME_CHANGED)
+        }
+        io.launch {
+            while (true) {
+                delay(TICK_MS)
+                if (isReady) keepUp()
+            }
         }
         ContextCompat.registerReceiver(this, phoneChanged, events, ContextCompat.RECEIVER_EXPORTED) // (only Android sends these)
     }
@@ -366,8 +377,16 @@ class BleWatchService : Service(), WatchLink.Listener {
                 DialerBridge.syncFavorites(this@BleWatchService)
                 requestTelemetry()
                 requestAppList()
+                delay(3_000) // (what it runs, before the store is asked about something newer)
+                keepUp()
             }
         }
+    }
+
+    /** What the watch gets without asking: the weather, and what's new in the store. */
+    private suspend fun keepUp() {
+        weather.keepFresh()
+        store.tick()
     }
 
     override fun onClosed(link: WatchLink, why: String) {
@@ -477,6 +496,12 @@ class BleWatchService : Service(), WatchLink.Listener {
         return ok
     }
 
+    /** The watch is polled fast for a while. */
+    fun hurry(ms: Long) { link?.hurry(ms) }
+
+    /** Something to do off the main thread, for as long as the service lives. */
+    fun later(what: suspend () -> Unit) { io.launch { what() } }
+
     private suspend fun sendAll(messages: List<ByteArray>): Boolean = messages.all { sendR1(it) }
 
     /** A console command, and the first line of its answer that starts so (or its error). */
@@ -537,11 +562,12 @@ class BleWatchService : Service(), WatchLink.Listener {
         sendR1(R1Protocol.buildR1WClear(), "R1W clear")
     }
 
-    suspend fun installWasm(wasm: ByteArray, version: Int = 0): Boolean = transfer.withLock {
-        if (!isReady) return@withLock false
+    /** null: the watch has it. Else why not, in its words. */
+    suspend fun installWasm(wasm: ByteArray, version: Int = 0, onProgress: suspend (Int) -> Unit = {}): String? = transfer.withLock {
+        if (!isReady) return@withLock "not connected"
         if (wasm.isEmpty() || wasm.size > FigLinkBridge.WASM_SIZE_MAX) {
             PacketLogBus.log("LINK", "Invalid .wasm size: ${wasm.size} B (max 256 KiB)")
-            return@withLock false
+            return@withLock "it's bigger than an app may be"
         }
         link?.hurry(240_000L)
         PacketLogBus.setTransfer(true, "Installing app (0%)", 0)
@@ -549,20 +575,40 @@ class BleWatchService : Service(), WatchLink.Listener {
             val begun = console(FigLinkBridge.buildAppBegin(wasm.size, FigLinkBridge.crc32Value(wasm), version), "@OK app begin")
             if (begun?.startsWith("@OK") != true) {
                 PacketLogBus.log("LINK", "app begin: ${begun ?: "no answer"}")
-                return@withLock false
+                return@withLock begun ?: "no answer"
             }
             val lines = FigLinkBridge.buildAppDataLines(wasm)
             lines.forEachIndexed { i, l ->
-                if (!sendR1(l)) return@withLock false
-                if (i % 20 == 0) (i * 100 / lines.size).let { PacketLogBus.setTransfer(true, "Installing app ($it%)", it) }
+                if (!sendR1(l)) return@withLock "the connection was lost"
+                if (i % 20 == 0) (i * 100 / lines.size).let {
+                    PacketLogBus.setTransfer(true, "Installing app ($it%)", it)
+                    onProgress(it)
+                }
             }
             val said = console(FigLinkBridge.buildAppEnd(), "@APP installed", "@APP not installed", waitMs = 30_000L)
             PacketLogBus.log("LINK", "Install: ${said ?: "no answer"}")
-            said?.startsWith("@APP installed") == true
+            if (said?.startsWith("@APP installed") == true) null else said ?: "no answer"
         } finally {
             link?.calm()
             PacketLogBus.setTransfer(false)
             io.launch { requestAppList() }
+        }
+    }
+
+    /** The watch's own updater takes the image, then the watch restarts. null: done; else why not. */
+    suspend fun installFirmware(image: RandomAccessFile, onProgress: suspend (Int) -> Unit): String? = transfer.withLock {
+        val l = link?.takeIf { it.ready } ?: return@withLock "not connected"
+        PacketLogBus.setTransfer(true, "Updating the watch (0%)", 0)
+        try {
+            l.update(image) {
+                PacketLogBus.setTransfer(true, "Updating the watch ($it%)", it)
+                onProgress(it)
+            }
+            null
+        } catch (e: WatchLink.UpdateException) {
+            e.message ?: "it failed"
+        } finally {
+            PacketLogBus.setTransfer(false)
         }
     }
 
@@ -641,6 +687,13 @@ class BleWatchService : Service(), WatchLink.Listener {
                 wallAck?.complete(it)
             }
             'I' -> R1Protocol.parseR1I(data)?.let { senderApp = it }
+            'P' -> io.launch { weather.send() }
+            'C' -> R1Protocol.parseR1C(data)?.let { CameraBridge.command(this, it.cmd, it.arg) }
+            'S' -> R1Protocol.parseR1S(data)?.let { io.launch { if (it.isEmpty()) store.list() else store.install(it) } }
+            'U' -> when (R1Protocol.parseR1U(data)) {
+                1 -> io.launch { store.check() }
+                2 -> io.launch { store.installFirmware() }
+            }
             'Q' -> onAppRequest(R1Protocol.parseR1Q(data) ?: return, senderApp)
         }
     }
@@ -678,6 +731,7 @@ class BleWatchService : Service(), WatchLink.Listener {
 
     private suspend fun answerVoice(key: Long, rate: Int, adpcm: ByteArray) {
         val ask = key == R1Protocol.ASK_KEY
+        val dictated = key == R1Protocol.DICTATE_KEY
         try {
             val file = File(cacheDir, "last_voice.wav") // the last one only: they are private, and add up
             ImaAdpcmDecoder.writeWav(ImaAdpcmDecoder.decodeToPcm16(adpcm), rate, file)
@@ -689,6 +743,10 @@ class BleWatchService : Service(), WatchLink.Listener {
                 PacketLogBus.setLastTranscript(a.heard)
                 if (a.heard.isNotEmpty()) sendAll(R1Protocol.buildR1GHeard(a.heard))
                 if (sendAll(R1Protocol.buildR1GAnswer(a.text))) PacketLogBus.log("GEMINI", "Answered (${a.text.length} letters)")
+            } else if (dictated) { // a note: its words go back as an answer does
+                val words = GeminiClient.transcribe(geminiApiKey(), wav)
+                stillAsked()
+                if (sendAll(R1Protocol.buildR1GAnswer(words))) PacketLogBus.log("GEMINI", "Wrote ${words.length} letters down")
             } else {
                 val words = GeminiClient.transcribe(geminiApiKey(), wav)
                 stillAsked()
@@ -698,12 +756,12 @@ class BleWatchService : Service(), WatchLink.Listener {
             }
         } catch (e: GeminiClient.GeminiException) {
             PacketLogBus.log("GEMINI", "${e.why}: ${e.message}")
-            sendR1(if (ask) R1Protocol.buildR1GError(e.why.r1g) else R1Protocol.buildR1VAck(key, e.why.r1v))
+            sendR1(if (ask || dictated) R1Protocol.buildR1GError(e.why.r1g) else R1Protocol.buildR1VAck(key, e.why.r1v))
         } catch (e: CancellationException) { // the watch gave the question up
             throw e
         } catch (e: Exception) { // (no room for the recording, an answer that can't be read): the watch is told, always
             PacketLogBus.log("GEMINI", "${e.javaClass.simpleName}: ${e.message}")
-            sendR1(if (ask) R1Protocol.buildR1GError(4) else R1Protocol.buildR1VAck(key, 0))
+            sendR1(if (ask || dictated) R1Protocol.buildR1GError(4) else R1Protocol.buildR1VAck(key, 0))
         }
     }
 
@@ -738,22 +796,31 @@ class BleWatchService : Service(), WatchLink.Listener {
             return false
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        showOnPhone(intent, GEMINI_NOTIF_ID, "Gemini", "Tap to talk to Gemini")
+        return true
+    }
+
+    /**
+     * A screen of the phone's, from the background. True: it opens now. Else a notification asks for a tap (over the
+     * lock screen Android opens it by itself).
+     */
+    fun showOnPhone(intent: Intent, id: Int, title: String, text: String): Boolean {
         val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
         if (!locked && Settings.canDrawOverlays(this) && runCatching { startActivity(intent) }.isSuccess) return true
         val pi = PendingIntent.getActivity(
-            this, GEMINI_NOTIF_ID, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            this, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notif = NotificationCompat.Builder(this, CH_URGENT_ID)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Gemini")
-            .setContentText("Tap to talk to Gemini")
+            .setSmallIcon(if (id == CAMERA_NOTIF_ID) android.R.drawable.ic_menu_camera else android.R.drawable.ic_btn_speak_now)
+            .setContentTitle(title)
+            .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setFullScreenIntent(pi, true)
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
-        getSystemService(NotificationManager::class.java).notify(GEMINI_NOTIF_ID, notif)
-        return true
+        getSystemService(NotificationManager::class.java).notify(id, notif)
+        return false
     }
 }
