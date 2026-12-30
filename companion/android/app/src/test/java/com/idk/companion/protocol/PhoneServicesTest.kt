@@ -236,7 +236,7 @@ class PhoneServicesTest {
         fun head(of: ByteArray) = CRC32().also { it.update(of, 8, 0x400 - 8) }.value.toInt()
         b.putInt(4, head(image))
         fun good(bytes: ByteArray): Boolean {
-            val f = File.createTempFile("fw", ".bin")
+            val f = File.createTempFile("firmware", ".bin")
             try {
                 f.writeBytes(bytes)
                 return RandomAccessFile(f, "r").use { OtaProtocol.isImage(it) }
