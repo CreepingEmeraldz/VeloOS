@@ -26,25 +26,68 @@ expect text Opening the camera
 shot 04-opening
 wait 2.5
 shot 05-picture
-tap 233 392
+tap 233 390
 wait 0.12
 film taken 6 2
 shot 06-taken
 expect companion photo back
-wait 2
+wait 1
 expect text 1 photo
 shot 07-one
-tap 345 362
+tap 345 360
 wait 0.3
 expect text 3s
-tap 233 392
+tap 233 390
 wait 1.2
 shot 08-counting
-wait 4
+wait 3
 expect text 2 photos
-tap 121 362
+tap 121 360
 wait 1.5
 shot 09-front
+# nearer: the crown, and a finger up
+knob +4
+wait 0.4
+shot 10-zoom
+expect companion zoom
+drag 233 260 233 140 0.3
+wait 1.5
+# the blind: videos, the light, the phone's own camera
+tap 233 24
+wait 1
+expect text Video
+expect text Light
+shot 11-blind
+tap 233 184
+wait 1.2
+expect companion videos
+shot 12-video
+tap 345 360
+wait 0.8
+expect companion lamp
+shot 13-light
+tap 233 390
+wait 2.5
+expect companion record
+shot 14-recording
+tap 233 390
+wait 0.8
+expect text Video saved
+shot 15-saved
+tap 233 24
+wait 1
+swipe up
+wait 0.8
+shot 16-more
+tap 233 330
+wait 1.5
+expect companion camera own
+expect text Open on your phone
+shot 17-own
+tap 233 420
+wait 2.5
+expect companion camera open
+shot 18-back
 swipe back
 wait 1
 expect companion camera closed

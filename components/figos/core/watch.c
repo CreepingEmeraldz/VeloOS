@@ -35,7 +35,7 @@ __attribute__((weak)) bool board_media(fig_media_t *out) { (void)out; return fal
 __attribute__((weak)) bool board_media_cmd(fig_media_cmd_t cmd) { (void)cmd; return false; }
 __attribute__((weak)) bool board_nand_scan(board_nand_info_t *out) { (void)out; return false; }
 __attribute__((weak)) int board_nand_clean_legacy(uint32_t *freed_kb) { if (freed_kb) *freed_kb = 0; return -1; }
-__attribute__((weak)) bool board_wallpaper_get(const uint16_t **rgb565, int *w, int *h) { (void)rgb565; (void)w; (void)h; return false; }
+__attribute__((weak)) int board_call(const char *number, const char *name) { (void)number; (void)name; return FIG_ERR_UNSUPPORTED; }
 __attribute__((weak)) bool board_weather(fig_weather_t *out) { (void)out; return false; }
 __attribute__((weak)) void board_vibrate(float strength, int ms) { (void)strength; (void)ms; }
 __attribute__((weak)) int board_raise_wake(int set) { (void)set; return -1; }
@@ -353,6 +353,19 @@ static void day_fill(fig_health_day_t *d, int kcal, int goal, int lo, int hi, in
         d->stress_lo[h] = (uint8_t)(15 + h % 4 * 5); d->stress_hi[h] = (uint8_t)(35 + h % 5 * 8);
     }
     if (hi) { d->spo2_last = 97; d->stress_last = 42; }
+}
+bool fig__health_past_played(int ago, fig_health_past_t *o)
+{
+    if (!played(FIG_HW_HEALTH) || !W->inj.day.hr_max || ago < 1 || ago > 6) return false;
+    static const uint8_t V[7] = { 100, 84, 112, 63, 95, 121, 74 };       // % of today's
+    const fig_health_day_t *d = &W->inj.day;
+    const int k = V[ago];
+    *o = (fig_health_past_t){ .day = 1, .hr_lo = (uint8_t)(d->hr_min - 4 + ago), .hr_hi = (uint8_t)(d->hr_max - 12 + 5 * (ago % 4)),
+        .hr_rest = (uint8_t)(d->hr_min + 2 + ago % 3), .spo2_lo = (uint8_t)(92 + ago % 3), .spo2_hi = (uint8_t)(98 + ago % 2),
+        .stress_lo = 14, .stress_hi = (uint8_t)(50 + 6 * (ago % 4)), .stress_mid = (uint8_t)(30 + 5 * (ago % 4)), .stand = (uint8_t)(6 + ago % 5), .stages = 1,
+        .steps = (uint16_t)(d->steps * k / 100), .kcal = (uint16_t)(d->kcal * k / 100), .active_min = (uint16_t)(d->active_min * k / 100),
+        .dist_10m = (uint16_t)(d->dist_m * k / 1000), .sleep_min = (uint16_t)(450 * k / 100), .deep_min = (uint16_t)(110 * k / 100) };
+    return true;
 }
 static void sleep_fill(fig_sleep_t *s)
 {

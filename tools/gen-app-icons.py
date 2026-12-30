@@ -54,6 +54,19 @@ OWN = {
 }
 # the installable apps' (wasm-apps/): NAME → its .icon
 WASM = {
+    'analog': 'wasm-apps/analog/analog.icon',
+    'breathe': 'wasm-apps/breathe/breathe.icon',
+    'calculator': 'wasm-apps/calculator/calculator.icon',
+    'claude-usage': 'wasm-apps/claude-usage/claude-usage.icon',
+    'dice': 'wasm-apps/dice/dice.icon',
+    'memory': 'wasm-apps/memory/memory.icon',
+    'metronome': 'wasm-apps/metronome/metronome.icon',
+    'prayer': 'wasm-apps/prayer/prayer.icon',
+    'snake': 'wasm-apps/snake/snake.icon',
+    'tally': 'wasm-apps/tally/tally.icon',
+    'tasbih': 'wasm-apps/tasbih/tasbih.icon',
+    'water': 'wasm-apps/water/water.icon',
+    'xo': 'wasm-apps/xo/xo.icon',
     'agenda': 'wasm-apps/agenda/agenda.icon',
     'chrono': 'wasm-apps/chrono/chrono.icon',
     'concentric': 'wasm-apps/concentric/concentric.icon',

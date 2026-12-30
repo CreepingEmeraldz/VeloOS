@@ -1,0 +1,101 @@
+# The watch faces as Wear's: held, the picker; Edit goes over the style, the colour and the slots, a page each; a face
+# held (or swiped up) in the picker is taken out, and comes back from the picker's end. (The CMF Watch Pro 2.)
+home
+face md
+wait 1
+hold 233 60 0.7
+wait 0.8
+expect text Modular
+shot 01-picker
+tap 233 410
+wait 1
+expect text Style
+expect text Classic
+shot 02-style
+swipe up
+wait 0.6
+expect text Minute ring
+shot 03-style-ring
+swipe left
+wait 0.8
+expect text Color
+shot 04-color
+swipe up
+wait 0.6
+shot 05-color-next
+swipe left
+wait 0.8
+expect text Tap a slot
+shot 06-slots
+swipe right
+wait 0.8
+expect text Color
+tap 233 410
+wait 1
+expect no-text Color
+shot 07-done
+# the other faces' styles
+face an
+wait 0.5
+face edit
+wait 1
+tap 233 220
+wait 0.5
+expect text Numbers
+shot 08-numbers
+tap 233 220
+wait 0.5
+shot 09-dots
+swipe right
+wait 1
+shot 10-dots-face
+face mn
+wait 0.5
+face edit
+wait 1
+swipe up
+wait 0.5
+swipe up
+wait 0.5
+expect text Bottom
+shot 11-minimal-bottom
+press top
+wait 1
+shot 12-minimal
+ambient on
+wait 0.5
+shot 13-minimal-aod
+ambient off
+wait 0.5
+# out, and back
+hold 233 60 0.7
+wait 0.8
+expect text Minimal
+hold 233 200 0.7
+wait 0.8
+expect dialog
+expect text Remove Minimal?
+shot 14-remove
+tap 305 357
+wait 1.2
+expect no-text Minimal
+shot 15-removed
+drag 340 200 60 200 0.15
+wait 0.8
+drag 340 200 60 200 0.15
+wait 0.8
+drag 340 200 60 200 0.15
+wait 0.8
+shot 16-add
+tap 233 190
+wait 1
+expect text Add a face
+expect text Minimal
+shot 17-list
+tap 233 180
+wait 1
+expect text Minimal
+shot 18-back
+tap 233 190
+wait 1
+expect screen face

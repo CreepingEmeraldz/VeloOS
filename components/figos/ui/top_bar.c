@@ -149,7 +149,7 @@ static void content(const fig_xf_t *f, float a, const fig_slot_t *s, const geo_t
     if (g->lw > 0 && g->st.px > 0) {
         fig_curved_style_t st = g->st;
         st.angle = c0 + g->la + g->g + g->lw / 2; st.cx = FIG_X(f, C); st.cy = FIG_Y(f, C); st.radius *= f->k; st.px *= f->k;
-        fig_curved_draw(&st, s->label, ink, a);
+        fig__curved_draw_scaled(&st, f->k, s->label, ink, a);
     }
     if (g->bw > 0) {
         float bx, by; at(c0 + g->la + g->g + g->lw + g->bw - deg_of(BADGE) / 2, MID, &bx, &by);

@@ -18,8 +18,23 @@ shot 03-site
 companion store 0
 tap 233 420
 wait 1.5
-expect text Nothing here yet
-shot 04-empty
+expect text Notes
+shot 04-own
+tap 233 285
+wait 1
+expect screen shop-own
+shot 04-own-page
+tap 233 420
+wait 1
+expect text Installed
+wait 4
+shot 04-own-here
+expect text Remove
+tap 233 300
+wait 0.6
+expect text Install
+swipe back
+wait 1
 swipe back
 wait 1
 companion store 6

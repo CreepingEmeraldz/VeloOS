@@ -114,6 +114,9 @@ typedef struct fig_app {
     /// The parts it can't work without (FIG_HW_* or'ed, fig_hw.h; Android's required features): on a board without
     /// them the OS leaves it out (no launcher entry, tile, complication or face; its on_start doesn't run). 0: none.
     uint32_t needs;
+    /// Not there until the user gets it from the watch's Store, and removable there again (its data stays): in the firmware,
+    /// but in no list and never run before that (its on_start runs again each time it is got).
+    bool optional;
 } fig_app_t;
 
 // ----- tiles pages right of the watch face, one per app that has one, in the order apps register -----
@@ -134,6 +137,8 @@ typedef struct fig_tile {
     void (*on_button)(void);
     /// Optional rotary crown handler while this tile is shown (returns true if consumed).
     bool (*rotary)(int detents);
+    /// Offered in the tiles' "Add a tile" list instead of standing among them from the start.
+    bool extra;
 } fig_tile_t;
 
 #define FIG_APP_ID_MAX 23

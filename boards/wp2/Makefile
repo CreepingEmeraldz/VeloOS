@@ -48,17 +48,17 @@ CFLAGS += -DFIG_WEAR_SURFACES=1
 
 # figOS: drawing, toolkit and system UI (tools/host/Makefile OS_SRCS) without Wi-Fi, figOS Link and QR, which
 # the watch does not have (docs/specs/2026-12-19-figos-firmware-design.md, "Non-goals")
-OS_SRCS = core/gfx.c core/imu.c core/watch.c core/companion.c core/place.c core/shapes.c core/shapes_ref.c core/arabic.c core/text.c core/text_fonts.c core/theme.c \
+OS_SRCS = core/gfx.c core/imu.c core/watch.c core/companion.c core/voice_clip.c core/jpeg.c core/place.c core/shapes.c core/shapes_ref.c core/arabic.c core/text.c core/text_fonts.c core/theme.c \
           ui/spring.c ui/curved_text.c ui/scaling_list.c ui/icons.c ui/list.c ui/widgets.c ui/pill.c ui/circ.c ui/carousel.c \
           ui/dot_dial.c ui/wheels.c ui/mode_dial.c ui/thermo.c ui/ring.c ui/slices.c ui/pad.c ui/dialog.c ui/sheet.c ui/talkbar.c \
           ui/text_edit.c ui/textview.c ui/link_status.c ui/loading.c ui/phone_ui.c ui/menu.c ui/top_bar.c ui/app_icon.c \
           sys/nav.c sys/rotary.c sys/leds.c sys/os.c sys/home.c sys/qs.c sys/settings_app.c sys/clock.c sys/datetime_ui.c \
-          sys/notify.c sys/voice_ui.c sys/power.c sys/launcher.c sys/tour.c sys/face.c sys/settings_icon.c sys/perm.c sys/recovery.c \
-          sys/recovery_ui.c sys/storage_ui.c sys/recents_ui.c sys/usage.c sys/charge.c sys/health_set.c ui/health_menu.c sys/store_api.c sys/fig_err.c sys/wasm_apps.c \
+          sys/notify.c sys/voice_ui.c sys/type_ui.c sys/power.c sys/launcher.c sys/tour.c sys/face.c sys/settings_icon.c sys/perm.c sys/recovery.c \
+          sys/recovery_ui.c sys/storage_ui.c sys/recents_ui.c sys/usage.c sys/battery_ui.c sys/charge.c sys/wall.c sys/health_set.c ui/health_menu.c ui/health_page.c sys/store_api.c sys/fig_err.c sys/wasm_apps.c \
           core/recstore.c core/store.c core/logring.c core/hwinfo.c core/cdinfo.c
 # the apps that need nothing the watch lacks (Controller and apps/weather need Wi-Fi, Lamp the LEDs; forecast has the
 # phone's weather)
-APPS = timer level memo flashlight heart activity stress oxygen sleep media dialer workout forecast storage camera shop
+APPS = timer alarm calendar gemini level memo flashlight heart activity stress oxygen sleep media dialer workout forecast storage camera shop
 APP_DIRS = $(addprefix $(FIGOS)/apps/,$(APPS))
 APP_SRCS = $(foreach d,$(APP_DIRS),$(wildcard $(d)/*.c))
 PLATFORM_SRCS = $(wildcard $(CURDIR)/*.c)

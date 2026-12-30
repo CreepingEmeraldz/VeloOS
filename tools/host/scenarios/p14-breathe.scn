@@ -1,0 +1,19 @@
+# The store's breathe (wasm-apps/breathe), installed as the phone does: its screens and what a tap does.
+console app file ../../wasm-apps/breathe/breathe.wasm
+frames 2
+open breathe
+wait 1.0
+shot start
+tap 233 430
+wait 2.6
+expect text Breathe in
+shot in
+wait 4
+expect text Breathe out
+shot out
+tap 233 430
+wait 0.5
+tap 233 20
+wait 1.0
+expect text Box
+shot menu

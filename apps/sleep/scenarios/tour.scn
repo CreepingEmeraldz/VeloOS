@@ -10,7 +10,7 @@ wait 1
 console watch sleep on
 open sleep
 wait 1
-expect text Timeline
+expect text 7h 30m
 shot 02-night
 swipe up
 wait 1
@@ -22,3 +22,12 @@ swipe up
 swipe up
 wait 1
 shot 05-end
+swipe up
+wait 1
+shot 06-more
+home
+wait 1
+set tile.0 sleep
+swipe left
+wait 1.5
+shot 07-tile

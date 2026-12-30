@@ -1,0 +1,48 @@
+# The store's calculator (wasm-apps/calculator), installed as the phone does: its screens and what a tap does.
+console app file ../../wasm-apps/calculator/calculator.wasm
+frames 2
+open calculator
+wait 1.0
+shot empty
+tap 125 316
+wait 0.12
+tap 197 316
+wait 0.12
+tap 341 244
+wait 0.12
+tap 269 316
+wait 0.12
+tap 341 388
+wait 0.12
+tap 341 316
+wait 0.12
+tap 197 244
+wait 0.12
+expect text 31
+shot typing
+tap 413 244
+wait 0.12
+wait 0.3
+expect text 31
+shot answer
+tap 341 172
+wait 0.12
+tap 197 388
+wait 0.12
+tap 413 244
+wait 0.12
+wait 0.2
+expect text divide
+tap 53 208
+wait 0.12
+tap 125 316
+wait 0.12
+tap 341 172
+wait 0.12
+tap 269 316
+wait 0.12
+tap 413 244
+wait 0.12
+wait 0.2
+expect text 0.333333333
+shot third

@@ -71,6 +71,22 @@ int fig_health_today(const struct fig_app *app, fig_health_day_t *out);
 /// The last night's sleep; the same answers.
 int fig_health_sleep(const struct fig_app *app, fig_sleep_t *out);
 
+#define FIG_HEALTH_PAST 7
+/// A day the watch kept, in short: what the system itself forgets at midnight. figOS notes it once an hour, on the watch
+/// only; a day with nothing kept has day 0.
+typedef struct {
+    int32_t day;                         // days since 1970 of its local date (0: nothing kept)
+    uint8_t hr_lo, hr_hi, hr_rest;       // bpm: the range, and the lowest while still (0: none)
+    uint8_t spo2_lo, spo2_hi, stress_lo, stress_hi, stress_mid;
+    uint8_t stand, stages;               // hours with some standing; sleep has its stages
+    uint16_t steps, kcal, active_min, dist_10m;
+    uint16_t sleep_min, deep_min;        // the night that ended that day (0: none)
+} fig_health_past_t;
+/// The last FIG_HEALTH_PAST days, oldest first, today last ([6], as it stands now). The same answers as fig_health_today.
+int fig_health_past(const struct fig_app *app, fig_health_past_t out[FIG_HEALTH_PAST]);
+/// The heart rate at rest of a day's records: the lowest of its still hours, averaged (0: not known).
+int fig_health_rest(const fig_health_day_t *d);
+
 // ----- measuring now: blood oxygen or stress, as the system's own screens do it -----
 // One at a time, for one app; it takes up to a minute (oxygen) or a minute and a half (stress) of a still wrist.
 // It stops by itself with an answer, when it can't get one, and when the screen turns off: keep the screen on

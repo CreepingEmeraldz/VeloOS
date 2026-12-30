@@ -1,0 +1,37 @@
+# Brightness pulled all the way down is the least of it, never automatic; Do not disturb is the watch's own setting.
+# (The CMF Watch Pro 2.)
+home
+wait 1
+swipe down
+wait 1
+shot 01-quick
+tap 361 172
+wait 1
+shot 02-bright
+drag 233 50 233 460 0.4
+wait 0.6
+drag 233 50 233 460 0.4
+wait 0.6
+shot 03-least
+expect setting bright 1
+drag 233 420 233 20 0.4
+wait 0.6
+drag 233 420 233 20 0.4
+wait 0.6
+expect setting bright 8
+drag 233 60 233 465 0.15
+wait 0.6
+drag 233 60 233 465 0.15
+wait 0.6
+expect setting bright 1
+home
+wait 1
+swipe down
+wait 1
+tap 361 272
+wait 0.6
+expect setting dnd 1
+shot 04-dnd
+tap 361 272
+wait 0.6
+expect setting dnd 0

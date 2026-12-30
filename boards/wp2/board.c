@@ -31,6 +31,7 @@
 #include "pm.h"
 #include "secret.h"
 #include "settings.h"
+#include "voice_clip.h"
 #include "store.h"
 #include "wp2.h"
 #include "wp2_platform.h"
@@ -240,10 +241,7 @@ int board_phone_rpc(const void *msg, int n)
 }
 bool board_companion_link(void) { return wp2_host_link(); }
 
-// ----- R1H (the watch's telemetry) and R1W (the face's wallpaper): docs/r1-extensions.md. The rest of the companion's
-// messages are core/companion.c's -----
-#define WP2_WALL_MAX 116
-static struct { uint16_t *px; int w, h; uint32_t got; bool ready; } wall;
+// ----- R1H, the watch's telemetry: docs/r1-extensions.md. The rest of the companion's messages are core/companion.c's -----
 static void r1_send_telemetry(void)
 {
     bool chg = false, usb = false;
@@ -313,40 +311,31 @@ static void r1_send_telemetry(void)
     cp_send(p12, (int)sizeof p12);
 }
 
+// ----- a call from the watch: the stock firmware's own way (1.0.0.73), Bluetooth hands-free to the phone. Its dialler
+// first asks these in this order; the call's screen, its microphone and its speaker are the stock's too -----
+#define WP2_HFP_JOINED  0x101D5DABu       // int (void): the hands-free link to the phone is up
+#define WP2_CALL_NAME   0x100E4D71u       // void (const char *name, int len, int): what its call screen shows
+#define WP2_CALL_DIAL   0x101D0B15u       // int (const char *number): 0 it dials, -1 it can't now
+int board_call(const char *number, const char *name)
+{
+    static char num[24], who[22];         // (the stock's task reads the number after this returns)
+    if (!number || !number[0] || strlen(number) >= sizeof num) return FIG_ERR_ARG;
+    if (!((int (*)(void))WP2_HFP_JOINED)()) return FIG_ERR_OFFLINE;
+    snprintf(num, sizeof num, "%s", number);
+    int n = 0;                            // its name, at a whole character
+    for (const char *p = name && name[0] ? name : num; *p; ) {
+        int k = 1;
+        while (((uint8_t)p[k] & 0xC0) == 0x80) k++;
+        if (n + k > (int)sizeof who - 1) break;
+        memcpy(who + n, p, (size_t)k);
+        n += k; p += k;
+    }
+    who[n] = 0;
+    ((void (*)(const char *, int, int))WP2_CALL_NAME)(who, n, 0);
+    return ((int (*)(const char *))WP2_CALL_DIAL)(num) == 0 ? FIG_OK : FIG_ERR_BUSY;
+}
+
 static uint32_t le32(const uint8_t *p);
-
-static void r1_handle_wallpaper(const uint8_t *m, int n)
-{
-    uint8_t op = m[0], said;
-    if (op == 0x01 && n >= 5) {
-        int w = (int)(m[1] | (m[2] << 8)), h = (int)(m[3] | (m[4] << 8));
-        if (w < 16 || h < 16 || w > WP2_WALL_MAX || h > WP2_WALL_MAX) return;
-        heap_caps_free(wall.px);
-        memset(&wall, 0, sizeof wall);
-        if ((wall.px = heap_caps_calloc((size_t)(w * h), sizeof(uint16_t), MALLOC_CAP_SPIRAM))) { wall.w = w; wall.h = h; }
-        return;
-    }
-    const uint32_t cap = (uint32_t)(wall.w * wall.h * 2);
-    if (op == 0x02 && n >= 5) {
-        uint32_t off = le32(m + 1), len = (uint32_t)(n - 5);
-        if (wall.px && off <= cap && len <= cap - off) { memcpy((uint8_t *)wall.px + off, m + 5, len); wall.got += len; }
-        return;
-    }
-    if (op == 0x03) { wall.ready = wall.px && wall.got >= cap; said = wall.ready ? 1 : 2; }   // (2: a part is missing: send it again)
-    else if (op == 0x04) { heap_caps_free(wall.px); memset(&wall, 0, sizeof wall); said = 0; }
-    else return;
-    cp_send((uint8_t[]){ 'R', '1', 'W', said }, 4);
-}
-
-bool board_wallpaper_get(const uint16_t **rgb565, int *w, int *h)
-{
-    if (!wall.ready) return false;
-    if (rgb565) *rgb565 = wall.px;
-    if (w) *w = wall.w;
-    if (h) *h = wall.h;
-    return true;
-}
-
 // ----- Safe /NAND:/wp2apps/ legacy storage inspector & cleanup (0 B .bss) -----
 // Verified JX402 1.0.0.73 stock FS entry points (cmf-watch-sdk fw/wp2-core/src/stock.rs).
 #define WP2_FS_FIND_MOUNT 0x10106FA1u
@@ -505,7 +494,6 @@ static bool link_poll(void)
             if (n == 11 && line[2] == 'T') phone_time((const uint8_t *)line + 3);
             else if (n == 4 && line[2] == 'F') wp2_find_answer(line[3]);
             else if (n >= 4 && line[2] == 'H' && line[3] == 0x01) r1_send_telemetry();
-            else if (n >= 4 && line[2] == 'W') r1_handle_wallpaper((const uint8_t *)line + 3, n - 3);
             else if (!cp_msg(line, n)) fig__wasm_phone(line, n);
             link_until = wp2_millis() + LINK_AWAKE_MS;
             continue;
@@ -1364,19 +1352,32 @@ void board_init(void)
 int board_led_count(void) { return 0; }
 void board_leds(const uint8_t *rgb, int n) { (void)rgb; (void)n; }
 void *board_i2c(void) { return NULL; }
-// The stock's brightness: its five levels 0…4 (setting 0x1A; bit 0x100 is auto) through ux2sys_set_brightness
-// (0x100E0C24: the level's panel value to the display driver, 0x101017D4). With save (0x101B9A84, the setting's
-// handler, as the stock's brightness screen sets it) the level is the stock's setting too (its power-on level, the
-// AOD's). figOS's own level (1…8) is saved; its dim before the screen goes off (40 % of it) only shown.
+// The stock's brightness, ux2sys_set_brightness (0x100E0C24, read in its code): u32 v is one of five levels 0…4 (panel
+// values 60, 115, 160, 205, 245), 0x100 automatic, or 0x1000 + a panel value of its own, which figOS's eight steps
+// use. It turns automatic off unless v says so. 0x101B9A8B shows v; 0x101B9A85 also saves it as the stock's setting
+// (what the stock lights the panel with as it wakes, and at the next start), so that one only gets a level, never
+// what figOS dims to and never while the user has automatic on.
 static int8_t auto_bright = -1;
+static uint32_t bright_level(int pct) { int l = ((pct * 8 + 50) / 100 - 1) * 4 / 7; return (uint32_t)(l < 1 ? 1 : l > 4 ? 4 : l); }
+static uint32_t bright_panel(int pct)              // the panel value: figOS's 1…8 at 12.5 % each, straight lines between
+{
+    static const uint8_t AT[9] = { 10, 30, 56, 82, 108, 136, 166, 205, 245 };
+    pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    int k = pct * 8 / 100, r = pct * 8 % 100;
+    return k >= 8 ? AT[8] : (uint32_t)(AT[k] + (AT[k + 1] - AT[k]) * r / 100);
+}
 void board_brightness(int pct)
 {
-    extern int fig_brightness(void);
-    int level = ((pct * 8 + 50) / 100 - 1) * 4 / 7;    // figOS 1…8 → 0 0 1 1 2 2 3 4 (rounded down: 8 alone is the brightest)
-    uint32_t v = (uint32_t)(level < 0 ? 0 : level > 4 ? 4 : level);
-    bool save = pct == fig_brightness() * 100 / 8;
-    if (auto_bright == 1 && !save) return;
-    ((int (*)(uint32_t *))(save ? 0x101B9A85 : 0x101B9A8B))(&v);
+    if (board_autobright_get() == 1) return;
+    uint32_t v = 0x1000u | bright_panel(pct);
+    ((int (*)(uint32_t *))0x101B9A8B)(&v);
+}
+void board_brightness_save(int pct)                // the user's own choice: automatic is over
+{
+    uint32_t v = bright_level(pct);
+    ((int (*)(uint32_t *))0x101B9A85)(&v);
+    auto_bright = 0;
+    board_brightness(pct);
 }
 void board_screen(bool on) { screen_want = on; screen_apply(); }
 uint32_t board_te_count(int64_t *t_rise) { if (t_rise) *t_rise = 0; return 0; }
@@ -1448,7 +1449,7 @@ int board_aod_set(uint8_t mode)
     prop_set(0x6D, mode);
     return (int)(prop_u32(0x6D) % 3u);
 }
-// safe auto-brightness: ux2sys 0x1A bit 0x100 with manual fallback level (0..4) preserved
+// automatic brightness, by the stock's light sensor: ux2sys 0x1A bit 0x100
 int board_autobright_get(void)
 {
     if (auto_bright < 0) auto_bright = (prop_u32(0x1A) & 0x100u) ? 1 : 0;
@@ -1458,12 +1459,11 @@ int board_autobright_set(bool on)
 {
     extern int fig_brightness(void);
     int pct = fig_brightness() * 100 / 8;
-    int lvl = ((pct * 8 + 50) / 100 - 1) * 4 / 7;
-    if (lvl < 0) lvl = 0;
-    if (lvl > 4) lvl = 4;
-    uint32_t v = (uint32_t)lvl | (on ? 0x100u : 0u);
-    ((int (*)(uint32_t *))0x101B9A85)(&v);
-    auto_bright = on ? 1 : 0;
+    if (on) {
+        uint32_t v = 0x100u;
+        ((int (*)(uint32_t *))0x101B9A85)(&v);
+        auto_bright = 1;
+    } else board_brightness_save(pct);
     return auto_bright;
 }
 // the stock's do-not-disturb all day: ux2sys 0x1C (setter 0x100E13FC: user block 0 + 0xEC; on, it turns raise to
@@ -1868,17 +1868,18 @@ int64_t pm_log_due(void) { return INT64_MAX; }
 // plays waits in OUT and audio_pump, on figOS's thread in wp2_input_poll, hands it on as the shell's ring takes it;
 // what's recorded is taken from the shell's ring the same way. -----
 #define OUT_MAX (AUDIO_RATE * 2)                // 2 s of sound or speech waiting (PSRAM)
-#define REC_MAX (AUDIO_RATE * 30)               // as the reference board: 30 s; 15 with less memory
-static size_t recMax = REC_MAX;
 #define OUT_IDLE_MS 1500                         // the track closed this long after the last sound
-// ponytail: a clip lives this long after its stop (fig_mic_stop's callers here read it at once); kept till the restart
-// it held 480 KB of figOS's heap, and with five apps in there an install had no 28 KB left (2026-12-22)
-#define REC_KEEP_MS 10000
-static int16_t *out, *rec;
-static size_t outN, outAt, recN;
-static uint32_t outLast, recAt, recEnd;
+// A recording is made the phone's ADPCM as it comes (core/voice_clip.c): 4 KB a second in blocks of their own. As
+// samples it was one piece of 480 or 960 KB, which with a few apps' memory in pieces was never free.
+#define MIC_LIFT 4                              // this mic's speech peaks near 4,000 of 32,767; the phone does the rest
+#define RAW_MAX 16384                           // samples as read, kept until it's sure how many channels they are
+static int16_t *out, *raw;
+static voice_clip_t *rec;
+static size_t outN, outAt, rawN, rawMax;
+static uint32_t outLast, recAt;
 static bool trackOpen, speechOn, recOn, micPending;
 static mic_t mic;                                // what the recorder gives (mic.h)
+static bool micSure, micTwo;                     // its channels are known; they were two before (since the start)
 #define MIC_TRIES 3                              // a recorder that can't be made, or gives nothing for a second, is made again
 #define MIC_SILENT_MS 1000
 static int micTries;
@@ -1935,7 +1936,7 @@ void wp2_sfx_sound(int kind, float gain)        // (stubs.c fig_sfx: the motor t
 static void mic_line(const char *what, float gain)      // one line for the companion's log: how the mic did, never what it heard
 {
     char b[96];
-    int n = snprintf(b, sizeof b, "@MIC %s: %u ms, %d ch, %u B/s, gain %d.%d, try %d", what, (unsigned)(recN * 1000 / AUDIO_RATE),
+    int n = snprintf(b, sizeof b, "@MIC %s: %u ms, %d ch, %u B/s, gain %d.%d, try %d", what, rec ? (unsigned)(rec->samples / (AUDIO_RATE / 1000)) : 0u,
                      mic.stereo ? 2 : 1, (unsigned)mic.best, (int)gain, (int)(gain * 10) % 10, micTries);
     ESP_LOGI("audio", "%s", b);
     if (board_companion_link()) cp_send(b, n);
@@ -1948,26 +1949,31 @@ static void mic_again(uint32_t now, const char *why)
     ESP_LOGW("audio", "the mic could not start: %s", why);
     mic_line(why, 0);
     recOn = false; liveLevel = -1;
+    heap_caps_free(raw); raw = NULL;
+    vc_free(rec); rec = NULL;
 }
 
 static void rec_take(uint32_t now, bool last)
 {
-    if (recN >= recMax) return;
-    int k = wp2_mic_read(rec + recN, ((recMax - recN) & ~(size_t)1) * 2);
+    int k = wp2_mic_read(raw + rawN, ((rawMax - rawN) & ~(size_t)1) * 2);
     if (k < 0) { if (!last) mic_again(now, "refused"); return; }
     if (!mic.total && !k) { if (!last && now - recAt >= MIC_SILENT_MS) mic_again(now, "gives nothing"); return; }
     size_t n = (size_t)k / 2;
-    bool two = mic.stereo;
-    if (n) liveLevel = mic_meter(liveLevel, mic_dbfs(rec + recN, n, two ? 2 : 1));
-    if (two) n = mic_ch0(rec + recN, rec + recN, n);
-    recN += n;
-    if (mic_count(&mic, (uint32_t)k, now, last)) recN = mic_ch0(rec, rec, recN);    // two channels after all: all so far
+    if (n) liveLevel = mic_meter(liveLevel, mic_dbfs(raw + rawN, n, mic.stereo ? 2 : 1));
+    rawN += n;
+    if (mic_count(&mic, (uint32_t)k, now, last)) micSure = micTwo = true;
+    if (!micSure && rawN + 1 < rawMax && !last) return;                  // (one channel fills it in a second)
+    micSure = true;
+    size_t left = mic.stereo ? rawN & 1 : 0;                             // (half a pair waits for the other)
+    int16_t half = left ? raw[rawN - 1] : 0;
+    vc_add(rec, raw, mic.stereo ? mic_ch0(raw, raw, rawN) : rawN);
+    if (left) raw[0] = half;
+    rawN = left;
 }
 
 static void audio_pump(void)
 {
     uint32_t now = wp2_millis();
-    if (rec && !recOn && now - recEnd > REC_KEEP_MS) { heap_caps_free(rec); rec = NULL; recN = 0; }
     if (micPending && (int32_t)(now - recAt) >= 0) { micPending = false; micTries++; wp2_mic(true); recAt = now; }
     if (recOn && !micPending) rec_take(now, false);
     if (outAt < outN) {
@@ -1990,11 +1996,14 @@ void audio_init(void) {}
 void audio_rec_start(bool chime)
 {
     if (recOn) return;
-    // (from the stock's heap first: figOS's own is the apps')
-    if (!rec && !(rec = wp2_res_alloc((recMax = REC_MAX) * sizeof *rec)) &&
-        !(rec = wp2_res_alloc((recMax = REC_MAX / 2) * sizeof *rec)) &&
-        !(rec = heap_caps_malloc(recMax * sizeof *rec, MALLOC_CAP_SPIRAM))) {
+    // Two channels already seen: a tenth of a second at a time is enough
+    vc_free(rec);
+    rec = vc_new(MIC_LIFT);
+    for (rawMax = micTwo ? RAW_MAX / 4 : RAW_MAX; rec && !raw; rawMax /= 2)
+        if ((raw = heap_caps_malloc(rawMax * sizeof *raw, MALLOC_CAP_SPIRAM)) || rawMax <= RAW_MAX / 4) break;
+    if (!rec || !raw) {
         ESP_LOGW("audio", "no memory for a recording");
+        vc_free(rec); rec = NULL;
         return;
     }
     // The speaker gives way first: the stock's recorder was only ever measured with no track open. So the start is felt,
@@ -2003,23 +2012,27 @@ void audio_rec_start(bool chime)
     outAt = outN = 0;
     if (trackOpen) { trackOpen = false; wp2_audio_close(); heap_caps_free(out); out = NULL; }
     if (chime) fig_sfx(FIG_SFX_CLICK);
-    recN = 0; micTries = 0; mic = (mic_t){ 0 }; liveLevel = 0; recOn = true;
+    rawN = 0; micTries = 0; mic = (mic_t){ .stereo = micTwo }; micSure = micTwo; liveLevel = 0; recOn = true;
     micPending = true;                           // (audio_pump opens it)
     recAt = wp2_millis();
 }
-const int16_t *audio_rec_stop(size_t *n)
+voice_clip_t *audio_rec_take(void)
 {
     if (recOn) {
         if (!micPending) rec_take(wp2_millis(), true);
         wp2_mic(false);
-        recEnd = wp2_millis();
-        mic_line("clip", mic_gain(rec, recN));
+        if (rec) mic_line("clip", rec->gain);
     }
     recOn = micPending = false;
     liveLevel = -1;
-    *n = recN;
-    return rec;
+    heap_caps_free(raw); raw = NULL; rawN = 0;
+    voice_clip_t *c = rec;
+    rec = NULL;
+    if (c && !c->bytes) { vc_free(c); c = NULL; }
+    return c;
 }
+// (no samples to give: they were never kept)
+const int16_t *audio_rec_stop(size_t *n) { vc_free(audio_rec_take()); *n = 0; return NULL; }
 bool audio_recording(void) { return recOn; }
 void audio_play(const int16_t *s, size_t n)
 {

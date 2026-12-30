@@ -15,18 +15,24 @@
 #define C FIG_REF_C
 #define ROWS (CP_STORE_MAX + 6)
 
-enum { K_HEAD = -1, K_UPDATE = -2, K_PART = -3 };         // a row that isn't an item of the store
+enum { K_HEAD = -1, K_UPDATE = -2, K_PART = -3, K_OWN = -10 };    // a row that isn't an item of the store; K_OWN − i: the
+                                         // watch's own optional app i (fig_app_t.optional: in the firmware already)
 typedef struct {
     fig_list_t L;
     int8_t what[ROWS];                   // the item, or K_…
     const char *part[ROWS];
     uint32_t v, uv;
     cp_store_item_t it;                  // the page's
+    const fig_app_t *own;                // or the watch's own app the page is about
 } ui_t;
 static ui_t *U;
 static uint32_t told;                    // the update the user has been told about (a hash of its version; kept)
 
-static const fig_screen_t MAIN, PAGE, UPDATE;
+static const fig_screen_t MAIN, PAGE, OWN, UPDATE;
+
+extern const fig_app_t *fig__app_optional(int i, bool *on);
+extern bool fig__app_optional_set(const fig_app_t *app, bool on);
+static bool own_on(const fig_app_t *app) { bool on = false; const fig_app_t *a; for (int i = 0; (a = fig__app_optional(i, &on)); i++) if (a == app) return on; return false; }
 
 static bool update_now(cp_update_t *u) { cp_update(u); return u->state >= CP_UP_AVAILABLE && u->version[0]; }
 static int icon_of(const cp_store_item_t *t) { return t->flags & CP_APP_FACE ? FIG_ICON_WATCH : t->flags & CP_APP_GAME ? FIG_ICON_TROPHY : FIG_ICON_APPS; }
@@ -47,6 +53,18 @@ static const char *state_words(const cp_store_item_t *t, char *b, size_t n)
 }
 
 // ----- the list -----
+
+static void own_row(const fig_xf_t *f, float a, float w, float h, float r, bool pressed, const fig_app_t *app, bool on)
+{
+    const fig_theme_t *th = fig_theme();
+    fig_rrect(f, 0, 0, w, h, r, th->surfaceContainer, a);
+    if (pressed) fig_rrect(f, 0, 0, w, h, r, th->onSurface, a * FIG_STATE_PRESSED);
+    fig_app_icon(f, a, app, 24 + 30, h / 2, 60);
+    const fig_text_layer_t *l = fig_text_layer(&FIG_TYPE_LABEL_MEDIUM, app->name, w - 130, 1, FIG_TEXT_LEFT);
+    if (l) fig_layer(l, f, 100, h / 2 - 18 - l->box_h / 2, th->onSurface, a);
+    l = fig_text_layer(&FIG_TYPE_LABEL_SMALL, on ? "Installed" : "On the watch already", w - 130, 1, FIG_TEXT_LEFT);
+    if (l) fig_layer(l, f, 100, h / 2 + 20 - l->box_h / 2, th->onSurfaceVariant, a);
+}
 
 static void row(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, float h, float r, bool pressed)
 {
@@ -69,6 +87,12 @@ static void row(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, float
         if (l) fig_layer(l, f, 76, h / 2 - 18 - l->box_h / 2, th->onPrimaryContainer, a);
         l = fig_text_layer(&FIG_TYPE_LABEL_SMALL, b, w - 110, 1, FIG_TEXT_LEFT);
         if (l) fig_layer(l, f, 76, h / 2 + 20 - l->box_h / 2, th->onPrimaryContainer, a);
+        return;
+    }
+    if (k <= K_OWN) {
+        bool on;
+        const fig_app_t *app = fig__app_optional(K_OWN - k, &on);
+        if (app) own_row(f, a, w, h, r, pressed, app, on);
         return;
     }
     cp_store_item_t t;
@@ -109,10 +133,12 @@ static void build(bool top)
             named = true;
             add(i, NULL);
         }
+        bool on;
+        for (int i = 0; p == 1 && fig__app_optional(i, &on); i++) { if (!named) add(K_PART, PART[p]); named = true; add(K_OWN - i, NULL); }
     }
     if (top || U->L.n != was) fig_list_reset(&U->L, FIG_LIST_PAD_TOP, FIG_LIST_PAD_BOTTOM, false);
 }
-static bool shelf(void) { int n = 0; cp_update_t u; return cp_store(NULL, &n, NULL) == CP_DONE ? n > 0 || update_now(&u) : false; }
+static bool shelf(void) { int n = 0; cp_update_t u; bool on; return cp_store(NULL, &n, NULL) == CP_DONE && (n > 0 || update_now(&u) || fig__app_optional(0, &on)); }
 static void ask(void) { cp_store_ask(); cp_update_cmd(CP_UP_CHECK); }
 static void enter(void)
 {
@@ -151,7 +177,9 @@ static void tap(float x, float y)
     int i = U && shelf() ? fig_list_hit(&U->L, x, y) : -1, k = i > 0 ? U->what[i] : K_HEAD;
     if (k == K_HEAD || k == K_PART) return;
     fig_sfx(FIG_SFX_CLICK);
+    bool on;
     if (k == K_UPDATE) fig_nav_push(&UPDATE, FIG_ENTER_PUSH);
+    else if (k <= K_OWN) { if ((U->own = fig__app_optional(K_OWN - k, &on))) fig_nav_push(&OWN, FIG_ENTER_PUSH); }
     else if (cp_store_item(k, &U->it)) fig_nav_push(&PAGE, FIG_ENTER_PUSH);
 }
 static const char *edge(int *icon, bool *tonal)
@@ -227,6 +255,38 @@ static void p_edge_tap(void)
     if (rc == FIG_ERR_BUSY) fig_confirm_show(false, "One at a time", &SHOP_APP);
 }
 static const fig_screen_t PAGE = { .name = "shop-page", .app = &SHOP_APP, .step = p_step, .draw = p_draw, .edge_action = p_edge, .edge_tap = p_edge_tap };
+
+// ----- one of the watch's own apps: got at once, with no phone; removing it keeps what it has -----
+
+static bool downRemove;
+static void o_draw(const fig_xf_t *f, float a)
+{
+    if (!U || !U->own) return;
+    const fig_theme_t *th = fig_theme();
+    const bool on = own_on(U->own);
+    fig_app_icon(f, a, U->own, C, 104, 84);
+    fig__phone_line(&FIG_TYPE_TITLE_LARGE, U->own->name, f, C, 180, 380, th->onSurface, a);
+    const fig_text_layer_t *l = fig_text_layer(&FIG_TYPE_BODY_MEDIUM, on ? "Removing it keeps what it has saved" : "Comes with the watch: no download", 350, 2, FIG_TEXT_CENTER);
+    if (l) fig_layer(l, f, C - l->box_w / 2, on ? 204 : 220, th->onSurfaceVariant, a);
+    if (on) fig__phone_action(f, a, "Remove", downRemove);
+}
+static void o_press(float x, float y, bool d) { downRemove = d && U && U->own && own_on(U->own) && fig__phone_action_hit(x, y); }
+static void o_tap(float x, float y)
+{
+    if (!U || !U->own || !own_on(U->own) || !fig__phone_action_hit(x, y)) return;
+    fig_sfx(FIG_SFX_CLICK);
+    fig__app_optional_set(U->own, false);
+}
+static const char *o_edge(int *icon, bool *tonal) { (void)icon; *tonal = false; return U && U->own ? own_on(U->own) ? "Open" : "Install" : NULL; }
+static void o_edge_tap(void)
+{
+    if (!U || !U->own) return;
+    const fig_app_t *app = U->own;
+    if (own_on(app)) { fig_nav_jump(NULL); app->on_open(); return; }
+    if (fig__app_optional_set(app, true)) fig_confirm_show(true, "Installed", &SHOP_APP);
+    else fig_confirm_show(false, "No room for more apps", &SHOP_APP);
+}
+static const fig_screen_t OWN = { .name = "shop-own", .app = &SHOP_APP, .draw = o_draw, .press = o_press, .tap = o_tap, .edge_action = o_edge, .edge_tap = o_edge_tap };
 
 static void u_draw(const fig_xf_t *f, float a)
 {

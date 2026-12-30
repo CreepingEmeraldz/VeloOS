@@ -1,0 +1,95 @@
+# Music: no companion; nothing playing; the song now and its cover, the queue; a search typed, by voice, by the artist, again;
+# none found, the phone without the internet
+open music
+wait 1
+expect screen music
+expect text Phone not connected
+shot 01-offline
+companion on
+wait 1.5
+expect text Say a song
+shot 02-nothing-plays
+companion playing Blinding Lights|The Weeknd 42 200
+wait 3
+expect text Blinding Lights
+shot 03-home
+tap 233 200
+wait 1
+expect screen music-now
+shot 04-now
+tap 233 420
+wait 3
+expect screen music-queue
+shot 05-queue
+swipe up
+wait 3
+shot 06-queue-scrolled
+swipe back
+wait 1
+swipe back
+wait 1
+drag 233 330 233 130 0.5
+wait 1
+shot 07-more
+expect text Up next
+drag 233 130 233 330 0.5
+wait 1
+tap 233 420
+wait 1
+expect screen type
+tap 100 190
+wait 0.2
+tap 155 134
+wait 0.2
+shot 08-typing
+tap 233 420
+wait 0.4
+shot 09-looking
+wait 4
+expect screen music-found
+expect companion search
+shot 10-found
+tap 233 230
+wait 2.5
+expect screen music-now
+expect companion play found 0
+shot 11-plays
+swipe back
+wait 1
+swipe back
+wait 1
+companion found 0
+companion write Shape of you.
+swipe down
+wait 1
+tap 233 310
+wait 1
+expect screen say
+shot 12-listening
+wait 3
+tap 233 420
+wait 1
+shot 13-writing
+wait 5
+expect screen music-found
+expect no-text Shape of you.
+expect text No songs found
+shot 14-none
+swipe back
+wait 1
+companion found error 1
+swipe up
+wait 1
+swipe up
+wait 1
+shot 15-searched-before
+tap 233 260
+wait 2
+shot 16-no-internet
+companion found 5
+tap 233 420
+wait 4
+shot 17-again
+home
+wait 1
+expect screen face

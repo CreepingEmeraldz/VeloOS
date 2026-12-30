@@ -3,6 +3,7 @@
 // watch and the emergency call are sos.c's. The lists' memory goes with their screens.
 #include "workout.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -272,5 +273,39 @@ static void on_start(void)
     sos_start();
 }
 
+// ----- the tile: three workouts a tap away; while one runs, its time -----
+
+static const uint8_t QUICK[3] = { 0, 2, 9 };       // a run, a walk, free training
+static const char *const QUICK_NAME[3] = { "Run", "Walk", "Free" };
+#define TILE_X(i) (C + ((i) - 1) * 124.0f)
+static void tile_draw(const fig_xf_t *f, float a)
+{
+    const fig_theme_t *th = fig_theme();
+    if (R.active) {
+        char b[24];
+        const int s = (int)elapsed();
+        if (s >= 3600) snprintf(b, sizeof b, "%d:%02d", s / 3600, s / 60 % 60); else snprintf(b, sizeof b, "%d min", s / 60);
+        fig_text_mid(&FIG_TYPE_NUMERAL_MEDIUM, b, f, C, 178, th->onSurface, a);
+        fig_text_mid(&FIG_TYPE_BODY_LARGE, R.paused ? "Paused" : TYPES[R.type].name, f, C, 244, th->onSurfaceVariant, a);
+        return;
+    }
+    for (int i = 0; i < 3; i++) {
+        fig_circle(f, TILE_X(i), 190, 52, i ? th->surfaceContainerHigh : th->primaryContainer, a);
+        fig_icon(f, TYPES[QUICK[i]].icon, TILE_X(i), 190, FIG_ICON_SIZE_L, i ? th->primary : th->onPrimaryContainer, a);
+        fig_text_mid(&FIG_TYPE_LABEL_MEDIUM, QUICK_NAME[i], f, TILE_X(i), 272, th->onSurface, a);
+    }
+}
+static void tile_tap(float x, float y)
+{
+    const int i = !R.active && y > 130 && y < 300 ? (int)floorf((x - C) / 124.0f + 1.5f) : -1;
+    fig_sfx(FIG_SFX_CLICK);
+    fig_nav_open_from(i >= 0 && i < 3 ? TILE_X(i) : C, 190, 52);
+    if (i < 0 || i > 2) { open_run(NULL); return; }
+    R.type = QUICK[i];
+    if (ui()) fig_nav_push(&GOAL, FIG_ENTER_PUSH);
+}
+static const char *tile_button(int *icon) { (void)icon; return R.active ? "Open" : "All"; }
+static const fig_tile_t TILE = { .draw = tile_draw, .tap = tile_tap, .button = tile_button, .extra = true };
+
 const fig_app_t WORKOUT_APP = { .id = "workout", .name = "Workout", .icon = FIG_ICON_EXERCISE, .seed = 0xFA674F, .needs = FIG_HW_HEART | FIG_HW_HEALTH,
-                                .on_start = on_start, .on_open = on_open, .on_frame = on_frame };
+                                .on_start = on_start, .on_open = on_open, .on_frame = on_frame, .tile = &TILE };

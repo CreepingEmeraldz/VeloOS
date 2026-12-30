@@ -1,1 +1,2 @@
-list-end | activity | *  # the blind's rows rest above its handle, in the list's shrinking edge: the OS's blind (tools/host/allow.txt has the same line for it)
+list-end | activity | blind's list  # the blind's rows rest above its handle, in the list's shrinking edge: the OS's blind (tools/host/allow.txt has the same line for it)
+dither-cast | * | *  # the rings' colours on the watch's panel: the glass shows the colour asked for; the check measures from the input fig__panel_true picked for it (tools/host/allow.txt has the same for a calendar's)

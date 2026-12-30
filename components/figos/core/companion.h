@@ -42,8 +42,10 @@ const char *cp_err_text(cp_err_t e);
 /// The notification note_key is: its title and words (their beginnings go with the reply, the phone finds it by them).
 void cp_reply_about(uint32_t note_key, const char *title, const char *text);
 int cp_reply_text(uint32_t note_key, const char *utf8);
-/// pcm: 16 kHz mono; made 8 kHz IMA ADPCM here and sent in the background. note_key CP_ASK: a question for Gemini.
-int cp_reply_voice(uint32_t note_key, const int16_t *pcm, size_t n);
+/// The recording (audio_rec_take, fig_mic_take), sent in the background and freed here, whatever becomes of it.
+/// note_key CP_ASK: a question for Gemini.
+struct voice_clip;
+int cp_reply_voice(uint32_t note_key, struct voice_clip *clip);
 /// progress: how much of a clip has gone, 0…1.
 cp_state_t cp_reply_state(cp_err_t *err, float *progress);
 /// Dropped (the screen went): nothing more is sent.
@@ -61,13 +63,16 @@ typedef struct {
     uint32_t version;                    // changes with the words
     const char *heard, *answer;          // UTF-8, "" until they come
 } cp_ask_t;
+/// A question in words (≤ 124 bytes): answered as a spoken one is.
+int cp_ask_text(const char *utf8);
 void cp_ask(cp_ask_t *out);
 void cp_ask_cancel(void);
 /// Gemini on the phone itself.
 int cp_open_assistant(void);
 
 // ----- the player (R1M) -----
-#define CP_QUEUE_MAX 8
+#define CP_QUEUE_MAX 20
+#define CP_FOUND_MAX 10
 typedef enum {
     CP_MEDIA_OFFLINE,                    // the companion isn't connected
     CP_MEDIA_ASKING,                     // connected, its word on the way
@@ -83,6 +88,7 @@ typedef struct {
     int volume;                          // 0…100 (−1: not given)
     cp_queue_state_t queue;
     int queue_n;
+    char player[24];                     // whose queue it is: Spotify, YouTube Music ("": not said)
     uint32_t version;                    // changes with anything above but pos_s
 } cp_media_t;
 void cp_media(cp_media_t *out);
@@ -90,6 +96,19 @@ bool cp_media_item(int i, cp_item_t *out);
 /// cmd: fig_media_cmd_t, or play item arg of the queue, or send all of it again. FIG_OK: on its way.
 enum { CP_MEDIA_PLAY_ITEM = 7, CP_MEDIA_REFRESH = 8 };
 int cp_media_cmd(int cmd, int arg);
+/// Songs by words. cp_media_found: CP_DONE with *n of them (0: none); cp_media_play_found plays one there.
+int cp_media_search(const char *utf8);
+cp_state_t cp_media_found(cp_err_t *err, int *n);
+bool cp_media_found_item(int i, cp_item_t *out);
+int cp_media_play_found(int i);
+
+// ----- pictures (R1J): a cover, an icon, what the camera sees; a JPEG on the way, RGB565 here -----
+typedef enum { CP_PIC_CAMERA = 1, CP_PIC_COVER, CP_PIC_QUEUE, CP_PIC_FOUND, CP_PIC_WALL, CP_PIC_ICON, CP_PIC_SHOT } cp_pic_kind_t;
+/// The picture, once it is here; the first time it is asked for, the phone is asked. NULL: not yet, or it has none.
+/// version changes with its pixels. The pixels last until cp_pic_drop, or a newer one comes.
+const uint16_t *cp_pic(cp_pic_kind_t kind, int id, int *w, int *h, uint32_t *version);
+/// All of a kind given back (its screen went), or what they show changed: asked for anew.
+void cp_pic_drop(cp_pic_kind_t kind);
 
 // ----- calls (R1D) -----
 #define CP_FAVS_MAX 12
@@ -99,6 +118,14 @@ cp_state_t cp_dial_state(cp_err_t *err);
 int cp_favs(cp_contact_t *out, int max_n);
 uint32_t cp_favs_version(void);
 int cp_favs_ask(void);
+
+// ----- the calendar (R1E): the phone's events, from midnight today on -----
+#define CP_EVENTS_MAX 40
+typedef struct { uint32_t start, end; /* UTC s */ bool all_day; uint8_t hue; /* its calendar's, of 8 */ char title[60], place[40]; } cp_event_t;
+/// The events of days from now on. CP_ERR_PERMISSION: the companion may not read the calendar.
+int cp_events_ask(int days);
+cp_state_t cp_events(cp_err_t *err, int *n, uint32_t *version);
+bool cp_event(int i, cp_event_t *out);
 
 // ----- SOS (R1F): sent until the phone answers -----
 enum { CP_SOS_FALL = 0x10, CP_SOS_ASKED = 0x11 };
@@ -129,17 +156,22 @@ typedef enum {
     CP_CAM_TAKEN,                        // a photo was saved on the phone (then READY again)
     CP_CAM_TOUCH,                        // Android wants a tap on the phone first
     CP_CAM_FAILED,
+    CP_CAM_RECORDING,                    // a video: cp_cam_t.count seconds of it so far
+    CP_CAM_OWN,                          // the phone's own camera app is open there: nothing to see from here
 } cp_cam_state_t;
 typedef struct {
     cp_cam_state_t state;
     cp_err_t err;
     int count, photos;                   // seconds left; photos taken since it opened
-    bool front;
+    bool front, video, lamp;             // the front camera; it takes videos; the light is on
+    int zoom;                            // × 10
     int w, h;                            // the picture (0: none yet), RGB565, whole frames only
     const uint16_t *px;
     uint32_t frame;                      // changes with the picture
 } cp_cam_t;
-enum { CP_CAM_OPEN = 1, CP_CAM_SHOOT = 2 /* arg: seconds to wait */, CP_CAM_FLIP = 3, CP_CAM_CLOSE = 4 };
+enum { CP_CAM_OPEN = 1, CP_CAM_SHOOT = 2 /* arg: seconds to wait */, CP_CAM_FLIP = 3, CP_CAM_CLOSE = 4,
+       CP_CAM_VIDEO = 6 /* arg 1: videos, 0: photos */, CP_CAM_RECORD = 7 /* arg 1: start, 0: stop */, CP_CAM_OPEN_OWN = 8,
+       CP_CAM_ZOOM = 9 /* arg: × 10 */, CP_CAM_LAMP = 10 /* arg 1: on */ };
 int cp_cam_cmd(int cmd, int arg);
 void cp_cam(cp_cam_t *out);
 
@@ -156,6 +188,9 @@ int cp_store_get(const char *id);
 cp_state_t cp_store_got(cp_err_t *err, int *pct, char *id);
 /// The list given back (its screen went).
 void cp_store_free(void);
+/// More about an app: its long description and how many screenshots it has (cp_pic CP_PIC_SHOT, 0…). CP_DONE: all of it.
+int cp_store_about(const char *id);
+cp_state_t cp_store_more(const char **text, int *shots);
 
 // ----- a new firmware (R1U): the phone finds it, fetches it and hands it to the watch's own updater -----
 typedef enum { CP_UP_UNKNOWN, CP_UP_NONE, CP_UP_AVAILABLE, CP_UP_FETCHING, CP_UP_READY, CP_UP_INSTALLING, CP_UP_FAILED } cp_up_state_t;

@@ -52,8 +52,9 @@ bool board_nand_scan(board_nand_info_t *out);
 /// Safely delete ONLY non-whitelisted legacy regular files in /NAND:/wp2apps/.
 /// Returns count deleted (>= 0) and writes freed KB to *freed_kb (if non-NULL); < 0 if unsupported.
 int board_nand_clean_legacy(uint32_t *freed_kb);
-/// Optional companion-uploaded RGB565 watch-face wallpaper (R1W, PSRAM-backed).
-bool board_wallpaper_get(const uint16_t **rgb565, int *w, int *h);
+/// A call from the watch itself, through the phone it is joined to for calls (Bluetooth hands-free); the board shows it.
+/// FIG_OK: it dials; FIG_ERR_OFFLINE: no phone is joined for calls; FIG_ERR_BUSY: one is on; FIG_ERR_UNSUPPORTED.
+int board_call(const char *number, const char *name);
 /// The knob (a rotary encoder): detents turned since the last call, clockwise positive; 0 without one.
 int board_knob_take(void);
 /// The knob's own press (the CrowPanel's knob is also a button; the OS reads it as the top button: board_top).

@@ -3,9 +3,13 @@
 console app file ../../wasm-apps/analog/analog.wasm
 frames 3
 expect screen face
-# the picker: the installed face after the OS's (Modular, Bold, Card, the fixture stopwatch)
+# the picker: the installed face after the OS's (five of them, and the fixture stopwatch)
 hold 233 180 0.8
 wait 0.8
+drag 380 200 120 200 0.25
+wait 0.6
+drag 380 200 120 200 0.25
+wait 0.6
 drag 380 200 120 200 0.25
 wait 0.6
 drag 380 200 120 200 0.25
@@ -72,6 +76,10 @@ shot 06-broke
 wait 5
 hold 233 180 0.8
 wait 0.8
+drag 380 200 120 200 0.25
+wait 0.6
+drag 380 200 120 200 0.25
+wait 0.6
 drag 380 200 120 200 0.25
 wait 0.6
 drag 380 200 120 200 0.25

@@ -22,17 +22,17 @@ shot 03-picker
 tap 233 420
 wait 1
 shot 04-editor
-# the palettes: a swipe, the crown, a dot; kept when the editor goes
-drag 320 200 140 200 0.2
+# the palettes: a swipe up, the crown; kept when the editor goes
+swipe up
 wait 0.5
 shot 09-palette-swipe
 knob +1
 wait 0.5
 shot 10-palette-crown
-tap 285 439
+knob +2
 wait 0.5
-shot 11-palette-dot
-tap 233 30
+shot 11-palette-last
+tap 233 410
 wait 1
 expect setting fp.regulator 4
 shot 12-palette-kept
@@ -48,6 +48,10 @@ tap 233 420
 wait 1
 knob -5
 wait 0.5
+swipe left
+wait 0.8
+expect text Tap a slot
+shot 14-slots
 # the empty slot: its providers, the timer's time left picked
 console timer 600 272 run
 tap 178 286
@@ -57,7 +61,9 @@ tap 233 320
 wait 1
 expect setting fs0.regulator timer.left
 shot 06-editor-filled
-tap 233 30
+tap 233 440
+wait 1
+press top
 wait 1
 expect setting fp.regulator 0
 shot 07-three-slots

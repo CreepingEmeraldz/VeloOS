@@ -1,35 +1,27 @@
-// Activity, as the stock's: the day's rings (calories, exercise, stand, from the outside in), then steps, calories,
-// exercise and stand, a page each (swiped sideways, or the knob). A page is the count, its goal as the gauge round the
-// rim, and the day by hour. The system counts them; this only reads
-// (fig_health.h), so they're right however rarely it is opened.
+// Activity: the day's rings (calories, exercise, stand, from the outside in), and as it is scrolled steps, calories,
+// exercise and stand, a card each (the count, how much of its goal, the day by hour), then the last week. The system
+// counts them; this only reads (fig_health.h), so they're right however rarely it is opened.
 #include "activity.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
+
+#include "../../components/figos/sys/fig_clock.h"
 #include "../../components/figos/ui/health_menu.h"
+#include "../../components/figos/ui/health_page.h"
 
-enum { RINGS, STEPS, KCAL, EXERCISE, STAND, NPAGES };
+enum { RINGS, STEPS, KCAL, EXERCISE, STAND };
 
+static const fig_screen_t MAIN;
 static fig_health_day_t day;
-static fig_spring_t pg;                                     // the page shown, fractional while it slides
-static int page;
-static bool dragging;
-static float pgAtDown, downX, downY;
+static fig__hp_t *P;                                        // the page, while it is on the stack
+static double builtAt;
+static int from, goalsRow;                                  // the card it opens at (a slot of the face); the goals' button
 
 static bool allowed(void) { return fig_permission(&ACTIVITY_APP, FIG_PERM_HEALTH) == FIG_PERM_ALLOWED; }
-
-static void enter(void)
-{
-    dragging = false;
-    fig_spring_init(&pg, (float)page, FIG_SPRING_WEAR_STANDARD_FAST_SPATIAL, 0.001f);
-}
-static void step(float dt)
-{
-    fig_spring_step(&pg, dt);
-    if (allowed()) fig_health_today(&ACTIVITY_APP, &day);                   // (the OS reads the records every 5 s)
-}
 
 /// 8432 → "8,432"; "--" for a count the system doesn't know.
 static const char *count(char *b, size_t n, int v)
@@ -61,15 +53,20 @@ static float part(int p)                                    // of the goal, 0…
 // ----- the rings: the stock's three, in its order -----
 #define NRINGS 3
 static const int RING[NRINGS] = { KCAL, EXERCISE, STAND };
-#define RING_R(i) (FIG_REF_C - FIG_SPACE_L - FIG_SPACE_XXS - FIG_STROKE_RING_L / 2 - (i) * (FIG_STROKE_RING_L + FIG_SPACE_XXS))   // (clear of the page dots)
+#define RING_R(i) (FIG_REF_C - FIG_SPACE_L - FIG_SPACE_XXS - FIG_STROKE_RING_L / 2 - (i) * (FIG_STROKE_RING_L + FIG_SPACE_XXS))   // (clear of the scroll indicator)
+/// v (0…1) of a gauge over its track. The track is only what the value leaves (its ends lie under the value's round ones):
+/// a ring drawn whole under another costs a frame as much again
+static void gauge(float cx, float cy, float r, float w, float a0, float sweep, float v, fig_color_t track, fig_color_t c, float a)
+{
+    if (v < 1) fig_gfx_arc(cx, cy, r, w, a0 + sweep * v, a0 + sweep, track, a);
+    if (v > 0) fig_gfx_arc(cx, cy, r, w, a0, a0 + sweep * v, c, a);
+}
 static void draw_rings(const fig_xf_t *f, float a)
 {
     float cx = FIG_X(f, FIG_REF_C), cy = FIG_Y(f, FIG_REF_C), w = FIG_STROKE_RING_L * f->k;
     for (int i = 0; i < NRINGS; i++) {
         fig_color_t c = metric(RING[i]).c;
-        float v = part(RING[i]), r = RING_R(i) * f->k;
-        if (v < 1) fig_gfx_arc(cx, cy, r, w, 0, 2 * FIG_PI, fig_color_dim(c, FIG_RING_TRACK), a);
-        if (v > 0) fig_gfx_arc(cx, cy, r, w, -FIG_PI / 2, -FIG_PI / 2 + 2 * FIG_PI * v, c, a);
+        gauge(cx, cy, RING_R(i) * f->k, w, -FIG_PI / 2, 2 * FIG_PI, part(RING[i]), fig_color_dim(c, FIG_RING_TRACK), c, a);
     }
 }
 #define LINE_H 52.0f
@@ -89,71 +86,88 @@ static void draw_summary(const fig_xf_t *f, float a, float cx)          // insid
     }
 }
 
-#define PITCH 11.0f
-#define BAR 8.0f
-#define CH_Y 250.0f                                         // the plot's top and height
-#define CH_H 76.0f
-static void draw_page(const fig_xf_t *f, float a, int p, float cx)
-{
-    if (p == RINGS) { draw_summary(f, a, cx); return; }
-    const fig_theme_t *th = fig_theme();
-    metric_t m = metric(p);
-    char n[16], t[48];
-    fig_icon(f, m.icon, cx, 78, FIG_ICON_SIZE_L, m.c, a);
-    fig_text_mid(&FIG_TYPE_NUMERAL_MEDIUM, count(n, sizeof n, m.v), f, cx, 144, th->onSurface, a);
-    if (m.goal > 0) snprintf(t, sizeof t, "of %s %s", count(n, sizeof n, m.goal), m.unit);
-    else snprintf(t, sizeof t, "%s", m.unit);
-    float wt = fig_text_width(&FIG_TYPE_BODY_MEDIUM, t);
-    fig_text_mid(&FIG_TYPE_BODY_MEDIUM, t, f, cx - (FIG_ICON_SIZE_S + FIG_SPACE_XS) / 2, 204, th->onSurfaceVariant, a);
-    fig_icon(f, FIG_ICON_EDIT, cx + (wt + FIG_SPACE_XS) / 2, 204, FIG_ICON_SIZE_S, th->onSurfaceVariant, a);
+static void hero(const fig_xf_t *f, float a, float h) { (void)h; draw_rings(f, a); draw_summary(f, a, FIG_REF_C); }
 
+/// Metric p's card: the count and its goal, the day by hour; its row.
+static int card(int p, const char *title)
+{
+    metric_t m = metric(p);
+    int16_t v[FIG_HEALTH_HOURS];
+    char n[16], g[16], cap[28];
     int top = 1;
-    for (int i = 0; i < FIG_HEALTH_HOURS; i++) if (hour(p, i) > top) top = hour(p, i);
-    float x0 = cx - 12 * PITCH;
-    for (int i = 0; i < FIG_HEALTH_HOURS; i++) {
-        float h = BAR + (CH_H - BAR) * hour(p, i) / top;    // an empty hour: a dot
-        fig_rrect(f, x0 + i * PITCH + (PITCH - BAR) / 2, CH_Y + CH_H - h, BAR, h, FIG_RADIUS_FULL(BAR), hour(p, i) ? m.c : th->surfaceContainerHigh, a);
+    for (int i = 0; i < FIG_HEALTH_HOURS; i++) { v[i] = (int16_t)(hour(p, i) < 32000 ? hour(p, i) : 32000); if (v[i] > top) top = v[i]; }
+    count(n, sizeof n, m.v);
+    if (m.goal > 0) snprintf(cap, sizeof cap, "%s of %s", n, count(g, sizeof g, m.goal));
+    else snprintf(cap, sizeof cap, "%s", n);
+    return fig__hp_hours(P, title, cap, NULL, v, 0, top, p == STEPS ? FIG_HP_VIVID : p == KCAL ? FIG_HP_MOVE : p == EXERCISE ? FIG_HP_EXERCISE : FIG_HP_STAND);
+}
+static void week(const char *title, const fig_health_past_t *past, int p, int goal, fig__hp_color_t c)
+{
+    int16_t v[FIG_HEALTH_PAST];
+    int top = goal, sum = 0, n = 0;
+    for (int i = 0; i < FIG_HEALTH_PAST; i++) {
+        int x = p == STEPS ? past[i].steps : p == KCAL ? past[i].kcal : past[i].active_min;
+        v[i] = (int16_t)(x < 32000 ? x : 32000);
+        if (v[i] > top) top = v[i];
+        if (past[i].day) { sum += x; n++; }
     }
-    for (int i = 0; i <= 18; i += 6) {
-        snprintf(t, sizeof t, "%d", i);
-        fig_text_mid(&FIG_TYPE_BODY_EXTRA_SMALL, t, f, x0 + (i + 0.5f) * PITCH, CH_Y + CH_H + 18, th->onSurfaceVariant, a);
-    }
-    if (p == STEPS && day.dist_m > 0) {
-        snprintf(t, sizeof t, "%d.%d km", day.dist_m / 1000, day.dist_m % 1000 / 100);
-        fig_text_mid(&FIG_TYPE_BODY_MEDIUM, t, f, cx, CH_Y + CH_H + 50, th->onSurface, a);
+    char cap[28], b[16];
+    snprintf(cap, sizeof cap, "%s avg", count(b, sizeof b, n ? sum / n : 0));
+    fig__hp_week(P, title, cap, NULL, v, 0, top, goal > 0 ? goal : 0, c);
+}
+static void build(bool top)
+{
+    builtAt = fig_now();
+    fig_health_past_t past[FIG_HEALTH_PAST];
+    fig_health_past(&ACTIVITY_APP, past);
+    int at[STAND + 1] = { 0 };
+    fig__hp_begin(P, hero, FIG_REF_H - (int)FIG_SPACE_L);
+    at[STEPS] = card(STEPS, "Steps");
+    char a[3][16];
+    if (day.dist_m >= 0) snprintf(a[0], sizeof a[0], "%d.%d", day.dist_m / 1000, day.dist_m % 1000 / 100); else snprintf(a[0], sizeof a[0], "--");
+    int pct = day.steps_goal > 0 && day.steps > 0 ? (int)(100LL * day.steps / day.steps_goal) : 0, busiest = -1;
+    snprintf(a[1], sizeof a[1], "%d%%", pct < 999 ? pct : 999);
+    for (int i = 0; i < FIG_HEALTH_HOURS; i++) if (day.steps_h[i] && (busiest < 0 || day.steps_h[i] > day.steps_h[busiest])) busiest = i;
+    if (busiest < 0) snprintf(a[2], sizeof a[2], "--");
+    else if (fig__clock_24h()) snprintf(a[2], sizeof a[2], "%d:00", busiest);
+    else snprintf(a[2], sizeof a[2], "%d %s", busiest % 12 ? busiest % 12 : 12, busiest < 12 ? "AM" : "PM");
+    fig__hp_figures(P, 3, (const char *const[]){ a[0], a[1], a[2] }, (const char *const[]){ "km", "of goal", "Busiest" });
+    at[KCAL] = card(KCAL, "Calories");
+    at[EXERCISE] = card(EXERCISE, "Exercise");
+    at[STAND] = card(STAND, "Stand");
+    week("Steps a day", past, STEPS, day.steps_goal, FIG_HP_VIVID);
+    week("Calories a day", past, KCAL, day.kcal_goal, FIG_HP_MOVE);
+    week("Exercise a day", past, EXERCISE, day.active_goal, FIG_HP_EXERCISE);
+    goalsRow = fig__hp_button(P, FIG_ICON_TARGET, "Goals", true);
+    fig__hp_end(P, 0, top);
+    if (top && from > RINGS && from <= STAND) {              // opened from a slot: at its card
+        P->L.sl.anchor = at[from]; P->L.sl.anchor_up = false; P->L.sl.anchor_edge = 130;
     }
 }
-
-#define GAUGE_R (FIG_REF_C - FIG_SPACE_XXS - FIG_STROKE_RING / 2)
-#define GAUGE_0 (FIG_PI * 0.75f)                            // from 7:30 over the top to 4:30: the bottom is the page dots'
-#define GAUGE_SWEEP (FIG_PI * 1.5f)
-#define GAUGE_FADE 40.0f                                    // gone a fortieth of a page away (12 px)
+static void enter(void)
+{
+    if (!P) P = heap_caps_calloc(1, sizeof *P, MALLOC_CAP_SPIRAM);
+    if (allowed()) fig_health_today(&ACTIVITY_APP, &day);
+    if (P) build(true);
+    from = RINGS;
+}
+static void step(float dt)
+{
+    if (!allowed()) return;
+    fig_health_today(&ACTIVITY_APP, &day);                                  // (the OS reads the records every 5 s)
+    if (!P) return;
+    if (fig_now() - builtAt >= 5) build(false);
+    fig_list_step(&P->L, dt);
+}
+static void on_frame(float dt)                              // its memory given back once its screen went
+{
+    (void)dt;
+    if (P && !fig_nav_moving() && !fig_nav_on_stack(&MAIN)) { heap_caps_free(P); P = NULL; }
+}
 static void draw(const fig_xf_t *f, float a)
 {
-    const fig_theme_t *th = fig_theme();
-    if (!allowed()) {
-        fig_icon(f, FIG_ICON_STEPS, FIG_REF_C, 160, FIG_ICON_SIZE_XL, th->outline, a);
-        fig_text_mid(&FIG_TYPE_TITLE_SMALL, "Health data is off", f, FIG_REF_C, 232, th->onSurface, a);
-        fig_text_mid(&FIG_TYPE_BODY_MEDIUM, "Allow it in Settings \u203A Apps", f, FIG_REF_C, 270, th->onSurfaceVariant, a);
-        return;
-    }
-    for (int p = 0; p < NPAGES; p++) {
-        float off = p - pg.value;
-        if (fabsf(off) < 0.999f) draw_page(f, a, p, FIG_REF_C + off * FIG_REF_W);
-    }
-    // the gauge is the resting page's: gone while they slide (a ring round the rim makes each frame a whole-panel send,
-    // half the frame rate), back with the next one's value as it lands
-    float ga = a * (1 - GAUGE_FADE * fabsf(pg.value - roundf(pg.value)));
-    int at = (int)roundf(pg.value);
-    if (ga > 0 && at <= RINGS) draw_rings(f, ga);
-    else if (ga > 0) {
-        int p = at < NPAGES ? at : NPAGES - 1;
-        float v = part(p);
-        float cx = FIG_X(f, FIG_REF_C), cy = FIG_Y(f, FIG_REF_C), r = GAUGE_R * f->k, w = FIG_STROKE_RING * f->k;
-        fig_gfx_arc(cx, cy, r, w, GAUGE_0, GAUGE_0 + GAUGE_SWEEP, th->track, ga);
-        if (v > 0) fig_gfx_arc(cx, cy, r, w, GAUGE_0, GAUGE_0 + GAUGE_SWEEP * v, metric(p).c, ga);
-    }
-    fig_page_indicator(f, a, NPAGES, pg.value);
+    if (!allowed()) fig__hp_off(f, a, FIG_ICON_STEPS);
+    else if (P) fig__hp_draw(P, f, a);
 }
 
 // ----- the goals: a blind that a tap on the page brings down (the rings and the gauge have the rim, so its button is hidden) -----
@@ -179,46 +193,17 @@ static const fig_top_bar_t *bar(void)
 }
 static void tap(float x, float y)
 {
-    (void)x; (void)y;
-    if (!allowed()) return;
+    if (!P || !allowed()) return;
+    int i = fig__hp_hit(P, x, y);
+    if (i != 0 && i != goalsRow) return;
     fig_sfx(FIG_SFX_CLICK);
     fig_top_bar_open(bar(), 0);
 }
-
-static void go_page(int p) { if (p != page) { page = p; fig_sfx(FIG_SFX_CLICK); } fig_spring_to(&pg, (float)page); }
-static void press(float x, float y, bool down) { if (down) { downX = x; downY = y; } }
-static bool drag(int phase, int axis, float dx, float dy, float v)          // (as Flashlight's pages)
-{
-    (void)dy;
-    if (phase == FIG_DRAG_BEGIN) {
-        if (axis == 1) return false;
-        if ((page == 0 || !allowed()) && dx > 0) { fig_nav_grab(FIG_GRAB_BACK, NULL, downX, downY); return false; }   // right on the first page: back
-        if (!allowed()) return false;
-        dragging = true; pgAtDown = pg.value;
-        return true;
-    }
-    if (!dragging) return false;
-    float p = pgAtDown - dx / FIG_REF_W, last = NPAGES - 1;
-    pg.value = p < 0 ? p * 0.3f : p > last ? last + (p - last) * 0.3f : p;
-    if (phase == FIG_DRAG_END) {
-        dragging = false;
-        int from = (int)roundf(pgAtDown);
-        int to = v < -500 ? from + 1 : v > 500 ? from - 1 : (int)roundf(pg.value);
-        fig_spring_init(&pg, pg.value, FIG_SPRING_WEAR_STANDARD_FAST_SPATIAL, 0.001f);
-        go_page(to < 0 ? 0 : to > last ? (int)last : to);
-    }
-    return true;
-}
-static bool rotary(int n)
-{
-    int to = page + (n > 0 ? 1 : -1);
-    if (!allowed() || to < 0 || to >= NPAGES) return false;
-    go_page(to);
-    return true;
-}
+static void press(float x, float y, bool down) { if (P) fig_list_press(&P->L, x, y, down); }
+static bool drag(int p, int axis, float dx, float dy, float v) { (void)dx; (void)v; return P && allowed() && fig_list_drag(&P->L, p, axis, dy); }
 
 static const fig_screen_t MAIN = { .name = "activity", .app = &ACTIVITY_APP, .enter = enter, .step = step, .draw = draw,
-                                   .press = press, .tap = tap, .top_bar = bar, .drag = drag, .rotary = rotary, .swipe = FIG_SWIPE_CONTENT };
+                                   .press = press, .tap = tap, .top_bar = bar, .drag = drag };
 
 static void on_open(void)
 {
@@ -264,8 +249,8 @@ static bool dist_get(fig_comp_type_t type, fig_comp_data_t *d)
     snprintf(d->desc, sizeof d->desc, "%s km", d->text);
     return true;
 }
-static void open_steps(void) { page = STEPS; on_open(); }                   // (the distance is on its page)
-static void open_kcal(void) { page = KCAL; on_open(); }
+static void open_steps(void) { from = STEPS; on_open(); }                   // (the distance is on its page)
+static void open_kcal(void) { from = KCAL; on_open(); }
 
 // ----- Wear OS Activity Live Tile (stack only, 0 B .bss) -----
 static void activity_tile_draw(const fig_xf_t *f, float a)
@@ -282,8 +267,7 @@ static void activity_tile_draw(const fig_xf_t *f, float a)
 
     float cx = FIG_X(f, FIG_REF_C), cy = FIG_Y(f, 200.0f);
     float r = 82.0f * f->k, w = 11.0f * f->k;
-    fig_gfx_arc(cx, cy, r, w, 0, 2 * FIG_PI, fig_color_dim(th->vivid, FIG_RING_TRACK), a);
-    if (frac > 0.0f) fig_gfx_arc(cx, cy, r, w, -FIG_PI / 2, -FIG_PI / 2 + 2 * FIG_PI * frac, th->vivid, a);
+    gauge(cx, cy, r, w, -FIG_PI / 2, 2 * FIG_PI, frac, fig_color_dim(th->vivid, FIG_RING_TRACK), th->vivid, a);
 
     char num[16], goal_s[16], sub[40], p1[24], p2[24];
     fig_icon(f, FIG_ICON_STEPS, FIG_REF_C, 156.0f, 30.0f, th->vivid, a);
@@ -324,5 +308,5 @@ static const fig_comp_provider_t *const ACTIVITY_COMPS[] = { &C_STEPS, &C_DIST, 
 extern const fig_app_icon_t ACTIVITY_ICON;     // activity_icon.c (tools/gen-app-icons.py, design/round-shell/icons/activity.svg)
 const fig_app_t ACTIVITY_APP = {
     .id = "activity", .name = "Activity", .icon = FIG_ICON_STEPS, .icon_image = &ACTIVITY_ICON, .seed = 0xF3AE07,
-    .needs = FIG_HW_HEALTH, .on_open = on_open, .tile = &ACTIVITY_TILE, .complications = ACTIVITY_COMPS,
+    .needs = FIG_HW_HEALTH, .on_frame = on_frame, .on_open = on_open, .tile = &ACTIVITY_TILE, .complications = ACTIVITY_COMPS,
 };

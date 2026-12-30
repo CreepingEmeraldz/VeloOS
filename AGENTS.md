@@ -184,12 +184,12 @@ together (`--seed 0xRRGGBB` sets both when the app is made).
 
 Reference apps:
 
-- `apps/timer/timer.c` shows the clock tools. Timer, Stopwatch and Alarm are three pages of one screen, with round
+- `apps/timer/timer.c` shows the clock tools. Timer and Stopwatch are two pages of one screen, with round
   buttons. The Timer's presets sit on the carousel, centred on the glass. The middle circle sets the timer, and it runs
   on the Timer page. Custom, the last circle, is the dot dial. The user lets go on a length, and the timer runs for that length.
-  The Alarm page sets the alarm on the twin wheels, with its repeat in the status line. A tap on that line opens the top
-  bar's blind from a hidden capsule, so TimeText stays centred. The app sets `fig_wake_at` for whichever comes first,
-  and has two complication providers and a tile.
+  The app sets `fig_wake_at` for its end, and has two complication providers and a tile.
+- `apps/alarm` is the alarms, as many as needed: a list with a switch a row, the twin wheels for a time, the days, the
+  ringing screen (Stop, Snooze), kept in the store, rung with the screen off (`fig_wake_at`).
 - The template, `tools/figos/template/__name__.c`, has two screens, a list, dialogs, springs and a notification.
 - The apps in this table:
 
@@ -205,8 +205,10 @@ Reference apps:
 | `apps/lamp` | the CrowPanel's own (`.needs = FIG_HW_LEDS`): the knob as the main input (`.rotary`: round a ring of hues on the rim, a level, an effect), the knob's hold for the next mode, `fig_leds_lamp` (a light the OS keeps and animates with the screen off), state in the settings |
 | `apps/orbit` | a game for a dial and a tap: a paddle turned round the rim by the knob (`.rotary`, `fig_rotary_raw`); without a knob and with an IMU the board is the dial (the paddle fixed at the bottom, the playfield turned by gravity's angle and the gyro); else a finger dragged round the rim, a tap to slow time, the balls as the screen's moving part (`.draw_moving`: only their boxes sent), an attract mode that plays itself before a round, the paddle on the LEDs as an arc of light (`fig_leds_arc`), a gem's pulse and a lost ball's red one (`fig_leds_flash`) |
 | `apps/heart` | the live heart rate (`fig_hr_*`), held only while its screen shows; the day's range by hour; health data turned off in Settings as a state; the last reading as a complication (`hr_last`, the sensor off) in its app shortcut's place (`heart.app`) |
-| `apps/activity` | the day's records (`fig_health_today`): the rings (calories, exercise, stand, as the stock's) and a page each for Steps, Calories, Exercise and Stand, its goal's gauge round the rim and the day by hour; the knob pages; steps, distance and calories as complications, each opening its page |
-| `apps/stress`, `apps/oxygen` | a measurement the user starts (`fig_measure_*`): an EdgeButton that is Measure or Stop, the loading indicator while it runs, off the wrist and no answer as their own words, stopped when the screen goes; the last value and the day by hour (`stress_last`, `spo2_last`), and as a complication |
+| `apps/activity` | the day's records (`fig_health_today`): the rings (calories, exercise, stand, as the stock's), and scrolled, a card each for Steps, Calories, Exercise and Stand, the week and the goals; steps, distance and calories as complications, each opening its card |
+| `apps/stress`, `apps/oxygen` | a measurement the user starts (`fig_measure_*`): an EdgeButton that is Measure or Stop, the loading indicator while it runs, off the wrist and no answer as their own words, stopped when the screen goes; the last value, and scrolled, the day by hour, the week and what the numbers mean (`ui/health_page.h`: every health app's page of cards; `fig_health_past`: the last seven days), and as a complication |
+| `apps/calendar`, `apps/gemini`, `apps/media` (Media and Music), `apps/camera`, `apps/dialer`, `apps/shop` | what the phone gives through IDK Companion (`core/companion.h`, docs/r1-extensions.md; the CMF Watch Pro 2 only): each state of the link as a screen, answers that come later, pictures (`cp_pic`) asked for while their screen shows and given back after; all of a screen's memory taken on enter and freed once it left the stack |
+| `apps/memo` | Notes on the CMF Watch Pro 2: an optional app (`fig_app_t.optional`), got from the watch's Store |
 | `apps/weather` | the HTTPS client and the place: a JSON API, refresh and backoff, stale data shown as "--" (`valid_until`), a scenario that plays the network (`http reply`), a tile, a complication; one reading and a forecast row (calm, no ring); the top bar: the place as its one button, no clock; its blind: the places, then Settings (a switch, an action, a fact) |
 
 ## The API
@@ -331,6 +333,9 @@ countdown) and `stopwatch.time` (a count-up), the OS's `sys.battery` and `sys.da
   handle does nothing; progress is kept in ½° steps).
 - **Hero** (`fig_face_hero_t`: `draw(f, a, x, y, w, h)` inside its clipped 196 × 146 box, `caption(&tint)`,
   `animating()`; a still hero is drawn once: say `fig_comp_changed("<app>.hero")` when its look changes).
+- **The picker** (the face held): the faces side by side; one thrown up is taken out of it (setting `faces.off`), "Add" puts
+  it back; Edit goes through the face's style (`STYLES` in `sys/face.c`), its colours and its slots. IDK Companion does the
+  same from the phone (`R1B`).
 - **A watch face of the app's**: `.face_draw = draw` (`bool draw(const fig_xf_t *f, float a)`, the whole glass): in the
   picker beside the OS's faces; swipes, the long press, the unread dot and the ongoing chip stay the OS's
   (design/os/face-model.md §9). Its always-on version: `.face_aod`, the same signature. A ring that moves at every frame:
@@ -464,9 +469,9 @@ footer of its content), as the blind of its top bar's button: `static const fig_
 
 ### Tiles (`fig_tile_t`)
 
-A swipe left on the face pages through the tiles (one per app that has one, in the order apps register). A tile held
-0.5 s (not on its button) lists the apps the launcher lists, and the one picked takes that page (setting `tile.N`, N
-from 0, the first 8 pages): its tile, or, with none, its icon, which a tap opens. The OS draws
+A swipe left on the face pages through the tiles (one per app that has one, in the order apps register, but those with
+`.extra`: offered, not standing there from the start). A tile held 0.5 s (not on its button) opens the tile editor: the
+tiles as cards side by side, moved, taken out (thrown up), and "Add a tile" at the end. The OS draws
 Wear's primary tile layout around yours: the title slot (your icon and the title, under TimeText) and the bottom
 EdgeButton (Small); you draw the main slot (y 110…340) in your colours.
 
@@ -642,6 +647,7 @@ fig_vibrate(40, 0.5f);                    // one buzz (≤ 2 s); a pattern is th
 
 - The watch's speaker and mic are the usual ones: `fig_sfx` plays (the click and the armed tick stay the motor's),
   `fig_mic_*` records (`FIG_HW_SPEAKER`, `FIG_HW_MIC`), as on any board.
+- The last seven days: `fig_health_past(&APP, out)`, `FIG_HEALTH_PAST` of them, today last (a `.day` of 0: no record).
 - What the system measures by itself, its limits and goals (`fig_health_setting`, `fig_health_set`: heart rate every 5
   minutes, high and low limits, goals, bedtime …) are one set of values for all apps; −1: this board can't. The system
   watches them and notifies. `ui/health_menu.h` has the rows the health apps' Settings share; `fig_health_zone(bpm)` the zones.
@@ -1255,12 +1261,13 @@ supports them, `bin/figos dev --target board`.
 | `battery N [charging]`, `tilt G`, `accel X Y Z`, `shake`, `seed N` | the board's inputs |
 | `ambient on\|off` (host) | an always-on display: the screen off, the panel lit, the face drawn once a minute |
 | `aod 0\|1\|2` (host) | the watch's always-on setting: off, all day, smart (`tools/host/scenarios/p13-aod-faces.scn`) |
-| `companion on\|off\|deaf`, `companion playing\|paused TITLE\|ARTIST [POS DUR]`, `companion nothing\|noaccess`, `companion queue N\|none\|drop`, `companion gemini HEARD\|ANSWER`, `companion gemini error 1…4`, `companion write WORDS`, `companion weather TEMP WMO CITY\|off\|error E`, `companion camera ok\|touch\|denied\|off`, `companion store N\|off\|error E`, `companion get ok\|error E`, `companion update none\|VERSION\|NOTES`, `companion update error E`, `companion reply ok\|fail`, `companion call ok\|denied\|fail`, `companion sos call\|alarm\|dial\|fail`, `expect companion WORDS` (host) | the phone with IDK Companion (docs/r1-extensions.md; `tools/host/src/companion_host.c`): its link (deaf: nothing answers), its player and queue, what Gemini answers, what becomes of a reply, a call, an SOS; and what it was asked |
+| `companion on\|off\|deaf`, `companion playing\|paused TITLE\|ARTIST [POS DUR]`, `companion nothing\|noaccess`, `companion queue N\|none\|drop`, `companion gemini HEARD\|ANSWER`, `companion gemini error 1…4`, `companion write WORDS`, `companion weather TEMP WMO CITY\|off\|error E`, `companion wallpaper NAME\|bad\|none`, `companion calendar N\|denied\|off`, `companion found N\|error E`, `companion player NAME`, `companion handsfree on\|off` (the watch can call by itself: `board_call`), `companion camera ok\|touch\|denied\|off`, `companion store N\|off\|error E`, `companion get ok\|error E`, `companion update none\|VERSION\|NOTES`, `companion update error E`, `companion reply ok\|fail`, `companion call ok\|denied\|fail`, `companion sos call\|alarm\|dial\|fail`, `expect companion WORDS` (host) | the phone with IDK Companion (docs/r1-extensions.md; `tools/host/src/companion_host.c`): its link (deaf: nothing answers), its player and queue, what Gemini answers, what becomes of a reply, a call, an SOS; and what it was asked |
 | `knob +N\|-N [S]`, `knob press\|hold [S]\|down\|up` (host) | a board with a knob (the CrowPanel): N detents over S s / its press (the top button); the window: wheel or `[` `]` turn it, `\` or Enter press it |
 | `leds`, `leds on\|off`, `expect leds lit N\|dark` (host) | a board with LEDs: what they were sent (`ok leds RRGGBB …`, as the board's console) / shots also as `NAME.leds.png` (the LEDs glowing round the glass at their places; the contact sheet and films too; on by default, `--no-leds` from the start) / how many are lit now; the window shows them always |
 | `alloc fail internal\|psram\|any N` (host) | the next N allocations from that pool return NULL, as when the board's memory runs out |
 | `face md\|bd\|co\|cd\|picker\|edit\|leave\|reload\|app ID\|off` | a face at once, the picker, the editor; an app as the face, or a face again (board too) |
 | `console faces` | the faces the picker offers, by the words `face` takes, and the one shown (`@FACE app dial "Dial", on`): FMC Companion's list |
+| `console have ID on\|off` | an optional app got from the Store, or removed (board too: `have ID on`) |
 | `perm ID mic\|health\|location on\|off` (host) | the app's switch in Settings › Apps |
 | `set KEY VALUE`, `set APP/KEY VALUE`, `console CMD ARGS` (host) | a system setting, or an app's (`-`: empty); an app's console command (`console timer 600 272 run`, `console stopwatch 95 run`) |
 | `info`, `log N`, `budgets` (dev only) | the screen on top, the last log lines, the budgets so far |

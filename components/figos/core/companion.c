@@ -1,5 +1,7 @@
 // IDK Companion's messages (companion.h, docs/r1-extensions.md). The state is one block in PSRAM, made at the first use.
 #include "companion.h"
+#include "figos.h"
+#include "../sys/face.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -7,8 +9,11 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "fig_err.h"
+#include "jpeg.h"
+#include "voice_clip.h"
 
 double fig_now(void);
+bool fig__wall_set(const uint8_t *jpeg, int n);      // sys/wall.c
 
 __attribute__((weak)) bool board_companion_link(void) { return false; }
 __attribute__((weak)) int board_companion_recv(void *buf, int cap) { (void)buf; (void)cap; return 0; }
@@ -25,6 +30,12 @@ __attribute__((weak)) int board_companion_recv(void *buf, int cap) { (void)buf; 
 
 typedef struct { uint8_t n, b[MSG]; } tx_t;
 typedef struct { cp_state_t state; cp_err_t err; double until; } req_t;
+#define PICS 48
+#define PIC_PART 117                     // a picture's bytes in one message
+#define PIC_BYTES (48 * 1024)            // its JPEG, at most
+#define PIC_SIDE 400
+#define PIC_AGAIN_S 15                   // asked for again: a part was lost, or the phone has none
+typedef struct { uint8_t kind, id, asked; uint16_t w, h; uint16_t *px; uint32_t v; double at; } pic_t;
 
 static struct {
     tx_t tx[TXN];
@@ -32,7 +43,7 @@ static struct {
     double linkAt;                       // when the link was last there
     bool linked;
     // the clip on its way (one)
-    uint8_t *clip;
+    voice_clip_t *clip;
     size_t clipN, clipAt;
     uint16_t seq;
     uint8_t again;                       // sent again after the phone missed a part
@@ -44,13 +55,30 @@ static struct {
     req_t ask;
     uint32_t askV;
     int heardN, answerN, part;
+    bool typed;                          // asked in words: what was asked is known here
     char heard[256], answer[CP_ANSWER_MAX];
     // the player
     bool heardOf;                        // it said something since the link came
     uint8_t noAccess;
     cp_media_t m;
     double posAt, askedAt, queueAskedAt;
-    uint8_t queueHave, queueTotal, queueTries;
+    uint32_t queueHave;
+    uint8_t queueTotal, queueTries;
+    req_t find;
+    cp_item_t found[CP_FOUND_MAX];
+    uint16_t foundHave;
+    uint8_t foundN;
+    // pictures: those here, and the one coming
+    pic_t *pic;
+    int picN;
+    uint32_t picV;
+    uint8_t *jpg, jpgKind, jpgId, jpgSeq, jpgGot[PIC_BYTES / PIC_PART / 8 + 1];
+    int jpgLen, jpgLeft;
+    // the calendar
+    req_t cal;
+    cp_event_t *ev;
+    int evN, evIn, evTotal;
+    uint32_t evV;
     cp_item_t q[CP_QUEUE_MAX], qIn[CP_QUEUE_MAX];
     // calls
     req_t dial;
@@ -69,9 +97,6 @@ static struct {
     double wxAskedAt;
     // the phone's camera: the picture shown and the one coming, made while it's open
     cp_cam_t cam;
-    uint16_t *camPx, *camIn;
-    int camW, camH;                      // of the one coming
-    uint8_t camFrame;
     double camAliveAt;
     // the store
     req_t store, get;
@@ -80,6 +105,9 @@ static struct {
     uint32_t shelfV, shelfHave;
     char getId[16];
     int getPct;
+    req_t more;
+    char *moreText;                      // STORE_TEXT
+    int moreN, morePart, shots;
     // the firmware
     cp_update_t up;
 } *S;
@@ -180,44 +208,8 @@ static void fail(req_t *r, cp_err_t e) { r->state = CP_FAILED; r->err = e; }
 static void done(req_t *r) { r->state = CP_DONE; r->err = CP_OK; }
 static cp_err_t err_of(int rc) { return rc == FIG_ERR_OFFLINE ? CP_ERR_OFFLINE : rc == FIG_ERR_NO_MEM ? CP_ERR_MEMORY : CP_ERR_REFUSED; }
 
-// ----- a clip: 16 kHz → 8 kHz (each sample with its neighbours, so what is over 4 kHz doesn't fold into the voice) →
-// IMA ADPCM, 4 KB a second, the low nibble first. ponytail: made in one go as the recording ends (a 20 s clip: tens of
-// ms on the watch); made while it records if that frame ever shows -----
-static const int16_t IMA_STEP[89] = {
-    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
-    130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166,
-    1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845,
-    8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
-};
-static uint8_t ima(int s, int *pred, int *idx)
-{
-    static const int8_t IDX[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
-    int step = IMA_STEP[*idx], diff = s - *pred, code = 0, delta = step >> 3;
-    if (diff < 0) { code = 8; diff = -diff; }
-    for (int bit = 4; bit; bit >>= 1, step >>= 1) if (diff >= step) { code |= bit; diff -= step; delta += step; }
-    *pred += code & 8 ? -delta : delta;
-    *pred = *pred > 32767 ? 32767 : *pred < -32768 ? -32768 : *pred;
-    *idx += IDX[code & 7];
-    *idx = *idx < 0 ? 0 : *idx > 88 ? 88 : *idx;
-    return (uint8_t)code;
-}
-static uint8_t *encode(const int16_t *pcm, size_t n, size_t *out)
-{
-    size_t n8 = n / 2 & ~(size_t)1;
-    uint8_t *b = n8 ? heap_caps_malloc(n8 / 2, MALLOC_CAP_SPIRAM) : NULL;
-    if (!b) return NULL;
-    int pred = 0, idx = 0;
-    for (size_t i = 0; i < n8; i++) {
-        size_t k = i * 2;
-        int s = ((k ? pcm[k - 1] : pcm[0]) + 2 * pcm[k] + pcm[k + 1]) / 4;
-        uint8_t c = ima(s, &pred, &idx);
-        if (i & 1) b[i / 2] |= (uint8_t)(c << 4); else b[i / 2] = c;
-    }
-    *out = n8 / 2;
-    return b;
-}
-
-static void clip_free(void) { heap_caps_free(S->clip); S->clip = NULL; S->clipN = S->clipAt = 0; }
+// ----- a clip (voice_clip.c), sent part by part -----
+static void clip_free(void) { vc_free(S->clip); S->clip = NULL; S->clipN = S->clipAt = 0; }
 
 static void put32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
 static uint32_t get32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -237,7 +229,7 @@ static void pump_clip(double t)
         put32(m + 4, S->key);
         m[8] = (uint8_t)S->seq; m[9] = (uint8_t)(S->seq >> 8);
         if (first) { m[10] = 8000 & 0xFF; m[11] = 8000 >> 8; }
-        memcpy(m + h, S->clip + S->clipAt, k);
+        vc_read(S->clip, S->clipAt, m + h, k);
         if (tx_raw(m, h + (int)k) != FIG_OK) return;
         S->clipAt += k; S->seq++;
         if (S->clipAt == S->clipN) {     // all of it gone: kept until the phone says it has it
@@ -268,18 +260,18 @@ static void tell_note(uint32_t key)
     cp_send(m, 8 + a + b);
 }
 
-int cp_reply_voice(uint32_t key, const int16_t *pcm, size_t n)
+int cp_reply_voice(uint32_t key, voice_clip_t *c)
 {
-    if (!st()) return FIG_ERR_NO_MEM;
-    if (!pcm || n < 2) return FIG_ERR_ARG;
+    if (!st()) { vc_free(c); return FIG_ERR_NO_MEM; }
+    if (!c || !c->bytes) { vc_free(c); return FIG_ERR_ARG; }
     clip_free();
     S->key = key;
     req_t *r = clip_req();
     *r = (req_t){ .state = CP_SENDING };
+    S->typed = false;
     if (asks(key)) { S->heardN = S->answerN = S->part = 0; S->heard[0] = S->answer[0] = 0; S->askV++; }
-    if (!cp_on()) { fail(r, CP_ERR_OFFLINE); return FIG_ERR_OFFLINE; }
-    S->clip = encode(pcm, n, &S->clipN);
-    if (!S->clip) { fail(r, CP_ERR_MEMORY); return FIG_ERR_NO_MEM; }
+    if (!cp_on()) { vc_free(c); fail(r, CP_ERR_OFFLINE); return FIG_ERR_OFFLINE; }
+    S->clip = c; S->clipN = c->bytes;
     S->seq = 0; S->again = 0;
     tell_note(key);
     if (pump_tx()) pump_clip(fig_now());
@@ -318,6 +310,8 @@ void cp_reply_cancel(void)
 
 // ----- Gemini -----
 
+static void append(char *to, int cap, int *n, const uint8_t *s, int k);
+
 void cp_ask(cp_ask_t *o)
 {
     memset(o, 0, sizeof *o);
@@ -326,6 +320,24 @@ void cp_ask(cp_ask_t *o)
     o->state = S->ask.state; o->err = S->ask.err; o->version = S->askV;
     o->progress = S->clipN && asks(S->key) ? (float)S->clipAt / S->clipN : 0;
     o->heard = S->heard; o->answer = S->answer;
+}
+int cp_ask_text(const char *s)
+{
+    if (!st()) return FIG_ERR_NO_MEM;
+    uint8_t m[MSG] = { 'R', '1', 'G', 4 };
+    size_t n = s ? strlen(s) : 0;
+    if (!n) return FIG_ERR_ARG;
+    if (n > MSG - 4) { n = MSG - 4; while (n && ((uint8_t)s[n] & 0xC0) == 0x80) n--; }
+    memcpy(m + 4, s, n);
+    clip_free();
+    S->key = CP_ASK;
+    S->heardN = S->answerN = S->part = 0; S->heard[0] = S->answer[0] = 0; S->askV++;
+    append(S->heard, sizeof S->heard, &S->heardN, m + 4, (int)n);
+    S->typed = true;
+    int rc = cp_send(m, 4 + (int)n);
+    S->ask = (req_t){ .state = CP_WORKING, .until = fig_now() + ASK_S };
+    if (rc != FIG_OK) fail(&S->ask, err_of(rc));
+    return rc;
 }
 void cp_ask_cancel(void)
 {
@@ -353,7 +365,7 @@ static void on_gemini(const uint8_t *m, int n)           // m: after "R1G"
         if (n < 2) return;
         clip_free();                                     // (it has the clip)
         S->ask.state = CP_WORKING;
-        append(S->heard, sizeof S->heard, &S->heardN, m + 2, n - 2);
+        if (!S->typed) append(S->heard, sizeof S->heard, &S->heardN, m + 2, n - 2);
         break;
     case 0x21:                                           // the answer: part, flags (bit 0: the last), text
         if (n < 3) return;
@@ -410,7 +422,7 @@ static void on_media(const uint8_t *m, int n)            // m: after "R1M"
         fig_media_t f = { .available = true, .playing = m[1] != 0 };
         pair(m + 2, n - 2, f.title, sizeof f.title, f.artist, sizeof f.artist);
         S->noAccess = 0;
-        if (strcmp(f.title, M->now.title) || strcmp(f.artist, M->now.artist)) { M->pos_s = M->dur_s = 0; S->posAt = fig_now(); }
+        if (strcmp(f.title, M->now.title) || strcmp(f.artist, M->now.artist)) { M->pos_s = M->dur_s = 0; S->posAt = fig_now(); cp_pic_drop(CP_PIC_COVER); }
         else if (f.playing != M->now.playing) { M->pos_s = pos_now(); S->posAt = fig_now(); }
         if (memcmp(&f, &M->now, sizeof f)) { M->now = f; M->version++; }
     } else if (m[0] == 0x11 && n >= 3) {                 // an item of the queue: which, how many, "title|artist"
@@ -420,9 +432,9 @@ static void on_media(const uint8_t *m, int n)            // m: after "R1M"
         if (i >= total) return;
         if (i == 0 || total != S->queueTotal) { S->queueHave = 0; S->queueTotal = (uint8_t)total; }
         pair(m + 3, n - 3, S->qIn[i].title, sizeof S->qIn[i].title, S->qIn[i].artist, sizeof S->qIn[i].artist);
-        S->queueHave |= (uint8_t)(1u << i);
-        if (S->queueHave != (uint8_t)((1u << total) - 1)) { S->queueAskedAt = fig_now(); return; }     // (the rest is asked for again if it doesn't come)
-        if (memcmp(S->q, S->qIn, (size_t)total * sizeof S->q[0]) || M->queue_n != total) M->version++;
+        S->queueHave |= 1u << i;
+        if (S->queueHave != (1u << total) - 1) { S->queueAskedAt = fig_now(); return; }     // (the rest is asked for again if it doesn't come)
+        if (memcmp(S->q, S->qIn, (size_t)total * sizeof S->q[0]) || M->queue_n != total) { M->version++; cp_pic_drop(CP_PIC_QUEUE); }
         memcpy(S->q, S->qIn, sizeof S->q);               // shown whole, never half a list
         queue_state(CP_QUEUE_ON, total);
     } else if (m[0] == 0x12 && n >= 2) {                 // 0 nothing plays, 1 no access to the players, 2 this player shares no queue
@@ -436,7 +448,187 @@ static void on_media(const uint8_t *m, int n)            // m: after "R1M"
         if (dur != M->dur_s || vol != M->volume) M->version++;
         M->pos_s = m[1] | m[2] << 8; S->posAt = fig_now();
         M->dur_s = dur; M->volume = vol;
+    } else if (m[0] == 0x14 && n >= 3 && open_req(&S->find)) {      // a song found: which, how many, "title|artist"
+        int i = m[1], total = m[2] > CP_FOUND_MAX ? CP_FOUND_MAX : m[2];
+        if (!total) { S->foundN = 0; done(&S->find); return; }
+        if (i >= total) return;
+        pair(m + 3, n - 3, S->found[i].title, sizeof S->found[i].title, S->found[i].artist, sizeof S->found[i].artist);
+        S->foundN = (uint8_t)total; S->foundHave |= (uint16_t)(1u << i);
+        if (S->foundHave == (1u << total) - 1) done(&S->find);
+    } else if (m[0] == 0x15) {                           // the player's name
+        char was[sizeof M->player];
+        memcpy(was, M->player, sizeof was);
+        cut(M->player, sizeof M->player, (const char *)m + 1, n - 1);
+        if (strcmp(was, M->player)) M->version++;
+    } else if (m[0] == 0x16 && n >= 2 && open_req(&S->find)) fail(&S->find, m[1] == 1 ? CP_ERR_NO_NET : CP_ERR_SERVER);
+}
+int cp_media_search(const char *s)
+{
+    if (!st()) return FIG_ERR_NO_MEM;
+    uint8_t m[MSG] = { 'R', '1', 'M', 9 };
+    char w[MSG - 4 + 1];
+    cut(w, sizeof w, s, (int)strlen(s));
+    int n = (int)strlen(w);
+    if (!n) return FIG_ERR_ARG;
+    memcpy(m + 4, w, (size_t)n);
+    if (n == 1) m[4 + n++] = ' ';                        // (5 bytes is a button's message)
+    cp_pic_drop(CP_PIC_FOUND);
+    S->foundHave = 0; S->foundN = 0;
+    int rc = cp_send(m, 4 + n);
+    S->find = (req_t){ .state = CP_WORKING, .until = fig_now() + 2 * ANSWER_S };
+    if (rc != FIG_OK) fail(&S->find, err_of(rc));
+    return rc;
+}
+cp_state_t cp_media_found(cp_err_t *err, int *n)
+{
+    if (err) *err = S ? S->find.err : CP_OK;
+    if (n) *n = S && S->find.state == CP_DONE ? S->foundN : 0;
+    return S ? S->find.state : CP_IDLE;
+}
+bool cp_media_found_item(int i, cp_item_t *o)
+{
+    if (!S || i < 0 || i >= S->foundN) return false;
+    *o = S->found[i];
+    return true;
+}
+int cp_media_play_found(int i) { return cp_send((uint8_t[]){ 'R', '1', 'M', 10, (uint8_t)i }, 5); }
+
+// ----- pictures -----
+
+#define PIC_NONE 9                       // pic_t.asked: the phone has no such picture
+#define PIC_WAIT_S 2.5                   // from asking, or its last part, before the next is asked for
+static pic_t *pic_at(int kind, int id, bool make)
+{
+    if (!S->pic && (!make || !(S->pic = heap_caps_calloc(PICS, sizeof *S->pic, MALLOC_CAP_SPIRAM)))) return NULL;
+    for (int i = 0; i < S->picN; i++) if (S->pic[i].kind == kind && S->pic[i].id == id) return &S->pic[i];
+    if (!make || S->picN == PICS) return NULL;
+    pic_t *p = &S->pic[S->picN++];
+    *p = (pic_t){ .kind = (uint8_t)kind, .id = (uint8_t)id };
+    return p;
+}
+/// One picture at a time: the phone's radio takes a second or so for each, and two mixed would both be lost.
+static bool pic_coming(double t)
+{
+    for (int i = 0; i < S->picN; i++) {
+        const pic_t *p = &S->pic[i];
+        if (p->kind != CP_PIC_CAMERA && !p->px && p->asked && p->asked < PIC_NONE && t - p->at < PIC_WAIT_S) return true;
     }
+    return false;
+}
+const uint16_t *cp_pic(cp_pic_kind_t kind, int id, int *w, int *h, uint32_t *version)
+{
+    if (!st()) return NULL;
+    pic_t *p = pic_at(kind, id, true);
+    if (!p) return NULL;
+    double t = fig_now();
+    if (!p->px && p->asked < 3 && (!p->asked || t - p->at > PIC_AGAIN_S) && cp_on() && S->txn < TXN / 2 && !pic_coming(t))   // (a list's icons don't fill the queue the buttons use)
+        if (cp_send((uint8_t[]){ 'R', '1', 'J', 1, (uint8_t)kind, (uint8_t)id }, 6) == FIG_OK) { p->asked++; p->at = t; }
+    if (w) *w = p->w;
+    if (h) *h = p->h;
+    if (version) *version = p->v;
+    return p->px;
+}
+void cp_pic_drop(cp_pic_kind_t kind)
+{
+    if (!S || !S->pic) return;
+    for (int i = S->picN - 1; i >= 0; i--)
+        if (S->pic[i].kind == kind) { heap_caps_free(S->pic[i].px); S->pic[i] = S->pic[--S->picN]; }
+    if (!S->picN) { heap_caps_free(S->pic); S->pic = NULL; }
+    if (S->jpgKind == kind) { heap_caps_free(S->jpg); S->jpg = NULL; S->jpgKind = 0; }
+}
+static bool pic_whole(int kind, int id)                  // all of the JPEG is here
+{
+    if (kind == CP_PIC_WALL) return fig__wall_set(S->jpg, S->jpgLen);
+    int w, h;
+    if (!fig__jpeg_size(S->jpg, (size_t)S->jpgLen, &w, &h) || w > PIC_SIDE || h > PIC_SIDE) return false;
+    pic_t *p = pic_at(kind, id, false);
+    if (!p) return false;                                // (nobody waits for it any more)
+    if (p->w != w || p->h != h || !p->px) {
+        heap_caps_free(p->px);
+        p->px = heap_caps_malloc((size_t)(w * h) * 2, MALLOC_CAP_SPIRAM);
+        p->w = (uint16_t)w; p->h = (uint16_t)h;
+        if (!p->px) { p->w = p->h = 0; return false; }
+    }
+    bool ok = fig__jpeg(S->jpg, (size_t)S->jpgLen, p->px, w, h);
+    p->v = ++S->picV;
+    return ok;
+}
+static void on_picture(const uint8_t *m, int n)          // m: after "R1J": 0x10, kind, id, number, length, where, bytes
+{
+    if (m[0] == 0x14 && m[1] == CP_PIC_WALL) {           // the wallpaper taken away
+        cp_send((uint8_t[]){ 'R', '1', 'J', 0x13, CP_PIC_WALL, 0, fig__wall_set(NULL, 0) }, 7);
+        return;
+    }
+    if (m[0] == 0x11) {                                  // it has none
+        pic_t *p = pic_at(m[1], m[2], false);
+        if (p && !p->px) p->asked = PIC_NONE;
+        return;
+    }
+    if (m[0] != 0x10 || n < 9) return;
+    pic_t *wait = pic_at(m[1], m[2], false);
+    if (wait) wait->at = fig_now();                      // (it is on its way: waited for)
+    int len = m[4] | m[5] << 8, at = m[6] | m[7] << 8, k = n - 8;
+    if (!len || len > PIC_BYTES || at % PIC_PART || at + k > len || (k != PIC_PART && at + k != len)) return;
+    if (!S->jpg || m[1] != S->jpgKind || m[2] != S->jpgId || m[3] != S->jpgSeq || len != S->jpgLen) {
+        heap_caps_free(S->jpg);
+        S->jpg = heap_caps_malloc((size_t)len, MALLOC_CAP_SPIRAM);
+        S->jpgKind = m[1]; S->jpgId = m[2]; S->jpgSeq = m[3]; S->jpgLen = S->jpgLeft = len;
+        memset(S->jpgGot, 0, sizeof S->jpgGot);
+        if (!S->jpg) { S->jpgKind = 0; return; }
+    }
+    int part = at / PIC_PART;
+    if (S->jpgGot[part >> 3] >> (part & 7) & 1) return;
+    S->jpgGot[part >> 3] |= (uint8_t)(1 << (part & 7));
+    memcpy(S->jpg + at, m + 8, (size_t)k);
+    if (S->jpgLeft -= k) return;
+    bool ok = pic_whole(m[1], m[2]);
+    if (m[1] == CP_PIC_WALL) cp_send((uint8_t[]){ 'R', '1', 'J', 0x13, m[1], m[2], ok }, 7);
+    heap_caps_free(S->jpg); S->jpg = NULL; S->jpgKind = 0;
+}
+
+// ----- the calendar -----
+
+int cp_events_ask(int days)
+{
+    if (!st()) return FIG_ERR_NO_MEM;
+    if (!S->ev) S->ev = heap_caps_calloc(CP_EVENTS_MAX, sizeof *S->ev, MALLOC_CAP_SPIRAM);
+    S->cal = (req_t){ .state = CP_WORKING, .until = fig_now() + ANSWER_S };
+    S->evIn = S->evTotal = 0;
+    if (!S->ev) { fail(&S->cal, CP_ERR_MEMORY); return FIG_ERR_NO_MEM; }
+    int rc = cp_send((uint8_t[]){ 'R', '1', 'E', 1, (uint8_t)days }, 5);
+    if (rc != FIG_OK) fail(&S->cal, err_of(rc));
+    S->evV++;
+    return rc;
+}
+cp_state_t cp_events(cp_err_t *err, int *n, uint32_t *version)
+{
+    if (err) *err = S ? S->cal.err : CP_OK;
+    if (n) *n = S ? S->evN : 0;
+    if (version) *version = S ? S->evV : 0;
+    return S ? S->cal.state : CP_IDLE;
+}
+bool cp_event(int i, cp_event_t *o)
+{
+    if (!S || !S->ev || i < 0 || i >= S->evN) return false;
+    *o = S->ev[i];
+    return true;
+}
+static void on_calendar(const uint8_t *m, int n)         // m: after "R1E": events in order, by when they start
+{
+    if (!S->ev || !open_req(&S->cal)) return;
+    if (m[0] == 0x10 && n >= 12) {                       // which, how many, start, end, flags (bit 0: all day; 4…6: hue), "title|place"
+        int total = m[2] > CP_EVENTS_MAX ? CP_EVENTS_MAX : m[2];
+        if (m[1] != S->evIn || m[1] >= total) return;
+        cp_event_t *e = &S->ev[S->evIn++];
+        e->start = get32(m + 3); e->end = get32(m + 7);
+        e->all_day = m[11] & 1; e->hue = m[11] >> 4 & 7;
+        pair(m + 12, n - 12, e->title, sizeof e->title, e->place, sizeof e->place);
+        S->cal.until = fig_now() + ANSWER_S;
+        if (S->evIn == total) { S->evN = total; done(&S->cal); }
+    } else if (m[0] == 0x10 && n >= 3 && !m[2]) { S->evN = 0; done(&S->cal); }
+    else if (m[0] == 0x12 && n >= 2) fail(&S->cal, m[1] == 1 ? CP_ERR_PERMISSION : CP_ERR_REFUSED);
+    else return;
+    S->evV++;
 }
 
 void cp_media(cp_media_t *o)
@@ -580,15 +772,12 @@ static void on_weather(const uint8_t *m, int n)          // m: after "R1P"
 }
 
 // ----- the phone's camera -----
-// A picture comes as 4 × 4 blocks of two RGB565 colours and a bit for each pixel (6 bytes), only the blocks that changed:
-// a scene that stands still costs the link nothing. It is shown once all of it is here.
-#define CAM_MAX 128                      // px a side
+// (what it sees comes as pictures do: CP_PIC_CAMERA)
 #define CAM_ALIVE_S 4                    // the phone is told the watch still looks
 
 static void cam_off(void)
 {
-    heap_caps_free(S->camPx); heap_caps_free(S->camIn);
-    S->camPx = S->camIn = NULL; S->camW = S->camH = 0;
+    cp_pic_drop(CP_PIC_CAMERA);
     S->cam = (cp_cam_t){ 0 };
 }
 int cp_cam_cmd(int cmd, int arg)
@@ -600,6 +789,9 @@ int cp_cam_cmd(int cmd, int arg)
     if (cmd == CP_CAM_OPEN) {
         cam_off();
         S->cam.state = CP_CAM_OPENING;
+        S->cam.zoom = 10;
+        pic_t *p = pic_at(CP_PIC_CAMERA, 0, true);       // (they come by themselves)
+        if (p) p->asked = true;
         S->camAliveAt = fig_now();
         if (rc != FIG_OK) { S->cam.state = CP_CAM_FAILED; S->cam.err = err_of(rc); }
     }
@@ -609,7 +801,7 @@ void cp_cam(cp_cam_t *o)
 {
     if (!S) { memset(o, 0, sizeof *o); return; }
     *o = S->cam;
-    o->px = S->cam.w ? S->camPx : NULL;
+    o->px = o->state != CP_CAM_OFF ? cp_pic(CP_PIC_CAMERA, 0, &o->w, &o->h, &o->frame) : NULL;
 }
 static void on_camera(const uint8_t *m, int n)           // m: after "R1C"
 {
@@ -617,34 +809,12 @@ static void on_camera(const uint8_t *m, int n)           // m: after "R1C"
     if (c->state == CP_CAM_OFF) return;                  // (its screen went)
     if (m[0] == 0x10 && n >= 4) {                        // how it stands: state, a number, flags (bit 0: the front camera)
         cp_cam_state_t was = c->state;
-        c->state = m[1] >= CP_CAM_OPENING && m[1] <= CP_CAM_FAILED ? (cp_cam_state_t)m[1] : CP_CAM_FAILED;
-        c->front = m[3] & 1;
-        c->count = c->state == CP_CAM_COUNTING ? m[2] : 0;
+        c->state = m[1] >= CP_CAM_OPENING && m[1] <= CP_CAM_OWN ? (cp_cam_state_t)m[1] : CP_CAM_FAILED;
+        c->front = m[3] & 1; c->video = m[3] >> 1 & 1; c->lamp = m[3] >> 2 & 1;
+        c->count = c->state == CP_CAM_COUNTING || c->state == CP_CAM_RECORDING ? m[2] | (n > 5 ? m[5] << 8 : 0) : 0;
+        if (n > 4 && m[4]) c->zoom = m[4];
         if (c->state == CP_CAM_TAKEN && was != CP_CAM_TAKEN) c->photos++;
         if (c->state == CP_CAM_FAILED) c->err = m[2] == 1 ? CP_ERR_PERMISSION : CP_ERR_REFUSED;
-    } else if (m[0] == 0x11 && n >= 4) {                 // a picture begins: its number, blocks across and down
-        int w = m[2] * 4, h = m[3] * 4;
-        if (!w || !h || w > CAM_MAX || h > CAM_MAX) return;
-        if (w != S->camW || h != S->camH || !S->camIn) {
-            heap_caps_free(S->camPx); heap_caps_free(S->camIn);
-            S->camPx = heap_caps_calloc((size_t)(w * h), 2, MALLOC_CAP_SPIRAM);
-            S->camIn = heap_caps_calloc((size_t)(w * h), 2, MALLOC_CAP_SPIRAM);
-            if (!S->camPx || !S->camIn) { cam_off(); c->state = CP_CAM_FAILED; c->err = CP_ERR_MEMORY; return; }
-            S->camW = w; S->camH = h; c->w = c->h = 0;
-        }
-        S->camFrame = m[1];
-    } else if (m[0] == 0x12 && n >= 4) {                 // blocks: which picture, where the first one is, 6 bytes each
-        if (!S->camIn || m[1] != S->camFrame) return;
-        int at = m[2] | m[3] << 8, across = S->camW / 4, all = across * (S->camH / 4);
-        for (const uint8_t *b = m + 4; b + 6 <= m + n && at < all; b += 6, at++) {
-            uint16_t lo = (uint16_t)(b[0] | b[1] << 8), hi = (uint16_t)(b[2] | b[3] << 8), bits = (uint16_t)(b[4] | b[5] << 8);
-            uint16_t *p = S->camIn + (at / across * 4) * S->camW + at % across * 4;
-            for (int i = 0; i < 16; i++) p[(i >> 2) * S->camW + (i & 3)] = bits >> i & 1 ? hi : lo;
-        }
-    } else if (m[0] == 0x13 && n >= 2) {                 // … and ends: shown
-        if (!S->camIn || m[1] != S->camFrame) return;
-        memcpy(S->camPx, S->camIn, (size_t)(S->camW * S->camH) * 2);
-        c->w = S->camW; c->h = S->camH; c->frame++;
     }
 }
 
@@ -702,7 +872,33 @@ void cp_store_free(void)
 {
     if (!S) return;
     heap_caps_free(S->shelf); S->shelf = NULL; S->shelfN = 0;
-    S->store = (req_t){ 0 };
+    heap_caps_free(S->moreText); S->moreText = NULL;
+    S->store = S->more = (req_t){ 0 };
+    cp_pic_drop(CP_PIC_ICON); cp_pic_drop(CP_PIC_SHOT);
+}
+#define STORE_TEXT 1200
+int cp_store_about(const char *id)
+{
+    if (!st()) return FIG_ERR_NO_MEM;
+    size_t n = id ? strlen(id) : 0;
+    if (!n || n > 15) return FIG_ERR_ARG;
+    if (!S->moreText) S->moreText = heap_caps_malloc(STORE_TEXT, MALLOC_CAP_SPIRAM);
+    cp_pic_drop(CP_PIC_SHOT);
+    S->more = (req_t){ .state = CP_WORKING, .until = fig_now() + ANSWER_S };
+    S->moreN = S->morePart = S->shots = 0;
+    if (!S->moreText) { fail(&S->more, CP_ERR_MEMORY); return FIG_ERR_NO_MEM; }
+    S->moreText[0] = 0;
+    uint8_t m[4 + 16] = { 'R', '1', 'S', 3 };
+    memcpy(m + 4, id, n);
+    int rc = cp_send(m, 4 + (int)n);
+    if (rc != FIG_OK) fail(&S->more, err_of(rc));
+    return rc;
+}
+cp_state_t cp_store_more(const char **text, int *shots)
+{
+    if (text) *text = S && S->moreText && S->more.state == CP_DONE ? S->moreText : "";
+    if (shots) *shots = S && S->more.state == CP_DONE ? S->shots : 0;
+    return S ? S->more.state : CP_IDLE;
 }
 static cp_err_t phone_err(uint8_t e)                      // 1 no internet, 2 the site, 3 no room here, 4 the battery
 {
@@ -736,6 +932,11 @@ static void on_store(const uint8_t *m, int n)            // m: after "R1S"
                 if (!strcmp(S->shelf[i].id, S->getId)) S->shelf[i].flags = (uint8_t)((S->shelf[i].flags & ~CP_APP_UPDATE) | CP_APP_INSTALLED);
         } else fail(&S->get, phone_err(m[2]));
         S->shelfV++;
+    } else if (m[0] == 0x13 && n >= 3 && S->moreText && open_req(&S->more)) {      // about an app: part, flags (bit 0: the last; 4…7: its pictures), text
+        if (m[1] != (uint8_t)S->morePart) return;
+        S->morePart++; S->shots = m[2] >> 4;
+        append(S->moreText, STORE_TEXT, &S->moreN, m + 3, n - 3);
+        if (m[2] & 1) { done(&S->more); S->shelfV++; }
     } else if (m[0] == 0x12 && n >= 2 && open_req(&S->store)) { fail(&S->store, phone_err(m[1])); S->shelfV++; }
 }
 
@@ -772,6 +973,9 @@ bool cp_msg(const void *msg, int n)
               on_camera(m + 3, n - 3); return true;
     case 'S': on_store(m + 3, n - 3); return true;
     case 'U': on_update(m + 3, n - 3); return true;
+    case 'J': on_picture(m + 3, n - 3); return true;
+    case 'B': fig__face_msg(m + 3, n - 3); return true;   // the watch faces (sys/face.c)
+    case 'E': on_calendar(m + 3, n - 3); return true;
     case 'R':                                             // a reply's: 1 sent, 0 no such notification, 2 it takes no reply
         if (n < 8 || !open_req(&S->reply) || get32(m + 4) != S->key) return true;
         if (m[3] == 1) done(&S->reply); else fail(&S->reply, CP_ERR_REFUSED);
@@ -827,11 +1031,17 @@ void cp_step(void)
             memset(&S->m.now, 0, sizeof S->m.now);
             S->m.pos_s = S->m.dur_s = 0; S->m.volume = -1;
             S->queueAskedAt = 0; queue_state(CP_QUEUE_ASKING, 0);
+            S->m.player[0] = 0;
+            cp_pic_drop(CP_PIC_COVER); cp_pic_drop(CP_PIC_QUEUE);
             if (S->cam.state != CP_CAM_OFF) { cam_off(); S->cam.state = CP_CAM_FAILED; S->cam.err = CP_ERR_OFFLINE; }
             S->up.state = CP_UP_UNKNOWN; S->up.v++;
         }
     }
     timeout(&S->reply, t); timeout(&S->ask, t); timeout(&S->dial, t); timeout(&S->wxReq, t);
+    timeout(&S->find, t); timeout(&S->more, t);
+    cp_state_t cal = S->cal.state;
+    timeout(&S->cal, t);
+    if (cal != S->cal.state) S->evV++;
     cp_state_t shelf = S->store.state, get = S->get.state;
     timeout(&S->store, t); timeout(&S->get, t);
     if (shelf != S->store.state || get != S->get.state) S->shelfV++;
@@ -849,5 +1059,6 @@ void cp_step(void)
         if (S->queueTries++ < 2) { cp_send("R1M\x08\0", 5); S->queueAskedAt = t; }
         else queue_state(CP_QUEUE_UNSHARED, 0);
     }
+    if (on) fig__face_pump(cp_send);
     if (on && pump_tx()) pump_clip(t);
 }

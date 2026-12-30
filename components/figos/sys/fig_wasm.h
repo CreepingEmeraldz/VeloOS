@@ -50,3 +50,4 @@ void fig__wasm_console(const char *a, const char *rest);
 /// (os.c) An app leaves the list (an installed app removed): its screens must be gone already.
 void fig__app_unregister(const struct fig_app *app);
 const struct fig_app *fig__app_any(const char *id);
+bool fig__app_here(const struct fig_app *app);           // registered and started: not turned off, not taken away

@@ -2,12 +2,12 @@
 // IDK Companion on the phone is the only source (core/companion.h): without it the app says so and controls nothing.
 // Its memory is taken when a screen opens and given back when the last one is gone.
 #include "media.h"
+#include "media_int.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-#include "../../components/figos/core/companion.h"
 #include "../../components/figos/ui/phone_ui.h"
 #include "esp_heap_caps.h"
 #include "fig_err.h"
@@ -26,7 +26,8 @@ static const btn_t MAIN_B[NBTN] = {
     { C, 214, PLAY_R, 0 }, { 94, 214, 44, FIG_MEDIA_PREVIOUS }, { 372, 214, 44, FIG_MEDIA_NEXT },
     { 100, 310, 34, FIG_MEDIA_VOLUME_DOWN }, { 366, 310, 34, FIG_MEDIA_VOLUME_UP },
 };
-static const btn_t TILE_B[3] = { { C, 272, 48, 0 }, { 110, 272, 42, FIG_MEDIA_PREVIOUS }, { 356, 272, 42, FIG_MEDIA_NEXT } };
+static const btn_t TILE_B[3] = { { C, 298, 41, 0 }, { 121, 298, 38, FIG_MEDIA_PREVIOUS }, { 345, 298, 38, FIG_MEDIA_NEXT } };
+#define COVER_A 0.42f                    // the cover behind the words: how much of it shows
 
 typedef struct {
     fig_list_t L;
@@ -73,7 +74,7 @@ static void buttons(const fig_xf_t *f, float a, const btn_t *b, int n, bool play
         round_button(f, a, &b[i], i ? IC[i] : playing ? FIG_ICON_PAUSE : FIG_ICON_PLAY, i ? FIG_ICON_SIZE_M : FIG_ICON_SIZE_L, !i, down == i);
 }
 
-static void why_not(const fig_xf_t *f, float a, cp_media_state_t s)
+void media_why_not(const fig_xf_t *f, float a, cp_media_state_t s)
 {
     if (s == CP_MEDIA_OFFLINE) fig__phone_page(f, a, FIG_ICON_SMARTPHONE, cp_err_title(CP_ERR_OFFLINE), cp_err_text(CP_ERR_OFFLINE));
     else if (s == CP_MEDIA_NO_ACCESS) fig__phone_page(f, a, FIG_ICON_LOCK, "Allow it on the phone", "In IDK Companion, turn on notification access");
@@ -93,7 +94,9 @@ static void q_row(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, flo
 {
     (void)L;
     if (i == 0) { fig_list_header(f, a, "Up next", w / 2, 32); return; }
-    fig__phone_row(f, a, w, h, r, pressed, FIG_ICON_MUSIC_NOTE, M->q[i - 1].title, M->q[i - 1].artist);
+    int pw = 0, ph = 0; uint32_t v = 0;  // (asked for as its row comes into view)
+    const uint16_t *px = cp_pic(CP_PIC_QUEUE, i - 1, &pw, &ph, &v);
+    fig__phone_row_pic(f, a, w, h, r, pressed, FIG_ICON_MUSIC_NOTE, px, pw, ph, v, M->q[i - 1].title, M->q[i - 1].artist);
 }
 static void q_build(void)
 {
@@ -130,7 +133,7 @@ static void q_draw(const fig_xf_t *f, float a)
 {
     if (!M) return;
     if (M->L.n > 1) fig_list_draw(&M->L, f, a);
-    else if (M->m.state != CP_MEDIA_ON) why_not(f, a, M->m.state);
+    else if (M->m.state != CP_MEDIA_ON) media_why_not(f, a, M->m.state);
     else if (q_waits()) fig__phone_line(&FIG_TYPE_BODY_LARGE, "Getting the queue", f, C, 296, 330, fig_theme()->onSurfaceVariant, a);
     else if (M->m.queue == CP_QUEUE_UNSHARED) fig__phone_page(f, a, FIG_ICON_LIST, "No queue to show", "This player doesn't share its queue. Skip still works");
     else fig__phone_page(f, a, FIG_ICON_LIST, "Nothing up next", "The queue on your phone is empty");
@@ -145,8 +148,10 @@ static void q_tap(float x, float y)
     int i = M && M->L.n > 1 ? fig_list_hit(&M->L, x, y) : 0;
     if (i > 0 && ask(CP_MEDIA_PLAY_ITEM, i - 1)) fig_nav_back();
 }
-static const fig_screen_t QUEUE = { .name = "media-queue", .app = &MEDIA_APP, .enter = q_enter, .step = q_step, .draw = q_draw,
-                                    .draw_moving = q_moving, .moving_box = q_box, .drag = q_drag, .press = q_press, .tap = q_tap };
+#define QUEUE_SCREEN(n, app_) { .name = n, .app = app_, .enter = q_enter, .step = q_step, .draw = q_draw, \
+                                    .draw_moving = q_moving, .moving_box = q_box, .drag = q_drag, .press = q_press, .tap = q_tap }
+static const fig_screen_t QUEUE = QUEUE_SCREEN("media-queue", &MEDIA_APP);
+const fig_screen_t MUSIC_QUEUE = QUEUE_SCREEN("music-queue", &MUSIC_APP);     // the Music app's own, in its colours
 
 // ----- now playing -----
 
@@ -158,7 +163,10 @@ static void draw(const fig_xf_t *f, float a)
     if (!M) return;
     const fig_theme_t *th = fig_theme();
     const cp_media_t *m = &M->m;
-    if (m->state != CP_MEDIA_ON) { why_not(f, a, m->state); return; }
+    if (m->state != CP_MEDIA_ON) { media_why_not(f, a, m->state); return; }
+    int pw = 0, ph = 0; uint32_t pv = 0;
+    const uint16_t *px = cp_pic(CP_PIC_COVER, 0, &pw, &ph, &pv);
+    if (px) fig__phone_picture(f, a * COVER_A, px, pw, ph, pv);
     fig__phone_line(&FIG_TYPE_TITLE_MEDIUM, m->now.title, f, C, 80, 300, th->onSurface, a);
     fig__phone_line(&FIG_TYPE_BODY_MEDIUM, m->now.artist, f, C, 120, 340, th->onSurfaceVariant, a);
     if (m->dur_s > 0) {
@@ -203,20 +211,23 @@ static const char *edge(int *icon, bool *tonal)
 static void edge_tap(void)
 {
     if (!M) return;
-    if (M->m.state == CP_MEDIA_ON) fig_nav_push(&QUEUE, FIG_ENTER_PUSH);
+    if (M->m.state == CP_MEDIA_ON) fig_nav_push(fig_nav_current() == &MUSIC_NOW ? &MUSIC_QUEUE : &QUEUE, FIG_ENTER_PUSH);
     else cp_media_cmd(FIG_MEDIA_PLAY, 0);
 }
-static const fig_screen_t MAIN = { .name = "media", .app = &MEDIA_APP, .enter = enter, .step = step, .draw = draw,
-                                   .draw_moving = moving, .moving_box = box, .press = press, .tap = tap, .rotary = rotary,
-                                   .edge_action = edge, .edge_tap = edge_tap };
+#define NOW_SCREEN(n, app_) { .name = n, .app = app_, .enter = enter, .step = step, .draw = draw, \
+                                   .draw_moving = moving, .moving_box = box, .press = press, .tap = tap, .rotary = rotary, \
+                                   .edge_action = edge, .edge_tap = edge_tap }
+static const fig_screen_t MAIN = NOW_SCREEN("media", &MEDIA_APP);
+const fig_screen_t MUSIC_NOW = NOW_SCREEN("music-now", &MUSIC_APP);
 
 static void on_open(void) { fig_nav_push(&MAIN, FIG_ENTER_PUSH); }
 static void on_frame(float dt)
 {
     (void)dt;
-    if (!M || fig_nav_on_stack(&MAIN) || fig_nav_on_stack(&QUEUE) || fig_nav_moving()) return;
+    if (!M || fig_nav_on_stack(&MAIN) || fig_nav_on_stack(&QUEUE) || fig_nav_on_stack(&MUSIC_NOW) || fig_nav_on_stack(&MUSIC_QUEUE) || fig_nav_moving()) return;
     heap_caps_free(M);
     M = NULL;
+    cp_pic_drop(CP_PIC_QUEUE);           // (the cover stays while the song does: the tile shows it)
 }
 
 // ----- the tile -----
@@ -226,11 +237,20 @@ static void tile_draw(const fig_xf_t *f, float a)
     const fig_theme_t *th = fig_theme();
     cp_media_t m;
     cp_media(&m);
-    bool on = m.state == CP_MEDIA_ON;
+    const bool on = m.state == CP_MEDIA_ON;
+    if (on) {
+        int pw = 0, ph = 0; uint32_t v = 0;
+        const uint16_t *px = cp_pic(CP_PIC_COVER, 0, &pw, &ph, &v);
+        if (px) fig__phone_image(f, a, px, pw, ph, v, C - 40, 112, 80, 80, FIG_RADIUS_S);
+        else {
+            fig_rrect(f, C - 40, 112, 80, 80, FIG_RADIUS_S, th->surfaceContainerHigh, a);
+            fig_icon(f, FIG_ICON_MUSIC_NOTE, C, 152, FIG_ICON_SIZE_L, th->primary, a);
+        }
+    }
     fig__phone_line(&FIG_TYPE_TITLE_MEDIUM, on ? m.now.title : m.state == CP_MEDIA_OFFLINE ? cp_err_title(CP_ERR_OFFLINE) : "Nothing playing",
-                    f, C, on ? 144 : 200, 370, th->onSurface, a);
-    fig__phone_line(&FIG_TYPE_BODY_MEDIUM, on ? m.now.artist : m.state == CP_MEDIA_OFFLINE ? "Open IDK Companion" : "Start a song on your phone",
-                    f, C, on ? 184 : 242, 380, th->onSurfaceVariant, a);
+                    f, C, on ? 211 : 200, on ? 400 : 370, th->onSurface, a);
+    fig__phone_line(&FIG_TYPE_BODY_MEDIUM, on ? m.now.artist : m.state == CP_MEDIA_OFFLINE ? "Open IDK Companion" : "Play one on your phone",
+                    f, C, 242, on ? 360 : 380, th->onSurfaceVariant, a);
     if (on) buttons(f, a, TILE_B, 3, m.now.playing, -1);
 }
 static void tile_tap(float x, float y)
@@ -240,9 +260,15 @@ static void tile_tap(float x, float y)
     int i = m.state == CP_MEDIA_ON ? hit(TILE_B, 3, x, y) : -1;
     if (!i) play_pause(m.now.playing);
     else if (i > 0) ask(TILE_B[i].cmd, 0);
-    else { fig_sfx(FIG_SFX_CLICK); fig_nav_open_from(C, 160, 110); on_open(); }
+    else { fig_sfx(FIG_SFX_CLICK); fig_nav_open_from(C, 160, 90); on_open(); }
 }
-static const char *tile_button(int *icon) { (void)icon; return "Open"; }
+static const char *tile_button(int *icon)      // (its own three buttons stand there while something plays)
+{
+    (void)icon;
+    cp_media_t m;
+    cp_media(&m);
+    return m.state == CP_MEDIA_ON ? NULL : "Open";
+}
 static const fig_tile_t TILE = { .title = "Media", .draw = tile_draw, .tap = tile_tap, .button = tile_button };
 
 const fig_app_t MEDIA_APP = { .id = "media", .name = "Media", .icon = FIG_ICON_MUSIC_NOTE, .seed = 0x8AD7A7,

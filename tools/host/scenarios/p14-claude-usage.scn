@@ -1,0 +1,27 @@
+# The store's claude-usage (wasm-apps/claude-usage), installed as the phone does: its screens and what a tap does.
+console app file ../../wasm-apps/claude-usage/claude-usage.wasm
+frames 2
+console watch phone on
+open claude-usage
+wait 1.0
+expect screen claude-usage
+expect text Asking your phone
+shot asking
+console app phone 523141010001343220383130302036332033343230303020313230
+wait 0.5
+expect text 42%
+expect text Week 63%
+expect text New in 2 h 15 min
+shot shows
+tap 233 430
+wait 0.3
+console app phone 5231410200035475726e206f6e20697473206b657920696e2053657474696e67732e
+wait 0.5
+expect text update
+shot stale
+tap 233 430
+wait 0.3
+console app phone 523141030001393320363030203738203334323030302030
+wait 0.6
+expect text 93%
+shot high

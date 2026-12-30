@@ -39,6 +39,7 @@ void host_sem_text_layer(const fig_text_layer_t *l, float x, float y, float k, f
 void host_sem_curved(const char *s, float cx, float cy, float r, float px, float a0, float a1, float a);
 void host_sem_target(const char *label, float x0, float y0, float x1, float y1);
 void host_sem_bar(const char *label, float x0, float y0, float x1, float y1, float a);
+void host_sem_mute(bool on);                       // what is drawn from now on is a small picture of a screen: no text, no targets
 int host_sem_part(int part);                        // sem_part_t: what is drawn from now on; returns the part before
 void host_sem_box_push(const char *name, float x0, float y0, float x1, float y1);
 void host_sem_box_pop(void);

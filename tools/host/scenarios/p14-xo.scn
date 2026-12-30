@@ -1,0 +1,18 @@
+# The store's xo (wasm-apps/xo), installed as the phone does: its screens and what a tap does.
+console app file ../../wasm-apps/xo/xo.wasm
+frames 2
+open xo
+wait 1.0
+shot empty
+tap 145 118
+wait 1.2
+tap 321 118
+wait 1.2
+shot play
+tap 233 294
+wait 1.2
+tap 145 206
+wait 1.2
+tap 321 294
+wait 1.2
+shot end

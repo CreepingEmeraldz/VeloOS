@@ -1,5 +1,6 @@
 #include "figos.h"
 #include "activity.h"
+#include "alarm.h"
 #include "dialer.h"
 #include "flashlight.h"
 #include "heart.h"
@@ -15,6 +16,7 @@
 void app_main(void)
 {
     fig_app_register(&TIMER_APP);
+    fig_app_register(&ALARM_APP);
     fig_app_register(&LEVEL_APP);
     fig_app_register(&NOTES_APP);
     fig_app_register(&FLASHLIGHT_APP);
@@ -24,6 +26,7 @@ void app_main(void)
     fig_app_register(&OXYGEN_APP);
     fig_app_register(&SLEEP_APP);
     fig_app_register(&MEDIA_APP);
+    fig_app_register(&MUSIC_APP);
     fig_app_register(&DIALER_APP);
     fig_app_register(&WORKOUT_APP);
     fig_run();

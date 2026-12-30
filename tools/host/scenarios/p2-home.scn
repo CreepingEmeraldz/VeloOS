@@ -88,20 +88,27 @@ wait 1.2
 swipe up
 wait 1.2
 shot tile-up-launcher
-# a tile held: the apps; the one picked takes that page (its icon when it has no tile), and a tap opens it
+# a tile held: the tiles' editor (p13-tiles goes over it); the last page adds one, a tap on a tile goes to it
 press top
 wait 1.5
 swipe left
 wait 1.2
 hold 233 233 0.8
 wait 1.0
-expect screen tile app
+expect screen tile edit
+shot tile-edit
+swipe left
+wait 0.6
+swipe left
+wait 0.6
+swipe left
+wait 1
+expect text Add a tile
+shot tile-add
+tap 233 216
+wait 1
+expect screen tile add
 shot tile-apps
-tap 233 200
-wait 1.0
+press top
+wait 1.5
 expect screen face
-expect setting tile.0 stopwatch
-shot tile-chosen
-tap 233 233
-wait 1.0
-expect app stopwatch

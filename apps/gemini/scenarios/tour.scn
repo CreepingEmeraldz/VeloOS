@@ -1,0 +1,59 @@
+# Gemini: a question from the list, one said, the answers kept and read again with the phone away, and what goes wrong
+companion on
+companion gemini What is the tallest mountain?|Mount Everest, 8,849 metres above the sea.
+open gemini
+wait 1
+expect screen gemini
+expect target Ask Gemini
+shot 01-list
+drag 233 380 233 200 0.3
+wait 1
+shot 02-ideas
+tap 233 305
+wait 0.6
+expect screen assistant
+shot 03-thinking
+wait 5
+expect companion gemini text
+expect text Mount Everest
+shot 04-answer
+swipe back
+wait 1
+expect screen gemini
+expect text Earlier
+shot 05-kept
+companion gemini What is the tallest mountain?|Mount Everest, 8,849 metres above the sea.
+tap 233 180
+wait 0.6
+expect screen assistant
+expect text Listening
+voice 0.6
+wait 1.2
+voice 0
+wait 8
+expect companion voice gemini
+expect text Mount Everest
+shot 06-said
+expect text tallest mountain
+swipe back
+wait 1
+companion off
+wait 7
+drag 233 380 233 200 0.3
+wait 1
+shot 06b-list
+tap 233 300
+wait 1
+expect screen assistant
+expect text Mount Everest
+shot 07-read-again
+swipe back
+wait 1
+drag 233 150 233 400 0.2
+wait 1
+tap 233 180
+wait 1
+expect text Phone not connected
+shot 08-away
+home
+wait 1

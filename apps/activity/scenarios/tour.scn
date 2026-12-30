@@ -1,4 +1,4 @@
-# Activity: the rings, Steps, Calories, Exercise, Stand (a swipe, the knob); every goal met; an empty day; back
+# Activity: the rings, and scrolled the day's cards, the week and the goals; every goal met; an empty day; opened from a slot; back
 console watch health 320 500 52 148 8432 10000 24 30 9 12
 open activity
 wait 1.5
@@ -6,52 +6,43 @@ expect no-dialog
 expect text 320
 expect text 24
 expect text 9
-expect no-text of 500
 shot 01-rings
-swipe left
-wait 1
-expect text 8,432
-expect text of 10,000 steps
-expect text 5.9 km
+swipe up
+wait 1.5
+expect text 8,432 of 10,000
 shot 02-steps
-swipe left
-film 03-paging 12
+swipe up
+wait 1.5
+shot 03-more
+swipe up
+wait 1.5
+shot 04-more
+swipe up
+wait 1.5
+shot 05-more
+swipe up
+wait 1.5
+shot 06-more
+swipe up
+wait 1.5
+swipe up
+wait 1.5
+shot 07-end
+tap 233 355
+wait 1.2
+expect text 10,000 steps
+shot 08-goals
+press top
 wait 1
-expect text 320
-expect text of 500 kcal
-shot 04-calories
-knob -1
+press top
 wait 1
-expect text of 10,000 steps
-knob +1
-wait 1
-expect text of 500 kcal
-knob +1
-wait 1
-expect text of 30 min
-shot 05-exercise
-swipe left
-wait 1
-expect text of 12 h
-shot 06-stand
+expect screen face
 console watch health 1240 500 52 148 23456 10000 95 30 14 12
 wait 6
-expect text 14
-shot 07-stand-over
-swipe right
-wait 1
-swipe right
-wait 1
-expect text 1,240
-shot 08-calories-over
-swipe right
-wait 1
-expect text 23,456
-swipe right
-wait 1
+open activity
+wait 1.5
 expect text 1,240
 expect text 95
-expect no-text of 500
 shot 09-rings-over
 console watch health 0 0 0 0 0 0
 wait 6

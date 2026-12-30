@@ -1,0 +1,17 @@
+# The store's snake (wasm-apps/snake), installed as the phone does: its screens and what a tap does.
+console app file ../../wasm-apps/snake/snake.wasm
+frames 2
+open snake
+wait 1.0
+shot start
+tap 233 430
+wait 1.5
+drag 233 180 233 280 0.15
+wait 1.2
+shot play
+wait 0.3
+drag 280 233 180 233 0.15
+drag 233 280 233 180 0.15
+drag 180 233 280 233 0.15
+wait 2.5
+shot later

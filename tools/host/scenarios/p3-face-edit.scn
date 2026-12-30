@@ -1,6 +1,6 @@
 # Choosing a face and its slots (face-model.md §5.2): a long press on the face shows the picker (faces at 0.6, side by
-# side; Edit is the screen's EdgeButton, the bowl); a swipe pages the faces; Edit opens the editor (the face at 0.86,
-# its slots outlined, its colours as dots: p3-face-colours); a slot opens its provider list (the current one checked, Nothing last); a choice is kept.
+# side; Edit is the screen's EdgeButton, the bowl); a swipe pages the faces; Edit opens the editor (its style, its
+# colour: p3-face-colours, its slots outlined); a slot opens its provider list (the current one checked, Nothing last); a choice is kept.
 battery 82
 console timer 600 272 run
 wait 1
@@ -19,6 +19,12 @@ frames 4
 shot editor-f04
 wait 0.8
 shot editor
+swipe left
+wait 0.8
+swipe left
+wait 0.8
+expect text Tap a slot
+shot editor-slots
 tap 340 296
 wait 1
 shot providers-right
@@ -35,7 +41,7 @@ shot providers-bottom-end
 tap 233 300
 wait 1
 shot editor-bottom-chosen
-tap 233 30
+tap 233 410
 wait 1
 expect no-text Middle slot
 shot face-edited

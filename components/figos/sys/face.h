@@ -1,5 +1,6 @@
 // (the OS's own side of fig_face.h)
 #pragma once
+#include <stdint.h>
 #include "fig_face.h"
 
 /// The progress of the app's ongoing activity (0…1, −1 indeterminate or none): the launcher's ring.
@@ -41,3 +42,6 @@ void fig__face_reload(void);
 /// A product's default provider for a slot ("md", "b": a face's code and a slot's id), tried before the OS's
 /// defaults; NULL: none. The OS's definition is weak and returns NULL: a product defines its own to replace it.
 const char *fig__face_product_default(const char *face, const char *slot);
+/// The faces from the phone (R1B): its message, after the three letters; and each pass, what is still to be told it.
+void fig__face_msg(const uint8_t *m, int n);
+void fig__face_pump(int (*send)(const void *msg, int n));

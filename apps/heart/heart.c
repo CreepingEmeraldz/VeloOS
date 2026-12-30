@@ -1,17 +1,22 @@
-// Heart rate, as the stock's: the live reading, and under it today by hour (each hour's lowest to highest as a bar)
-// with the day's range. The sensor is held only while the screen shows: its LED costs battery (fig_health.h).
+// Heart rate: the live reading, and as it is scrolled today by hour (each hour's lowest to highest as a bar), the day's
+// figures, the zones reached, the last week and what the numbers mean. The sensor is held only while the screen shows: its LED costs battery (fig_health.h).
 #include "heart.h"
 
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
+
 #include "../../components/figos/ui/health_menu.h"
+#include "../../components/figos/ui/health_page.h"
 
 static const fig_screen_t MAIN;
 static bool held;                                           // the sensor, held for MAIN
 static bool have;                                           // a reading came (h)
 static fig_hr_t h;
 static fig_health_day_t day;
+static fig__hp_t *P;                                        // the page, while it is on the stack
+static double builtAt;
 
 static bool allowed(void) { return fig_permission(&HEART_APP, FIG_PERM_HEALTH) == FIG_PERM_ALLOWED; }
 static bool measuring(void) { return allowed() && !(have && (h.bpm || !h.worn)); }
@@ -22,14 +27,19 @@ static void on_frame(float dt)
     bool want = fig_nav_top() == &MAIN && !fig_locked();
     if (want && !held) held = fig_hr_start(&HEART_APP) == FIG_OK;
     if (!want && held) { fig_hr_stop(&HEART_APP); held = false; fig_comp_changed("heart.app"); }
+    if (P && !fig_nav_moving() && !fig_nav_on_stack(&MAIN)) { heap_caps_free(P); P = NULL; }
     fig_screen_keep_on(&HEART_APP, want && have && h.worn && !h.bpm);       // the first reading takes a few seconds
 }
 
+static void build(bool top);
 static void step(float dt)
 {
-    (void)dt;
     have = fig_hr_get(&HEART_APP, &h);
     if (allowed()) fig_health_today(&HEART_APP, &day);                      // (the OS reads the records every 5 s)
+    if (P && allowed()) {
+        if (fig_now() - builtAt >= 5) build(false);
+        fig_list_step(&P->L, dt);
+    }
 }
 
 // ----- its settings: the blind of its top bar -----
@@ -65,43 +75,14 @@ static const fig_top_bar_t *bar(void)
     return allowed() ? &b : NULL;
 }
 
-// ----- today by hour -----
-#define PITCH 11.0f
-#define BAR 8.0f
-#define CH_X (FIG_REF_C - 12 * PITCH)
-#define CH_Y 236.0f                                         // the plot's top and height
-#define CH_H 92.0f
-static void draw_day(const fig_xf_t *f, float a)
+// ----- the page -----
+#define ICON FIG_ICON_SIZE_XL
+#define VALUE_Y 62.0f                                       // the reading's middle, in the hero
+#define HERO_H 196
+static void hero(const fig_xf_t *f, float a, float h0)
 {
+    (void)h0;
     const fig_theme_t *th = fig_theme();
-    float lo = day.hr_min - 5, span = day.hr_max + 5 - lo;
-    for (int i = 0; i < FIG_HEALTH_HOURS; i++) {
-        float x = CH_X + i * PITCH + (PITCH - BAR) / 2;
-        if (!day.hr_hi[i] || !day.hr_max) { fig_rrect(f, x, CH_Y + CH_H - BAR, BAR, BAR, FIG_RADIUS_FULL(BAR), th->surfaceContainerHigh, a); continue; }
-        float y0 = CH_Y + CH_H * (1 - (day.hr_hi[i] - lo) / span), y1 = CH_Y + CH_H * (1 - (day.hr_lo[i] - lo) / span);
-        if (y1 - y0 < BAR) y0 = y1 - BAR;
-        fig_rrect(f, x, y0, BAR, y1 - y0, FIG_RADIUS_FULL(BAR), th->vivid, a);
-    }
-    for (int i = 0; i <= 18; i += 6) {
-        char t[4];
-        snprintf(t, sizeof t, "%d", i);
-        fig_text_mid(&FIG_TYPE_BODY_EXTRA_SMALL, t, f, CH_X + (i + 0.5f) * PITCH, CH_Y + CH_H + 18, th->onSurfaceVariant, a);
-    }
-    char r[32] = "No readings today";
-    if (day.hr_max) snprintf(r, sizeof r, "%d\u2013%d today", day.hr_min, day.hr_max);
-    fig_text_mid(&FIG_TYPE_BODY_MEDIUM, r, f, FIG_REF_C, CH_Y + CH_H + 52, th->onSurface, a);
-}
-
-#define ICON 64.0f
-static void draw(const fig_xf_t *f, float a)
-{
-    const fig_theme_t *th = fig_theme();
-    if (!allowed()) {
-        fig_icon(f, FIG_ICON_HEART, FIG_REF_C, 160, ICON, th->outline, a);
-        fig_text_mid(&FIG_TYPE_TITLE_SMALL, "Health data is off", f, FIG_REF_C, 232, th->onSurface, a);
-        fig_text_mid(&FIG_TYPE_BODY_MEDIUM, "Allow it in Settings \u203A Apps", f, FIG_REF_C, 270, th->onSurfaceVariant, a);
-        return;
-    }
     char b[8] = "--";
     if (have && h.bpm) snprintf(b, sizeof b, "%d", h.bpm);
     bool ok = b[0] != '-';
@@ -110,17 +91,72 @@ static void draw(const fig_xf_t *f, float a)
     if (z) snprintf(unit, sizeof unit, "bpm, %s", FIG_HEALTH_ZONE[z]);
     const fig_text_style_t *st = &FIG_TYPE_NUMERAL_LARGE;
     float w = fig_text_width(st, b), x = FIG_REF_C - (ICON + FIG_SPACE_S + w) / 2;
-    if (!measuring()) fig_icon(f, FIG_ICON_HEART, x + ICON / 2, 118, ICON, ok ? th->vivid : th->outline, a);
-    fig_text_mid(st, b, f, x + ICON + FIG_SPACE_S + w / 2, 118, ok ? th->onSurface : th->onSurfaceVariant, a);
-    fig_text_mid(&FIG_TYPE_TITLE_SMALL, ok ? unit : measuring() ? "Measuring" : "Not on your wrist", f, FIG_REF_C, 188, th->onSurfaceVariant, a);
-    draw_day(f, a);
+    if (!measuring()) fig_icon(f, FIG_ICON_HEART, x + ICON / 2, VALUE_Y, ICON, ok ? th->vivid : th->outline, a);
+    fig_text_mid(st, b, f, x + ICON + FIG_SPACE_S + w / 2, VALUE_Y, ok ? th->onSurface : th->onSurfaceVariant, a);
+    fig_text_mid(&FIG_TYPE_TITLE_SMALL, ok ? unit : measuring() ? "Measuring" : "Not on your wrist", f, FIG_REF_C, 132, th->onSurfaceVariant, a);
 }
-// while it measures: the loading indicator in the heart's place
+static void build(bool top)
+{
+    builtAt = fig_now();
+    fig_health_past_t past[FIG_HEALTH_PAST];
+    fig_health_past(&HEART_APP, past);
+    int16_t lo[FIG_HEALTH_HOURS], hi[FIG_HEALTH_HOURS];
+    char cap[28], v[4][8];
+    fig__hp_begin(P, hero, HERO_H);
+    for (int i = 0; i < FIG_HEALTH_HOURS; i++) { lo[i] = day.hr_lo[i]; hi[i] = day.hr_hi[i]; }
+    if (day.hr_max) snprintf(cap, sizeof cap, "%d\u2013%d bpm", day.hr_min, day.hr_max);
+    else snprintf(cap, sizeof cap, "No readings yet");
+    fig__hp_hours(P, "Today", cap, lo, hi, day.hr_max ? day.hr_min - 5 : 0, day.hr_max ? day.hr_max + 5 : 100, FIG_HP_VIVID);
+    if (day.hr_max) {
+        int rest = fig_health_rest(&day);
+        snprintf(v[0], sizeof v[0], "%d", day.hr_min);
+        snprintf(v[1], sizeof v[1], rest ? "%d" : "--", rest);
+        snprintf(v[2], sizeof v[2], "%d", day.hr_max);
+        fig__hp_figures(P, 3, (const char *const[]){ v[0], v[1], v[2] }, (const char *const[]){ "Lowest", "At rest", "Highest" });
+        int hours[5] = { 0 };
+        for (int i = 0; i < FIG_HEALTH_HOURS; i++) if (day.hr_hi[i]) hours[fig_health_zone(day.hr_hi[i])]++;
+        for (int z = 1; z < 5; z++) snprintf(v[z - 1], sizeof v[z - 1], "%d h", hours[z]);
+        fig__hp_table(P, "Hours that reached", 4, (const char *const[]){ FIG_HEALTH_ZONE[4], FIG_HEALTH_ZONE[3], FIG_HEALTH_ZONE[2], FIG_HEALTH_ZONE[1] },
+                      (const char *const[]){ v[3], v[2], v[1], v[0] });
+    }
+    int least = 0, most = 0, rests = 0, sum = 0;
+    int16_t rest[FIG_HEALTH_PAST];
+    for (int i = 0; i < FIG_HEALTH_PAST; i++) {
+        lo[i] = past[i].hr_lo; hi[i] = past[i].hr_hi; rest[i] = past[i].hr_rest;
+        if (lo[i] && (!least || lo[i] < least)) least = lo[i];
+        if (hi[i] > most) most = hi[i];
+        if (rest[i]) { sum += rest[i]; rests++; }
+    }
+    if (most) snprintf(cap, sizeof cap, "%d\u2013%d bpm", least, most);
+    else snprintf(cap, sizeof cap, "Fills as you wear it");
+    fig__hp_week(P, "Last 7 days", cap, lo, hi, most ? least - 5 : 0, most ? most + 5 : 100, 0, FIG_HP_VIVID);
+    if (rests) {
+        snprintf(cap, sizeof cap, "%d bpm average", sum / rests);
+        fig__hp_week(P, "At rest", cap, NULL, rest, sum / rests - 20, sum / rests + 15, 0, FIG_HP_PRIMARY);
+    }
+    fig__hp_note(P, "At rest is the lowest of your still hours. A lower one usually means a fitter heart. This isn't a medical device");
+    fig__hp_end(P, FIG_LIST_PAD_TOP, top);
+}
+static void enter(void)
+{
+    if (!P) P = heap_caps_calloc(1, sizeof *P, MALLOC_CAP_SPIRAM);
+    if (allowed()) fig_health_today(&HEART_APP, &day);
+    if (P) build(true);
+}
+static void draw(const fig_xf_t *f, float a)
+{
+    if (!allowed()) fig__hp_off(f, a, FIG_ICON_HEART);
+    else if (P) fig__hp_draw(P, f, a);
+}
+static bool drag(int p, int axis, float dx, float dy, float v) { (void)dx; (void)v; return P && allowed() && fig_list_drag(&P->L, p, axis, dy); }
+static void press(float x, float y, bool down) { if (P) fig_list_press(&P->L, x, y, down); }
+// while it measures: the loading indicator in the heart's place, wherever the page has been scrolled to
 static float load_x(void) { return FIG_REF_C - (ICON + FIG_SPACE_S + fig_text_width(&FIG_TYPE_NUMERAL_LARGE, "--")) / 2 + ICON / 2; }
-static void moving(const fig_xf_t *f, float a) { if (measuring()) fig_loading(f, a, load_x(), 118, FIG_LOADING_S, false); }
-static bool box(int b[4]) { return measuring() && fig_loading_box(load_x(), 118, FIG_LOADING_S, b); }
+static bool loading(void) { return measuring() && P && P->hseen; }
+static void moving(const fig_xf_t *f, float a) { (void)f; (void)a; if (loading()) fig_loading(&P->hf, P->ha, load_x(), VALUE_Y, FIG_LOADING_S, false); }
+static bool box(int b[4]) { return loading() && fig_loading_box(FIG_X(&P->hf, load_x()), FIG_Y(&P->hf, VALUE_Y), FIG_LOADING_S, b); }
 
-static const fig_screen_t MAIN = { .name = "heart", .app = &HEART_APP, .step = step, .draw = draw, .draw_moving = moving,
+static const fig_screen_t MAIN = { .name = "heart", .app = &HEART_APP, .enter = enter, .step = step, .draw = draw, .drag = drag, .press = press, .draw_moving = moving,
                                    .moving_box = box, .top_bar = bar };
 
 static void on_open(void)

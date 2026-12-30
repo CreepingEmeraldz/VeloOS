@@ -10,6 +10,9 @@
 void fig__phone_page(const fig_xf_t *f, float a, int icon, const char *title, const char *text);
 /// A row (fig_list's callback hands w, h, r, pressed): icon, title, sub. Arabic words stand at the right.
 void fig__phone_row(const fig_xf_t *f, float a, float w, float h, float r, bool pressed, int icon, const char *title, const char *sub);
+/// The same with a picture in place of the icon (a cover, an app's icon); px NULL: the icon until it comes.
+void fig__phone_row_pic(const fig_xf_t *f, float a, float w, float h, float r, bool pressed, int icon, const uint16_t *px, int pw, int ph, uint32_t version,
+                        const char *title, const char *sub);
 #define FIG_PHONE_ROW_H 104
 /// A second action above the EdgeButton: a tonal button in the middle of the glass, and whether a point is on it.
 void fig__phone_action(const fig_xf_t *f, float a, const char *label, bool pressed);
@@ -18,3 +21,5 @@ bool fig__phone_action_hit(float x, float y);
 void fig__phone_line(const fig_text_style_t *st, const char *s, const fig_xf_t *f, float cx, float y, float max_w, fig_color_t c, float a);
 /// An RGB565 picture over the whole glass (its middle, cut to the circle), smoothed. version: changes with its pixels.
 void fig__phone_picture(const fig_xf_t *f, float a, const uint16_t *px, int w, int h, uint32_t version);
+/// The same in a box of its own, its corners round (r half the side: a disc), its edge smooth.
+void fig__phone_image(const fig_xf_t *f, float a, const uint16_t *px, int w, int h, uint32_t version, float x, float y, float bw, float bh, float r);

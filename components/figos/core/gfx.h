@@ -74,6 +74,9 @@ void gfx__cov_px(uint8_t *p, const uint8_t *cov, int n, uint32_t rgb, int alpha)
 // n pixels of premultiplied R G B A (4 bytes each) over the frame at (x, y), panel px, scaled by alpha (0…256); the same
 // clips as gfx_cov_row (text's colour glyphs)
 void gfx_rgba_row(int x, int y, const uint8_t *px, int n, int alpha);
+/// Where the n opaque pixels (RGB) from x of row y go, for a picture that covers what is under it; NULL: not all of them may be
+/// drawn (a clip, a probe): gfx_rgba_row. The caller calls gfx_touch, as for that.
+uint8_t *gfx_solid_row(int x, int y, int n);
 /// Rows outside [y0, y1) are skipped by gfx_cov_row (so text can be clipped to a scrolling window); (0, FIG_REF_H) resets.
 /// Reference pixels (gfx_cov_clip_get gives back what was asked for).
 void gfx_cov_clip(int y0, int y1);

@@ -19,6 +19,7 @@
 #include "fig_textview.h"
 #include "figos.h"
 #include "phone_ui.h"
+#include "voice_clip.h"
 #include "widgets.h"
 
 #define C FIG_REF_C
@@ -34,12 +35,12 @@
 #define SPOKE_S 0.25f                    // words, by the meter
 #define OVER 0.2f                        // … this much over the room's own level
 
-enum { ASK, REPLY, TEXT };
+enum { ASK, REPLY, TEXT, WORDS };         // WORDS: what was said, written down for an app
 enum { LISTEN, WAIT, ANSWER, WRONG };
 typedef struct {
     uint8_t what, stage;
     uint32_t key;
-    char text[128];                      // the written reply (sent again as it is)
+    char text[128];                      // the written reply, or a question in words (sent again as it is)
     double t0;
     float bars[NBARS], barAt, floor, spoke, quiet;
     int secs;                            // whole seconds listened: the still part redraws once a second
@@ -50,14 +51,25 @@ typedef struct {
 static ui_t *V;
 static fig_screen_t *askS;               // Gemini's screen (its touches are the text view's while an answer shows): made
                                          // once and kept, since nav holds a screen's address while a finger is on it
+static void (*wordsTo)(const char *words);
+static const char *wordsTitle;
 static bool replyOut;                    // a reply on its way without its screen
 static void (*replyBack)(void);          // back to the notification (notify.c)
 
-static const fig_screen_t ASSISTANT, REPLY_VOICE, REPLY_TEXT_OUT;
-extern bool fig__mic_speech_in(const int16_t *pcm, size_t n);
+static const fig_screen_t ASSISTANT, REPLY_VOICE, REPLY_TEXT_OUT, SAY_WORDS;
 extern bool fig_locked(void);
 
-static void mic_off(void) { size_t n; if (V && V->stage == LISTEN && audio_recording()) audio_rec_stop(&n); }
+static char *laterS;                     // words for the screen that asked, once it is there again
+static void (*laterTo)(const char *words);
+void fig__words_later(const char *words, void (*got)(const char *words))
+{
+    heap_caps_free(laterS);
+    laterS = heap_caps_malloc(strlen(words) + 1, MALLOC_CAP_SPIRAM);
+    if (laterS) strcpy(laterS, words);
+    laterTo = got;
+}
+
+static void mic_off(void) { if (V && V->stage == LISTEN && audio_recording()) vc_free(audio_rec_take()); }
 
 static void wrong(cp_err_t e) { V->stage = WRONG; V->err = e; fig_sfx(FIG_SFX_FAILURE); }
 
@@ -74,19 +86,23 @@ static void listen(void)
     memset(V->bars, 0, sizeof V->bars);
 }
 
-static void send_text(void) { cp_reply_text(V->key, V->text); V->stage = WAIT; }
+static void send_text(void)
+{
+    if (V->what == ASK) cp_ask_text(V->text); else cp_reply_text(V->key, V->text);     // (a failure shows in its state)
+    V->stage = WAIT;
+}
 
 static void send_clip(void)
 {
-    size_t n = 0;
-    const int16_t *pcm = audio_rec_stop(&n);
-    if (V->spoke < SPOKE_S && !fig__mic_speech_in(pcm, n)) { wrong(CP_ERR_NO_SPEECH); return; }     // (the meter heard words: a quiet voice goes too)
+    voice_clip_t *c = audio_rec_take();
+    if (!c) { wrong(CP_ERR_MIC); return; }
+    if (V->spoke < SPOKE_S && !vc_speech(c)) { vc_free(c); wrong(CP_ERR_NO_SPEECH); return; }     // (the meter heard words: a quiet voice goes too)
     V->stage = WAIT;
-    cp_reply_voice(V->what == ASK ? CP_ASK : V->key, pcm, n);      // (a failure shows in its state, below)
+    cp_reply_voice(V->what == ASK ? CP_ASK : V->what == WORDS ? CP_DICTATE : V->key, c);      // (a failure shows in its state, below)
     fig_sfx(FIG_SFX_CLICK);
 }
 
-static void answer(const cp_ask_t *a)
+static void answer(const char *heard, const char *words)
 {
     if (!V->tv) {
         V->tv = fig_textview_alloc(NULL);
@@ -96,9 +112,9 @@ static void answer(const cp_ask_t *a)
         V->tv->header_h = FIG_SPACE_M;           // (a view to read: no room kept for the tools)
         fig_sfx(FIG_SFX_SUCCESS);
     }
-    char *s = heap_caps_malloc(strlen(a->heard) + strlen(a->answer) + 2, MALLOC_CAP_SPIRAM);
+    char *s = heap_caps_malloc(strlen(heard) + strlen(words) + 2, MALLOC_CAP_SPIRAM);
     if (!s) { wrong(CP_ERR_MEMORY); return; }
-    int n = sprintf(s, "%s\n%s", a->heard, a->answer);
+    int n = sprintf(s, "%s\n%s", heard, words);
     fig_textview_set(V->tv, s, n);
     heap_caps_free(s);
     V->stage = ANSWER;
@@ -122,8 +138,8 @@ static void step_listen(float dt)
     }
     float t = (float)(fig_now() - V->t0);
     V->secs = (int)t;
-    if (t >= (V->what == ASK ? ASK_CAP_S : REPLY_CAP_S)) send_clip();
-    else if (V->what == ASK && V->spoke > SPOKE_S && V->quiet > SILENCE_S) send_clip();
+    if (t >= (V->what != REPLY ? ASK_CAP_S : REPLY_CAP_S)) send_clip();
+    else if (V->what != REPLY && V->spoke > SPOKE_S && V->quiet > SILENCE_S) send_clip();
     else if (V->spoke < 0.1f && t > NOTHING_S) { mic_off(); wrong(CP_ERR_NO_SPEECH); }
 }
 
@@ -137,7 +153,22 @@ static void step(float dt)
         cp_ask_t a;
         cp_ask(&a);
         if (a.state == CP_FAILED) wrong(a.err);
-        else if (a.state == CP_DONE) answer(&a);
+        else if (a.state == CP_DONE) answer(a.heard, a.answer);
+        return;
+    }
+    if (V->what == WORDS) {
+        cp_ask_t a;
+        cp_ask(&a);
+        if (a.state == CP_FAILED) { wrong(a.err); return; }
+        if (a.state != CP_DONE) return;
+        snprintf(V->text, sizeof V->text, "%s", a.answer);
+        cp_ask_cancel();
+        size_t n = strlen(V->text);      // (a search has no full stop)
+        while (n && (V->text[n - 1] == '.' || V->text[n - 1] == ' ' || V->text[n - 1] == '\n')) V->text[--n] = 0;
+        if (!n) { wrong(CP_ERR_NO_SPEECH); return; }
+        fig_nav_back();
+        fig__words_later(V->text, wordsTo);
+        V->text[0] = 0;
         return;
     }
     cp_err_t e;
@@ -155,7 +186,7 @@ static const char *wait_words(void)
 {
     if (V->what == TEXT) return "Sending";
     cp_state_t s;
-    if (V->what == ASK) { cp_ask_t a; cp_ask(&a); s = a.state; if (a.heard[0]) return a.heard; }
+    if (V->what == ASK || V->what == WORDS) { cp_ask_t a; cp_ask(&a); s = a.state; if (V->what == ASK && a.heard[0]) return a.heard; }
     else s = cp_reply_state(NULL, NULL);
     return s == CP_SENDING ? "Sending to your phone" : V->what == ASK ? "Thinking" : "Writing it down";
 }
@@ -170,10 +201,10 @@ static void draw(const fig_xf_t *f, float a)
                         cp_err_title(V->err), cp_err_text(V->err));
         return;
     }
-    fig_text_mid(&FIG_TYPE_TITLE_SMALL, V->what == ASK ? "Gemini" : "Reply", f, C, 92, th->primary, a);
+    fig_text_mid(&FIG_TYPE_TITLE_SMALL, V->what == ASK ? "Gemini" : V->what == WORDS ? wordsTitle : "Reply", f, C, 92, th->primary, a);
     if (V->stage == LISTEN) {
         char s[24];
-        if (V->what == ASK) snprintf(s, sizeof s, "Listening");
+        if (V->what != REPLY) snprintf(s, sizeof s, "Listening");
         else snprintf(s, sizeof s, "0:%02d", V->secs);
         fig_text_mid(&FIG_TYPE_BODY_LARGE, s, f, C, 308, th->onSurfaceVariant, a);
     } else {
@@ -210,7 +241,7 @@ static const char *edge(int *icon, bool *tonal)
     (void)icon;
     if (!V) return NULL;
     switch (V->stage) {
-    case LISTEN: return "Send";
+    case LISTEN: return V->what == WORDS ? "Done" : "Send";
     case ANSWER: *tonal = true; return V->tv && fig_textview_ended(V->tv) ? "Ask again" : NULL;
     case WRONG: return V->err == CP_ERR_NO_KEY ? "On phone" : "Try again";
     default: return NULL;
@@ -221,8 +252,8 @@ static void edge_tap(void)
     if (!V) return;
     if (V->stage == LISTEN) send_clip();
     else if (V->stage == WRONG && V->err == CP_ERR_NO_KEY) { if (cp_open_assistant() == FIG_OK) fig_confirm_show(true, "On your phone", NULL); }
-    else if (V->stage == WRONG && V->what == TEXT) send_text();
-    else if (V->stage == WRONG || V->stage == ANSWER) listen();
+    else if (V->stage == WRONG && V->text[0]) send_text();
+    else if (V->stage == WRONG || V->stage == ANSWER) { V->text[0] = 0; listen(); }
 }
 
 static void answer_touch(bool on, float x, float y, double t) { if (V && V->tv) fig_textview_touch(V->tv, on, x, y, t); }
@@ -234,7 +265,11 @@ static bool begin(int what, uint32_t key)
     V->what = (uint8_t)what; V->key = key;
     return true;
 }
-static void ask_enter(void) { if (begin(ASK, 0)) listen(); }
+static void ask_enter(void)
+{
+    if (!begin(ASK, 0) || V->stage == ANSWER) return;    // (an earlier answer, shown again)
+    if (V->text[0]) send_text(); else listen();
+}
 static void reply_enter(void) { if (V) listen(); }
 static void text_enter(void) { if (V) send_text(); }
 
@@ -243,13 +278,32 @@ static void text_enter(void) { if (V) send_text(); }
 static const fig_screen_t ASSISTANT = SCREEN("assistant", ask_enter);
 static const fig_screen_t REPLY_VOICE = SCREEN("reply-voice", reply_enter);
 static const fig_screen_t REPLY_TEXT_OUT = SCREEN("reply-send", text_enter);
+static const fig_screen_t SAY_WORDS = SCREEN("say", reply_enter);
 
-void fig__assistant_open(void)
+static bool ask_ready(const char *text)
 {
     if (!askS) askS = heap_caps_malloc(sizeof *askS, MALLOC_CAP_SPIRAM);
-    if (!askS || !begin(ASK, 0)) return;
+    if (!askS || !begin(ASK, 0)) return false;
     if (!fig_nav_on_stack(askS)) *askS = ASSISTANT;
+    if (V->tv) { fig_textview_free(V->tv); V->tv = NULL; askS->raw = NULL; }
+    V->stage = WAIT;
+    snprintf(V->text, sizeof V->text, "%s", text);
+    return true;
+}
+void fig__assistant_ask(const char *text) { if (ask_ready(text)) fig_nav_push(askS, FIG_ENTER_PUSH); }
+void fig__assistant_open(void) { fig__assistant_ask(""); }
+void fig__assistant_show(const char *heard, const char *words)
+{
+    if (!ask_ready("")) return;
+    answer(heard, words);
     fig_nav_push(askS, FIG_ENTER_PUSH);
+}
+void fig__say_words(const char *title, void (*got)(const char *words))
+{
+    wordsTo = got; wordsTitle = title;
+    if (!begin(WORDS, 0)) return;
+    V->text[0] = 0;
+    fig_nav_push(&SAY_WORDS, FIG_ENTER_PUSH);
 }
 void fig__reply_voice(uint32_t key, void (*back)(void))
 {
@@ -267,6 +321,12 @@ void fig__reply_text(uint32_t key, const char *text, void (*back)(void))
 /// Each frame: the mic only while its screen is in front with the screen on; everything given back once the screen is gone.
 void fig__voice_frame(void)
 {
+    if (laterS && !fig_nav_moving()) {
+        char *s = laterS;
+        laterS = NULL;
+        if (laterTo && !fig_locked()) laterTo(s);
+        heap_caps_free(s);
+    }
     if (replyOut) {
         cp_err_t e;
         cp_state_t s = cp_reply_state(&e, NULL);
@@ -277,14 +337,14 @@ void fig__voice_frame(void)
     }
     if (!V) return;
     const fig_screen_t *top = fig_nav_top();
-    bool front = (askS && top == askS) || top == &REPLY_VOICE || top == &REPLY_TEXT_OUT;
+    bool front = (askS && top == askS) || top == &REPLY_VOICE || top == &REPLY_TEXT_OUT || top == &SAY_WORDS;
     if (V->stage == LISTEN && (!front || fig_locked())) {
         mic_off();
         V->stage = WRONG; V->err = CP_ERR_NO_SPEECH;
     }
     if (V->stage == ANSWER && askS) askS->raw = answer_touch;
-    if (front || (askS && fig_nav_on_stack(askS)) || fig_nav_on_stack(&REPLY_VOICE) || fig_nav_on_stack(&REPLY_TEXT_OUT) || fig_nav_moving()) return;
-    if (V->what == ASK) cp_ask_cancel();
+    if (front || (askS && fig_nav_on_stack(askS)) || fig_nav_on_stack(&REPLY_VOICE) || fig_nav_on_stack(&REPLY_TEXT_OUT) || fig_nav_on_stack(&SAY_WORDS) || fig_nav_moving()) return;
+    if (V->what == ASK || V->what == WORDS) { if (V->stage == WAIT || V->what == ASK) cp_ask_cancel(); }
     else if (V->stage == WAIT) replyOut = true;
     fig_textview_free(V->tv);
     if (askS) askS->raw = NULL;

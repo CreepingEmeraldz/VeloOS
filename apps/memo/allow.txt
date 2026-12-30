@@ -1,1 +1,1 @@
-list-end | memo-note | *  # the blind's two rows rest above its handle, in the list's shrinking edge (0.94): the OS's blind (tools/host/allow.txt has the same line for it)
+list-end | memo-note | blind's list  # the blind's two rows rest above its handle, in the list's shrinking edge (0.94): the OS's blind (tools/host/allow.txt has the same line for it)

@@ -15,7 +15,6 @@
 #include "fig_device.h"
 #include "fig_home.h"
 #include "figos.h"
-#include "usage.h"
 #include "widgets.h"
 
 #define C 233.0f
@@ -39,6 +38,8 @@ void fig_device_apply(void)
     if (settings_get("vol", b, sizeof b)) volume = atoi(b);
     if (settings_get("bright", b, sizeof b)) brightness = atoi(b);
     dnd = settings_get("dnd", b, sizeof b) && b[0] == '1';
+    extern int board_dnd(int set);
+    if (board_dnd(-1) == 1) { board_dnd(0); fig_dnd_set(true); }     // (left on by an older figOS: it moves here)
     if (settings_get("vib", b, sizeof b) && b[0] >= '0' && b[0] < '0' + NVIB) vib = b[0] - '0';
     if (volume < 0 || volume > 10) volume = 7;
     if (brightness < 1 || brightness > 8) brightness = 8;
@@ -54,11 +55,11 @@ void fig_volume_set(int v)
     snprintf(b, sizeof b, "%d", volume);
     settings_set("vol", b);
 }
-// the board's own do-not-disturb when it has one (the watch's: the phone sets it too), else figOS's
-extern int board_dnd(int set);
-bool fig_dnd(void) { int b = board_dnd(-1); return b >= 0 ? b : dnd; }
-bool fig__dnd_now(void) { int b = board_dnd(-2); return b >= 0 ? b : dnd; }
-void fig_dnd_set(bool on) { if (board_dnd(on) < 0) { dnd = on; settings_set("dnd", on ? "1" : "0"); } }
+// Do not disturb is this watch's alone. It was the stock's own flag, which the phone's app reads and passes on, so the
+// phone went quiet with the watch (and the watch with the phone)
+bool fig_dnd(void) { return dnd; }
+bool fig__dnd_now(void) { return dnd; }
+void fig_dnd_set(bool on) { dnd = on; settings_set("dnd", on ? "1" : "0"); }
 int fig__vib(void) { return vib; }
 void fig__vib_set(int v) { char b[2] = { (char)('0' + v), 0 }; vib = v; settings_set("vib", b); }
 void fig__vib_buzz(int times) { fig__vibrate(VIB[vib].ms * times, VIB[vib].k); }
@@ -69,12 +70,21 @@ void fig_mute_toggle(void)
 }
 void fig_volume_preview(int v) { volume = v < 0 ? 0 : v > 10 ? 10 : v; audio_volume(volume * 10); }
 int fig_brightness(void) { return brightness; }
-void fig_brightness_preview(int v) { brightness = v < 1 ? 1 : v > 8 ? 8 : v; board_brightness(brightness * 100 / 8); }
+extern int board_autobright_get(void);
+extern int board_autobright_set(bool on);
+__attribute__((weak)) void board_brightness_save(int pct) { board_brightness(pct); }     // (a board that keeps one of its own)
+void fig_brightness_preview(int v)                      // a finger on the slider: the screen is the user's, not the sensor's
+{
+    brightness = v < 1 ? 1 : v > 8 ? 8 : v;
+    if (board_autobright_get() == 1) board_autobright_set(false);
+    board_brightness(brightness * 100 / 8);
+}
 void fig_brightness_set(int v)
 {
     char b[8];
     brightness = v < 1 ? 1 : v > 8 ? 8 : v;
-    board_brightness(brightness * 100 / 8);
+    if (board_autobright_get() == 1) board_autobright_set(false);
+    board_brightness_save(brightness * 100 / 8);
     snprintf(b, sizeof b, "%d", brightness);
     settings_set("bright", b);
 }
@@ -274,8 +284,8 @@ static void bright_changed(float v, bool done, void *ctx)
 {
     (void)ctx;
     int b = (int)roundf(v * BRIGHT_STOPS);
-    if (done && autoBright == 1) autoBright = (int8_t)board_autobright_set(false);
     if (done) fig_brightness_set(b); else fig_brightness_preview(b);
+    if (autoBright == 1) autoBright = 0;
 }
 static int display_fill(void)
 {
@@ -448,43 +458,6 @@ static void lights_tap(float x, float y) { fig_pill_tap(&lightsP, x, y); }
 static bool lights_drag(int p, int axis, float dx, float dy, float v) { return fig_pill_drag(&lightsP, p, axis, dx, dy, v); }
 const fig_screen_t FIG_SCREEN_LIGHTS = { .name = "lights", .enter = lights_enter, .step = lights_step, .draw = still, .draw_moving = lights_moving,
                                          .moving_box = lights_box, .press = lights_press, .tap = lights_tap, .drag = lights_drag };
-
-// ----- battery -----
-
-static fig_spring_t batP;
-static void battery_enter(void)
-{
-    fig_spring_init(&batP, 0, FIG_SPRING_WEAR_EXPRESSIVE_SLOW_SPATIAL, 0.001f);
-    fig_spring_to(&batP, clamp01(board_battery(NULL, NULL) / 100.0f));
-}
-static void battery_step(float dt) { fig_spring_step(&batP, dt); }
-static void battery_draw(const fig_xf_t *f, float a)
-{
-    const fig_theme_t *th = fig_theme();
-    bool usb = false, charging = false;
-    int bat = board_battery(&usb, &charging);
-    // the ring: 12 dp, 2 dp from the edge, a 60° gap at the top for TimeText
-    const float r = 217 * f->k, a0 = -PI_F / 2 + PI_F / 6, sweep = 2 * PI_F * (1 - 60.0f / 360);
-    fig_gfx_arc(FIG_X(f, C), FIG_Y(f, C), r, 24 * f->k, a0, a0 + sweep, th->surfaceContainer, a);
-    float p = clamp01(batP.value);
-    if (p > 0.002f) fig_gfx_arc(FIG_X(f, C), FIG_Y(f, C), r, 24 * f->k, a0, a0 + sweep * p, th->primary, a);
-    fig_icon(f, FIG_ICON_BATTERY, C, 162, 48, th->onSurfaceVariant, a);
-    char b[16];
-    snprintf(b, sizeof b, "%d%%", bat < 0 ? 0 : bat);
-    fig_text_c(&FIG_TYPE_NUMERAL_LARGE, b, f, C, 186, th->onSurface, a);
-    fig_text_c(&FIG_TYPE_BODY_MEDIUM, usb ? "On USB power" : "On battery", f, C, 282, th->onSurface, a);
-    if (usb) { fig_text_c(&FIG_TYPE_BODY_SMALL, charging ? "Charging" : "Not charging", f, C, 318, th->onSurfaceVariant, a); return; }
-    static const char *const WAY[3] = { "Screen on", "Always-on", "Screen off" };
-    for (int k = 0, y = 316; k < 3; k++) {       // what it loses an hour, once it has been measured
-        float r = fig__usage_rate(k);
-        char l[40];
-        if (r < 0) continue;
-        snprintf(l, sizeof l, "%s: %.*f%% an hour", WAY[k], r < 10 ? 1 : 0, (double)r);
-        fig_text_c(&FIG_TYPE_BODY_SMALL, l, f, C, (float)y, th->onSurfaceVariant, a);
-        y += 32;
-    }
-}
-const fig_screen_t FIG_SCREEN_BATTERY = { .name = "battery", .time = true, .enter = battery_enter, .step = battery_step, .draw = battery_draw };
 
 // ----- about: cards of facts -----
 

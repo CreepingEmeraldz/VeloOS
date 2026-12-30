@@ -12,6 +12,7 @@
 #include "charge.h"
 #include "health_set.h"
 #include "fig_os.h"
+#include "wall.h"
 #include "fig_hw.h"
 #include "sem.h"
 #include "board.h"
@@ -63,6 +64,46 @@ const fig_app_t *fig__app_any(const char *id)
     for (int i = 0; i < noff; i++) if (!strcmp(offApps[i]->id, id)) return offApps[i];
     return NULL;
 }
+bool fig__app_here(const fig_app_t *app)
+{
+    for (int i = 0; i < napps; i++) if (apps[i] == app) return true;
+    return false;
+}
+/// The optional apps (fig_app_t.optional) the user has: the setting "apps.on", their ids between commas.
+static bool opt_has(const char *list, const char *id)
+{
+    const size_t n = strlen(id);
+    for (const char *p = list; (p = strstr(p, id)); p += n) if ((p == list || p[-1] == ',') && (!p[n] || p[n] == ',')) return true;
+    return false;
+}
+static bool opt_on(const fig_app_t *app) { char l[96] = ""; return settings_get("apps.on", l, sizeof l) && opt_has(l, app->id); }
+/// The i-th optional app of this firmware, and whether the user has it. NULL: no more.
+const fig_app_t *fig__app_optional(int i, bool *on)
+{
+    for (int k = 0; k < napps; k++) if (apps[k]->optional && i-- == 0) { *on = true; return apps[k]; }
+    for (int k = 0; k < noff; k++) if (offApps[k]->optional && !recovery_quarantined(offApps[k]->id) && i-- == 0) { *on = false; return offApps[k]; }
+    return NULL;
+}
+bool fig__app_optional_set(const fig_app_t *app, bool on)
+{
+    char l[96] = "", o[96] = "";
+    settings_get("apps.on", l, sizeof l);
+    for (char *p = strtok(l, ","); p; p = strtok(NULL, ",")) if (strcmp(p, app->id)) { size_t n = strlen(o); snprintf(o + n, sizeof o - n, "%s%s", n ? "," : "", p); }
+    if (on) { size_t n = strlen(o); snprintf(o + n, sizeof o - n, "%s%s", n ? "," : "", app->id); }
+    if (on) {
+        int k = 0;
+        while (k < noff && offApps[k] != app) k++;
+        if (k == noff || fig_app_register(app) != FIG_OK) return false;
+        offApps[k] = offApps[--noff];
+        if (app->on_start) app->on_start();
+    } else {
+        if (noff >= MAXAPPS) return false;
+        fig__app_unregister(app);
+        offApps[noff++] = app;
+    }
+    settings_set("apps.on", o);
+    return true;
+}
 /// After recovery_early: quarantined apps (and in safe mode or a reset, every app) leave the list everything else
 /// reads (the launcher, tiles, faces, Link, on_frame).
 static void apps_filter(void)
@@ -70,7 +111,7 @@ static void apps_filter(void)
     int k = 0;
     bool none = fig_safe_mode() || fig_resetting();
     for (int i = 0; i < napps; i++) {
-        if (none || recovery_quarantined(apps[i]->id)) { offApps[noff++] = apps[i]; continue; }
+        if (none || recovery_quarantined(apps[i]->id) || (apps[i]->optional && !opt_on(apps[i]))) { offApps[noff++] = apps[i]; continue; }
         apps[k++] = apps[i];
     }
     napps = k;
@@ -568,6 +609,18 @@ static void cmd_open(const char *a, const char *b)
         if (!strcmp(apps[i]->id, a) && apps[i]->on_open) { devApp = apps[i]; devReq = 1; printf("@OK open %s\n", a); return; }
     printf("@ERR open: no app %s\n", a ? a : "");
 }
+// have ID on|off: an optional app got or removed, as the Store does it
+static bool devHave;
+static void cmd_have(const char *a, const char *b)
+{
+    char id[24] = "";
+    if (a) sscanf(a, "%23s", id);
+    if (!b && a) b = strchr(a, ' ');
+    devApp = id[0] ? fig__app_any(id) : NULL;
+    if (!devApp || !devApp->optional) { printf("@ERR have: no optional app %s\n", id); return; }
+    devHave = !(b && strstr(b, "off"));
+    devReq = 9; printf("@OK have %s\n", id);
+}
 static void cmd_home(const char *a, const char *b) { devReq = 2; printf("@OK home\n"); }
 static void cmd_tour(const char *a, const char *b) { devReq = 3; printf("@OK tour\n"); }
 // lock: the screen off at once, from the console (tests and measuring)
@@ -618,6 +671,7 @@ static void dev_requests(double tn)
     if (!r) return;
     devReq = 0;
     if (r == 6) { lock(tn); return; }
+    if (r == 9) { bool on; for (int i = 0; fig__app_optional(i, &on); i++) if (fig__app_optional(i, &on) == devApp) { if (on != devHave) fig__app_optional_set(devApp, devHave); break; } return; }
     if (r == 8) { extern void fig__face_list(void); fig__face_list(); return; }     // (the screen stays as it is)
     wake(tn);
     if (r == 7) return;
@@ -782,6 +836,7 @@ __attribute__((weak)) bool board_ambient(void) { return false; }
 
 static void frame(float dt, double tn)
 {
+    fig__wall_step();                 // the face's picture, given back when it isn't drawn (sys/wall.c)
     cp_step();                        // the phone's companion: what waits is sent, what got no answer ends (core/companion.c)
     { extern void fig__nav_deferred(void); fig__nav_deferred(); }   // screen changes other tasks asked for (nav.c: logged)
     {   // the board's always-on display (board_ambient): locked while it holds, awake when it ends
@@ -884,7 +939,8 @@ static void frame(float dt, double tn)
     }
     skippedLast = false;
     { extern void fig__leds_step(float dt); fig__leds_step(locked && dt > 0.1f ? 0.1f : dt); }   // the lights (leds.c)
-    fig__usage_step(!locked ? FIG_USE_ON : lockLook == 2 || board_ambient() ? FIG_USE_AOD : FIG_USE_DARK);
+    fig__usage_step(!locked ? FIG_USE_ON : lockLook == 2 || board_ambient() ? FIG_USE_AOD : FIG_USE_DARK,
+                    fig_app_foreground() ? fig_app_foreground()->id : NULL);
     // an always-on display: the ambient face (the time and date, dim) once a minute
     if (locked && (lockLook == 2 || board_ambient())) {
         long m = (long)(time(NULL) / 60);
@@ -1213,6 +1269,7 @@ void fig_run(void)
     fig_console_add("info", cmd_info);
     fig_console_add("open", cmd_open);
     fig_console_add("home", cmd_home);
+    fig_console_add("have", cmd_have);
     fig_console_add("tour", cmd_tour);
     fig_console_add("lock", cmd_lock);
     fig_console_add("trace", cmd_trace);

@@ -237,19 +237,24 @@ static void row(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, float
 static void build(void)
 {
     fig_list_t *L = &U->L;
+    const int n = known ? I_FACTS + 1 : 0;
+    bool same = U->shown == known && L->n == n;          // new numbers in the same rows: it stays where it was scrolled to
     U->ver = ver; U->hour = hour0; U->shown = known;
-    L->n = known ? I_FACTS + 1 : 0;
+    L->n = n;
     L->draw = row;
     for (int i = 0; i < L->n; i++) {
         bool plain = i == I_NOW || i == I_WEEK;
-        L->h[i] = i == I_NOW ? (extras && X->feels_c != FIG_WEATHER_NONE ? 218 : 184) : i == I_HOURS ? 144 : i == I_WEEK ? 60 : i == I_FACTS ? 168 : 76;
+        const float h = i == I_NOW ? (extras && X->feels_c != FIG_WEATHER_NONE ? 218 : 184) : i == I_HOURS ? 144 : i == I_WEEK ? 60 : i == I_FACTS ? 168 : 76;
+        if (L->h[i] != h) same = false;
+        L->h[i] = h;
         L->w[i] = FIG_ROW_W;
         L->r0[i] = plain ? 0 : i == I_HOURS || i == I_FACTS ? FIG_RADIUS_L : FIG_RADIUS_M;
     }
-    if (known) fig_list_reset(L, FIG_LIST_PAD_TOP, FIG_LIST_PAD_BOTTOM, false);
+    // (the facts' card is tall: higher, or the glass cuts its lower corners)
+    if (known && !same) fig_list_reset(L, FIG_LIST_PAD_TOP, FIG_LIST_PAD_BOTTOM + FIG_SPACE_XXL, false);
 }
 static bool ui(void) { if (!U) U = heap_caps_calloc(1, sizeof *U, MALLOC_CAP_SPIRAM); return U != NULL; }
-static void enter(void) { read_now(); if (ui()) build(); ask_if_old(900); }
+static void enter(void) { read_now(); if (ui()) { U->L.n = 0; build(); } ask_if_old(900); }
 static void step(float dt)
 {
     if (!U) return;
@@ -383,7 +388,8 @@ static void tile_draw(const fig_xf_t *f, float a)
 }
 static void on_open(void) { fig_nav_push(&MAIN, FIG_ENTER_PUSH); }
 static void tile_tap(float x, float y) { (void)x; (void)y; fig_sfx(FIG_SFX_CLICK); fig_nav_open_from(C, C, 120); on_open(); }
-static const fig_tile_t TILE = { .draw = tile_draw, .tap = tile_tap };
+static const char *tile_button(int *icon) { (void)icon; return "Forecast"; }
+static const fig_tile_t TILE = { .draw = tile_draw, .tap = tile_tap, .button = tile_button };
 
 static void on_start(void)
 {

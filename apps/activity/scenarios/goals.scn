@@ -1,10 +1,8 @@
-# The goals: a tap on a page brings them down; one picked shows on the page
+# The goals: a tap on the rings brings them down; one picked shows on its card
 console watch health 320 500 52 148 6200 8000 24 30 7 12
 open activity
 wait 1.5
-swipe left
-wait 1
-expect text of 8,000 steps
+expect text 6,200 of 8,000
 shot 01-steps
 tap 233 204
 wait 1

@@ -1,3 +1,3 @@
-list-end | stress | *  # the blind's rows rest above its handle, in the list's shrinking edge: the OS's blind (tools/host/allow.txt has the same line for it)
+list-end | stress | blind's list  # the blind's rows rest above its handle, in the list's shrinking edge: the OS's blind (tools/host/allow.txt has the same line for it)
 neutral-tint | 01-settings | *  # the Measure button dimmed under the blind: its own pale orange at 35 %, as every app's button there
 neutral-tint | 02-manual | *  # the same

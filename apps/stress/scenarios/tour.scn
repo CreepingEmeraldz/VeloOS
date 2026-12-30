@@ -6,8 +6,21 @@ expect no-dialog
 expect text 42
 expect text Normal
 shot 02-latest
+swipe up
+wait 1.5
+shot 02b-more
+swipe up
+wait 1.5
+shot 02c-more
+swipe up
+wait 1.5
+shot 02d-end
+swipe back
+wait 1
+open stress
+wait 1.5
 console watch measure 67
-tap 233 410
+tap 233 282
 wait 1.5
 expect text Keep your wrist still
 expect text Stop
@@ -17,25 +30,25 @@ expect text 67
 expect no-text Keep your wrist still
 shot 04-measured
 console watch measure off
-tap 233 410
+tap 233 282
 wait 4
 expect text Keep your wrist still
-tap 233 410
+tap 233 282
 wait 1
 expect text Measure
 expect text 67
 console watch measure off-wrist
-tap 233 410
+tap 233 282
 wait 5
 expect text Not on your wrist
 shot 05-off-wrist
 console watch measure fail
-tap 233 410
+tap 233 282
 wait 5
 expect text Couldn't measure
 shot 06-failed
 console watch measure off
-tap 233 410
+tap 233 282
 wait 2
 expect text Keep your wrist still
 swipe back
@@ -45,6 +58,6 @@ console watch health 0 500 0 0
 wait 6
 open stress
 wait 1.5
-expect text No readings today
+expect text No readings yet
 expect text Not measured yet
 shot 07-empty-day

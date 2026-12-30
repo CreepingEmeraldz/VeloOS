@@ -1,0 +1,13 @@
+# The store's prayer (wasm-apps/prayer), installed as the phone does: its screens and what a tap does.
+console app file ../../wasm-apps/prayer/prayer.wasm
+frames 2
+open prayer
+wait 1.0
+expect text Cairo
+shot cairo
+tap 233 20
+wait 1.0
+shot menu
+tap 233 260
+wait 1.2
+shot other

@@ -1,0 +1,13 @@
+# The store's memory (wasm-apps/memory), installed as the phone does: its screens and what a tap does.
+console app file ../../wasm-apps/memory/memory.wasm
+frames 2
+open memory
+wait 1.0
+shot down
+tap 113 119
+wait 0.5
+tap 193 119
+wait 0.5
+shot turned
+wait 1.5
+shot back

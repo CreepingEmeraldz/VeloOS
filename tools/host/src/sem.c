@@ -28,6 +28,8 @@ static sem_node_t build[MAXN], tree[MAXN];
 static int nbuild, ntree;
 static bool building;
 static int part;
+static bool muted;
+void host_sem_mute(bool on) { muted = on; }
 
 // what is drawn outside a screen's own drawing (nav.c draws the screens) is the OS's over them: dialogs, notifications,
 // the gesture tour, the blind
@@ -46,7 +48,7 @@ const sem_node_t *host_sem_at(int i) { return i >= 0 && i < ntree ? &tree[i] : N
 static bool live(void) { return building && !gfx_probing(); }
 static sem_node_t *add(sem_kind_t k, const char *label, float x0, float y0, float x1, float y1, float a)
 {
-    if (!live() || nbuild == MAXN) return NULL;
+    if (muted || !live() || nbuild == MAXN) return NULL;
     sem_node_t *n = &build[nbuild++];
     memset(n, 0, sizeof *n);
     n->kind = k; n->part = (sem_part_t)part;

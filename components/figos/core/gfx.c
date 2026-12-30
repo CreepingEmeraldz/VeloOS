@@ -1131,6 +1131,14 @@ void gfx_rgba_row(int x, int y, const uint8_t *px, int n, int alpha)
     SPAN_OUT(3);
 }
 
+uint8_t *gfx_solid_row(int x, int y, int n)
+{
+    if (probing || n <= 0 || x < 0 || x + n > FIG_W || y < cov_y0 || y >= cov_y1) return NULL;
+    if (fc_on && (y < fc.y0 || y >= fc.y1 || x < fc.x0 || x + n > fc.x1)) return NULL;
+    if (lsnap_on) lsnap_mark(x, y, x + n, y + 1);
+    return fb + (y * FIG_W + x) * 3;
+}
+
 void gfx_scale_row(int y, int x0, int x1, int k)
 {
     if ((unsigned)y >= FIG_H || k >= 256) return;

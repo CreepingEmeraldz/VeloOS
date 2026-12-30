@@ -1,0 +1,17 @@
+# The store's dice (wasm-apps/dice), installed as the phone does: its screens and what a tap does.
+console app file ../../wasm-apps/dice/dice.wasm
+frames 2
+open dice
+wait 1.0
+shot two
+tap 233 430
+wait 0.4
+shot rolling
+wait 1.5
+shot rolled
+tap 233 20
+wait 1.0
+shot menu
+tap 233 300
+wait 1.5
+shot more

@@ -40,6 +40,9 @@ bool fig_mic_start(const struct fig_app *app);
 /// Stops; the samples (PSRAM, valid until the next start) and how many. NULL (and *n 0) when app wasn't recording or
 /// the system stopped it.
 const int16_t *fig_mic_stop(const struct fig_app *app, size_t *n);
+/// Stops; the recording as IDK Companion's messages take it (core/companion.h cp_reply_voice, which frees it). For the
+/// apps of this OS: on the watch fig_mic_stop has no samples to give, only this.
+struct voice_clip *fig_mic_take(const struct fig_app *app);
 /// The mic records now (for any app); its level 0…1.
 bool fig_mic_live(void);
 float fig_mic_level(void);

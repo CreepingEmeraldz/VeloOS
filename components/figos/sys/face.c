@@ -10,6 +10,9 @@
 // (its box), the picker and the editor while they move.
 #include "sem.h"
 #include "fig_os.h"
+#include "fig_wasm.h"
+#include "phone_ui.h"
+#include "wall.h"
 #include "face.h"
 
 #include <math.h>
@@ -229,6 +232,19 @@ static const face_t FACES[NFACES] = {
     { "an", "Classic", 1, {
         { "b", "Bottom", SH_CIRCLE, 233, 336, 80, { RV, ST, SI }, { "sys.battery" } } } },
 };
+/// A face's styles: how it is laid out or drawn, the first its own (the editor's first page; settings "fsty.CODE").
+#define NSTY 4
+static const char *const STYLES[NFACES][NSTY] = {
+    { "Classic", "Minute ring", "Accent" }, { "Stacked", "Two tone", "Minute ring" }, { "Classic" },
+    { "Card", "Capsule", "Outline" }, { "Center", "Top", "Bottom" }, { "Lines", "Numbers", "Dots", "Bare" },
+};
+static int style_of(int fi);
+/// A slot of one of the OS's faces where its style has it: Minimal with its time low has its slot over it.
+static const slot_t *slot_of(int fi, int si)
+{
+    static const slot_t OVER = { "b", "Top", SH_CIRCLE, 233, 116, 84, { RV, ST, SI }, { "sys.battery" } };
+    return fi == F_MINIMAL && style_of(fi) == 2 ? &OVER : &FACES[fi].s[si];
+}
 // The faces apps draw (fig_app_t.face_draw) have slots too, placed as they draw them (fig_face_slot): a row each for the
 // ones drawn lately, after the OS's (the picker shows three at once)
 #define NAPPF 4
@@ -244,13 +260,14 @@ typedef struct {
 } appf_t;
 static appf_t *AF;                 // [NAPPF], PSRAM
 static const face_t *face_at(int row) { return row < NFACES ? &FACES[row] : &AF[row - NFACES].f; }
+static const slot_t *slot_in(int row, int si) { return row < NFACES ? slot_of(row, si) : &face_at(row)->s[si]; }
 static int app_row(const fig_app_t *a)     // its row, −1: it has drawn no slot
 {
     for (int i = 0; a && AF && i < NAPPF; i++) if (AF[i].id[0] && !strcmp(AF[i].id, a->id)) return NFACES + i;
     return -1;
 }
 // the OS's faces' colours: PALS as the panel shows them, and which each face has
-static struct { fig_color_t c[NCOL][FC_N]; pal_t p[NFACES]; } *OP;      // PSRAM
+static struct { fig_color_t c[NCOL][FC_N]; pal_t p[NFACES]; int8_t sty[NFACES]; bool stySave[NFACES]; } *OP;      // PSRAM
 static void app_pal_key(char *k, size_t n, const char *id) { snprintf(k, n, "fp.%.12s", id); }
 static void pal_key(char *k, size_t n, int row)
 {
@@ -270,6 +287,19 @@ static int colour_of(int fi)
     }
     return p->pal;
 }
+static void sty_key(char *k, size_t n, int fi) { snprintf(k, n, "fsty.%s", FACES[fi].code); }
+static int styles_in(int fi) { int n = 0; while (fi >= 0 && fi < NFACES && n < NSTY && STYLES[fi][n]) n++; return n; }
+static int style_of(int fi)
+{
+    if (!OP || fi < 0 || fi >= NFACES) return 0;
+    if (OP->sty[fi] < 0) {
+        char k[16], v[4] = "";
+        sty_key(k, sizeof k, fi);
+        int i = settings_get(k, v, sizeof v) ? v[0] - '0' : 0;
+        OP->sty[fi] = (int8_t)(i > 0 && i < styles_in(fi) ? i : 0);
+    }
+    return OP->sty[fi];
+}
 static void colours(int fi) { if (OP) memcpy(FC, OP->c[colour_of(fi)], sizeof FC); }
 static void colours_init(void)
 {
@@ -279,6 +309,7 @@ static void colours_init(void)
         for (int k = 0; k < FC_N; k++) OP->c[i][k] = gfx_trunc ? fig__panel_true(PALS[i].c[k]) : fig_hex(PALS[i].c[k]);
     for (int f = 0; f < NFACES; f++) {
         OP->p[f] = (pal_t){ .np = NCOL, .pal = -1 };
+        OP->sty[f] = -1;
         for (int i = 0; i < NCOL; i++) OP->p[f].sw[i] = OP->c[i][FC_ACCENT];
     }
     const fig_theme_t *th = fig_theme_for_seed(0x8858F8);
@@ -306,16 +337,62 @@ static int face_from_setting(void)
     return F_MODULAR;
 }
 static bool can_be_face(const fig_app_t *a) { return a && (a->face_screen || a->face_draw); }
+// The faces taken out of the picker (held, or swiped up there): their codes, an app's its id with an @ (settings "faces.off").
+static char *offList;              // PSRAM: OFF_MAX
+#define OFF_MAX 240
+static void entry_code(int e, char *o, size_t n) { if (e < NFACES) snprintf(o, n, "%s", FACES[e].code); else snprintf(o, n, "@%s", fig_app_at(e - NFACES)->id); }
+static const char *off_list(void)
+{
+    if (!offList) { offList = heap_caps_calloc(1, OFF_MAX, MALLOC_CAP_SPIRAM); if (offList) settings_get("faces.off", offList, OFF_MAX); }
+    return offList ? offList : "";
+}
+static const char *off_at(const char *code)
+{
+    const size_t n = strlen(code);
+    for (const char *p = off_list(); *p;) {
+        const char *c = strchr(p, ',');
+        const size_t l = c ? (size_t)(c - p) : strlen(p);
+        if (l == n && !memcmp(p, code, n)) return p;
+        if (!c) break;
+        p = c + 1;
+    }
+    return NULL;
+}
+static bool entry_off(int e) { char c[24]; entry_code(e, c, sizeof c); return off_at(c) != NULL; }
+static bool entry_hide(int e, bool off)
+{
+    char c[24];
+    entry_code(e, c, sizeof c);
+    const char *at = off_at(c);
+    if (!offList || (at != NULL) == off) return offList != NULL;
+    const size_t l = strlen(c), n = strlen(offList);
+    if (off) {
+        if (n + l + 2 > OFF_MAX) return false;
+        snprintf(offList + n, OFF_MAX - n, "%s%s", n ? "," : "", c);
+    } else {
+        char *p = offList + (at - offList), *q = p + l;
+        if (*q == ',') q++; else if (p > offList) p--;
+        memmove(p, q, strlen(q) + 1);
+    }
+    settings_set("faces.off", offList);
+    return true;
+}
 /// The faces the picker offers, in order: Companion only when an app has a hero; then the apps that can be the face
 /// (NFACES + their index).
-#define MAXOFFER (NFACES + 12)
-static int offered(int *out)
+#define MAXOFFER (NFACES + 13)
+#define E_ADD 1000                     // the picker's last entry: more faces
+static int shown_entry(void);
+/// off: the ones taken out instead.
+static int faces_in(int *out, bool off)
 {
-    int n = 0;
-    for (int i = 0; i < NFACES; i++) if (!FACES[i].hero || hero_app(NULL)) out[n++] = i;
-    for (int i = 0; i < fig_app_count() && n < MAXOFFER; i++) if (can_be_face(fig_app_at(i))) out[n++] = NFACES + i;
+    int n = 0, on = shown_entry();       // (the one that shows is always there)
+    for (int i = 0; i < NFACES; i++) if ((!FACES[i].hero || hero_app(NULL)) && (i != on && entry_off(i)) == off) out[n++] = i;
+    for (int i = 0; i < fig_app_count() && n < MAXOFFER - 1; i++)
+        if (can_be_face(fig_app_at(i)) && (NFACES + i != on && entry_off(NFACES + i)) == off) out[n++] = NFACES + i;
     return n;
 }
+static int offered(int *out) { return faces_in(out, false); }
+static int offered_add(int *out) { int n = offered(out); out[n++] = E_ADD; return n; }      // the picker's: "Add" after them
 /// The app that is the face by drawing it (fig_app_t.face_draw: the home stays the OS's), or NULL.
 static const fig_app_t *drawn_face(void) { const fig_app_t *a = fig_face_app(); return a && a->face_draw ? a : NULL; }
 static bool faceDrew;              // its face is what the home shows now (false: the OS's, no slots of which are hidden)
@@ -372,7 +449,7 @@ static bool app_draws(const fig_app_t *ap, bool aod, const fig_xf_t *f, float a)
     return ok;
 }
 static bool app_face(const fig_app_t *ap, const fig_xf_t *f, float a) { return app_draws(ap, false, f, a); }
-static const char *entry_name(int e) { return e < NFACES ? FACES[e].name : fig_app_at(e - NFACES)->name; }
+static const char *entry_name(int e) { return e == E_ADD ? "More faces" : e < NFACES ? FACES[e].name : fig_app_at(e - NFACES)->name; }
 
 // ===== slots: who fills each (settings fc.<face>.<slot>; "none": Nothing), and their data =====
 
@@ -414,7 +491,7 @@ static void resolve(void)
     asgVer = regVer;
     for (int fi = 0; fi < NROWS; fi++) {
         for (int si = 0; si < face_at(fi)->n; si++) {
-            const slot_t *s = &face_at(fi)->s[si];
+            const slot_t *s = slot_in(fi, si);
             char k[16], v[32] = "";
             slot_key(k, sizeof k, fi, s->id);
             int p = -1;
@@ -444,7 +521,7 @@ static bool provides(const fig_comp_provider_t *p, int t) { return p && (p->type
 static void query(int fi, int si)
 {
     slotc_t *c = &SC[fi * 3 + si];
-    const slot_t *s = &face_at(fi)->s[si];
+    const slot_t *s = slot_in(fi, si);
     fig_comp_data_t d;
     memset(&d, 0, sizeof d);
     d.icon = -1;
@@ -647,7 +724,11 @@ static struct {
     int mode;                      // 0 the face, 1 the picker, 2 the editor
     fig_spring_t zoom;                 // 1: the face; 0: the picker (faces at 0.6)
     fig_spring_t pos;                  // the picker's page (an index in the offered faces)
-    fig_spring_t editK;                // 0 → 1: the editor (the face at 0.86)
+    fig_spring_t editK;                // 0 → 1: the editor (the face at edit_k())
+    int page;                      // the editor's (pages())
+    fig_spring_t pagePos, slotK;       // …where it is; 1: the slots' page
+    bool pulling;
+    float upY;                     // the picker: its middle one's way up under the finger, px
     float dragP0;
     bool dragging;
     int pressedSlot;
@@ -672,7 +753,7 @@ static bool slot_filled(int fi, int si)
 static float slot_x(int fi, int si)
 {
     const face_t *F = face_at(fi);
-    const slot_t *s = &F->s[si];
+    const slot_t *s = slot_in(fi, si);
     if (fi >= NFACES || s->shape != SH_CIRCLE || F->hero || M.editK.value > 0.01f || !slot_filled(fi, si)) return s->x;
     float lo = 1e9f, hi = -1e9f;
     int n = 0, k = 0, rank = 0;
@@ -705,6 +786,8 @@ static void init(void)
     fig_spring_init(&M.zoom, 1, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.0005f);
     fig_spring_init(&M.pos, 0, (fig_spring_spec_t){ 400, 1 }, 0.0005f);
     fig_spring_init(&M.editK, 0, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.0005f);
+    fig_spring_init(&M.pagePos, 0, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.001f);
+    fig_spring_init(&M.slotK, 0, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.001f);
     fig_spring_init(&ogScale, 0, FIG_SPRING_WEAR_EXPRESSIVE_DEFAULT_SPATIAL, 0.001f);
     for (int i = 0; i < 2; i++) fig_spring_init(&M.roll[i].p, 1, FIG_SPRING_WEAR_SLOW_EFFECTS, 0.002f);
     M.lastMin = -1; M.pressedSlot = -1;
@@ -939,47 +1022,94 @@ int fig_face_palette(const fig_color_t *colors, int n)
 }
 /// The row of the face in the editor, and its palettes (NULL: none to pick from, or no editor).
 static int edit_row(void) { return drawn_face() ? app_row(drawn_face()) : curFace; }
-static pal_t *pal_face(void) { return Mp && M.mode == 2 ? pal_at(edit_row()) : NULL; }
 static int pal_now(const pal_t *p) { return p->pal >= 0 && p->pal < p->np ? p->pal : 0; }
-static bool pal_pick(pal_t *p, int i)          // false: past an end
+
+// The editor's pages, as Wear's: the style, the colour, the slots; each only where the face has it. A swipe sideways
+// (or a tap past the face) goes from one to the next; the crown, a swipe up or down, a tap on the dots at the right
+// changes what the page is about; a slot is tapped.
+enum { PG_STYLE, PG_COLOR, PG_SLOTS };
+static int pages(uint8_t out[3])
 {
-    i = i < 0 ? 0 : i >= p->np ? p->np - 1 : i;
-    if (i == pal_now(p)) return false;
-    p->pal = i; p->save = true;
+    const int row = edit_row();
+    int n = 0;
+    if (styles_in(row) > 1) out[n++] = PG_STYLE;
+    if (pal_at(row)) out[n++] = PG_COLOR;
+    if (row >= 0 && (face_at(row)->n || face_at(row)->hero)) out[n++] = PG_SLOTS;
+    return n;
+}
+static int page_now(void) { uint8_t p[3]; const int n = pages(p); return Mp && M.mode == 2 && n ? p[M.page < n ? M.page : n - 1] : -1; }
+/// What the page picks from: how many, and which now.
+static int choices(int pg, int *now)
+{
+    const int row = edit_row();
+    const pal_t *p = pg == PG_COLOR ? pal_at(row) : NULL;
+    *now = p ? pal_now(p) : pg == PG_STYLE ? style_of(row) : 0;
+    return p ? p->np : pg == PG_STYLE ? styles_in(row) : 0;
+}
+static bool choose(int pg, int i)              // false: past an end
+{
+    int now;
+    const int n = choices(pg, &now), row = edit_row();
+    i = i < 0 ? 0 : i >= n ? n - 1 : i;
+    if (n < 1 || i == now) return false;
+    if (pg == PG_STYLE) { OP->sty[row] = (int8_t)i; OP->stySave[row] = true; }
+    else { pal_t *p = pal_at(row); p->pal = i; p->save = true; }
     fig_sfx(FIG_SFX_CLICK);
     return true;
 }
 static void pal_save(void)
 {
     for (int row = 0; OP && AF && row < NROWS; row++) {
+        char k[16], v[4];
+        if (row < NFACES && OP->stySave[row]) {
+            OP->stySave[row] = false;
+            sty_key(k, sizeof k, row);
+            snprintf(v, sizeof v, "%d", OP->sty[row]);
+            settings_set(k, v);
+        }
         pal_t *p = row < NFACES ? &OP->p[row] : &AF[row - NFACES].p;
         if (!p->save) continue;
         p->save = false;
-        char k[16], v[4];
         pal_key(k, sizeof k, row);
         snprintf(v, sizeof v, "%d", p->pal);
         settings_set(k, row < NFACES ? PALS[p->pal].name : v);
     }
 }
-/// The knob in the editor: the next palette (−1: it has none, the turn isn't its).
+static void page_to(int i)
+{
+    uint8_t p[3];
+    const int n = pages(p);
+    i = i < 0 ? 0 : i >= n ? n - 1 : i;
+    if (i != M.page) fig_sfx(FIG_SFX_CLICK);
+    M.page = i;
+    fig_spring_to(&M.pagePos, (float)i);
+    fig_spring_to(&M.slotK, n && p[i] == PG_SLOTS ? 1 : 0);
+}
+/// The knob in the editor: the next choice (−1: the page has none, the turn isn't its).
 int fig__face_rotary(int d)
 {
-    pal_t *p = pal_face();
-    return p ? pal_pick(p, pal_now(p) + fig_rotary_for(d, p->np)) : -1;
+    int now;
+    const int pg = page_now(), n = choices(pg, &now);
+    return n > 1 ? choose(pg, now + fig_rotary_for(d, n)) : -1;
 }
-// the palettes' dots along the glass's lower edge, the first at the left
-#define PAL_R 212.0f
+// the choices' dots along the glass's right edge, the first at the top
+#define PAL_R 214.0f
 #define PAL_STEP 9.0f
-static float pal_deg(const pal_t *p, int i) { return 90 - (i - (p->np - 1) / 2.0f) * PAL_STEP; }
-static void pal_draw(const pal_t *p, const fig_xf_t *f, float a, fig_color_t ring)
+static float dot_deg(int n, int i) { return (i - (n - 1) / 2.0f) * PAL_STEP; }
+static void dots_draw(int pg, const fig_xf_t *f, float a, const fig_theme_t *th)
 {
-    for (int i = 0; i < p->np; i++) {
-        float t = pal_deg(p, i) * (PI_F / 180), x = C + PAL_R * cosf(t), y = C + PAL_R * sinf(t);
-        bool on = i == pal_now(p);
-        if (on) fig_gfx_arc(FIG_X(f, x), FIG_Y(f, y), 14 * f->k, 3 * f->k, 0, 2 * PI_F, ring, a);
-        fig_circle(f, x, y, 9, p->sw[i], a);
+    int now;
+    const int n = choices(pg, &now);
+    const pal_t *p = pg == PG_COLOR ? pal_at(edit_row()) : NULL;
+    for (int i = 0; i < n && n > 1; i++) {
+        float t = dot_deg(n, i) * (PI_F / 180), x = C + PAL_R * cosf(t), y = C + PAL_R * sinf(t);
+        if (i == now) fig_gfx_arc(FIG_X(f, x), FIG_Y(f, y), 14 * f->k, 3 * f->k, 0, 2 * PI_F, th->onSurface, a);
+        fig_circle(f, x, y, p ? 9 : 7, p ? p->sw[i] : i == now ? th->onSurface : th->outline, a);
     }
 }
+/// The face's size in the editor, and how far up it stands: smaller where "Done" is under it.
+static float edit_k(void) { return lerpf(0.56f, 0.78f, clamp01(Mp ? M.slotK.value : 0)); }
+static float edit_y(void) { return lerpf(-16, 8, clamp01(Mp ? M.slotK.value : 0)); }
 
 /// An app's face went with its app (an installed one removed): what its slots were filled with too.
 void fig__face_forget(const fig_app_t *app)
@@ -1210,10 +1340,24 @@ static void draw_ongoing(int fi, const fig_xf_t *f, float a, bool live)
 
 /// One face through f at a. live: the face that shows (its motion: roll, wake, pops, the chip's scale); editing: the
 /// editor's slot outlines.
+/// The minutes round the rim: sixty ticks, lit up to the one that runs.
+static void minute_ring(const fig_xf_t *f, float a)
+{
+    struct tm tm;
+    const int m = fig__clock_now(&tm) ? tm.tm_min : 0;
+    for (int i = 0; i < 60; i++) {
+        const float t = (i * 6 - 90) * (PI_F / 180), cs = cosf(t), sn = sinf(t), r0 = i % 5 ? 216 : 210;
+        fig_gfx_line(FIG_X(f, C + cs * r0), FIG_Y(f, C + sn * r0), FIG_X(f, C + cs * 226), FIG_Y(f, C + sn * 226), (i % 5 ? 3 : 5) * f->k,
+                     i <= m ? FC[FC_ACCENT] : FC[FC_TRACK], a);
+    }
+}
+static const float MN_TOP[NSTY] = { 112, 62, 206 };                // Minimal's date, by its style; the time 44 px under it
+
 static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outlineA)
 {
     colours(fi);
     const face_t *F = &FACES[fi];
+    const int sty = style_of(fi);
     char hm[8], hh[4], mm[4];
     time_strings(hm, sizeof hm, hh, mm);
     roll_t tmp[2];
@@ -1231,13 +1375,15 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
     case F_MODULAR: {
         fig_xf_t g = about(f, tk, C, 167);
         draw_date(&g, a, 62);
-        draw_time(&g, a, &FIG_TYPE_FACE_MODULAR, R0, 100, ink);
+        draw_time(&g, a, &FIG_TYPE_FACE_MODULAR, R0, 100, sty == 2 && known ? FC[FC_ACCENT] : ink);
+        if (sty == 1) minute_ring(f, a);
         break;
     }
     case F_BOLD: {
         fig_xf_t g = about(f, tk, C, 233);
         draw_time(&g, a, &FIG_TYPE_FACE_BOLD, R0, 24, bold);
-        draw_time(&g, a, &FIG_TYPE_FACE_BOLD, R1, 250, bold);
+        draw_time(&g, a, &FIG_TYPE_FACE_BOLD, R1, 250, sty == 1 && known ? FC[FC_ACCENT] : bold);
+        if (sty == 2) minute_ring(f, a);
         break;
     }
     case F_COMPANION: {
@@ -1248,43 +1394,21 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
     }
     case F_CARD: {
         fig_xf_t g = about(f, tk, C, 188);
-        fig_rrect(&g, 75, 88, 316, 200, 60, FC[FC_DISK], a);
+        const float cr = sty == 1 ? 100 : 60;
+        fig_rrect(&g, 75, 88, 316, 200, cr, sty == 2 ? FC[FC_ACCENT] : FC[FC_DISK], a);
+        if (sty == 2) fig_rrect(&g, 80, 93, 306, 190, cr - 5, (fig_color_t){ 0, 0, 0 }, a);
         draw_date(&g, a, 102);
         draw_time(&g, a, &FIG_TYPE_FACE_CARD, R0, 136, ink);
         break;
     }
     case F_MINIMAL: {
-        fig_xf_t g = about(f, tk, C, 200);
-        {
-            const uint16_t *wp = NULL;
-            int ww = 0, wh = 0;
-            if (board_wallpaper_get(&wp, &ww, &wh) && wp && ww > 0 && wh > 0 && !gfx_probing()) {
-                uint8_t row[FIG_REF_W * 4];
-                int alpha = (int)(clamp01(a * 0.45f) * 256.0f);
-                for (int y = 0; y < FIG_REF_H; y++) {
-                    int sy = (y * wh) / FIG_REF_H;
-                    int dy = y - (int)C;
-                    int max_dx2 = (int)(C * C) - dy * dy;
-                    if (max_dx2 <= 0) continue;
-                    int dx = (int)sqrtf((float)max_dx2);
-                    int x0 = (int)C - dx, x1 = (int)C + dx;
-                    if (x0 < 0) x0 = 0;
-                    if (x1 > FIG_REF_W) x1 = FIG_REF_W;
-                    const uint16_t *src = wp + sy * ww;
-                    for (int x = x0; x < x1; x++) {
-                        uint16_t p = src[(x * ww) / FIG_REF_W];
-                        int o = (x - x0) * 4;
-                        row[o + 0] = (uint8_t)(((p >> 11) & 0x1F) * 255 / 31);
-                        row[o + 1] = (uint8_t)(((p >> 5) & 0x3F) * 255 / 63);
-                        row[o + 2] = (uint8_t)((p & 0x1F) * 255 / 31);
-                        row[o + 3] = 255;
-                    }
-                    gfx_rgba_row(x0, y, row, x1 - x0, alpha);
-                }
-            }
-        }
-        draw_date(&g, a * 0.9f, 112);
-        draw_time(&g, a, &FIG_TYPE_FACE_MODULAR, R0, 156, ink);
+        fig_xf_t g = about(f, tk, C, MN_TOP[sty] + 88);
+        int ww, wh;
+        uint32_t wv;
+        const uint16_t *wp = fig__wall(&ww, &wh, &wv);
+        if (wp) fig__phone_picture(f, a, wp, ww, wh, wv);    // (the phone darkened it as the user chose, so the time reads on it)
+        draw_date(&g, a * 0.9f, MN_TOP[sty]);
+        draw_time(&g, a, &FIG_TYPE_FACE_MODULAR, R0, MN_TOP[sty] + 44, ink);
         break;
     }
     case F_ANALOG: {
@@ -1293,6 +1417,14 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
         for (int idx = 0; idx < 12; idx++) {
             float ang = -PI_F / 2.0f + idx * (PI_F / 6.0f);
             bool card = (idx % 3 == 0);
+            if (sty == 3 && !card) continue;
+            if (sty == 1) {                                       // the hours, upright
+                char h[4];
+                snprintf(h, sizeof h, "%d", idx ? idx : 12);
+                fig_text_mid(card ? &FIG_TYPE_NUMERAL_SMALL : &FIG_TYPE_TITLE_MEDIUM, h, &g, C + cosf(ang) * 194, C + sinf(ang) * 194, card ? ink : FC[FC_DIM], a);
+                continue;
+            }
+            if (sty == 2) { fig_circle(&g, C + cosf(ang) * 208, C + sinf(ang) * 208, card ? 8 : 4.5f, card ? FC[FC_ACCENT] : FC[FC_DIM], a); continue; }
             float r0 = (card ? 192.0f : 200.0f) * k;
             float r1 = 216.0f * k;
             float tw = (card ? 4.5f : 2.5f) * k;
@@ -1300,7 +1432,7 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
                          cx + cosf(ang) * r1, cy + sinf(ang) * r1,
                          tw, card ? ink : FC[FC_DIM], a * 0.9f);
         }
-        draw_date(&g, a, 82);
+        draw_date(&g, a, sty == 1 ? 92 : 82);
         time_t tnow = time(NULL);
         struct tm tm_now;
         localtime_r(&tnow, &tm_now);
@@ -1320,7 +1452,7 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
     }
     // the slots
     for (int si = 0; si < F->n; si++) {
-        const slot_t *s = &F->s[si];
+        const slot_t *s = slot_in(fi, si);
         slotc_t *c = &SC[fi * 3 + si];
         fig_comp_data_t D;
         effective(&c->d, &D);
@@ -1375,8 +1507,11 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
     if (outlineA > 0.004f) {
         const fig_theme_t *th = fig_theme_for_seed(fig_system_seed());
         for (int si = 0; si < F->n; si++) {
-            const slot_t *s = &F->s[si];
-            if (s->shape == SH_CIRCLE) dashed_ring(f, a * outlineA * 0.8f, s->x, s->y, s->d / 2 + 4.5f, th->primary);
+            const slot_t *s = slot_in(fi, si);
+            if (s->shape == SH_CIRCLE) {
+                dashed_ring(f, a * outlineA * 0.8f, s->x, s->y, s->d / 2 + 4.5f, th->primary);
+                if (!slot_filled(fi, si)) fig_icon(f, FIG_ICON_ADD, s->x, s->y, FIG_ICON_SIZE_M, th->primary, a * outlineA);
+            }
             else if (s->shape == SH_CHIP) dashed_rrect(f, a * outlineA * 0.8f, s->x - s->d / 2 - 3, s->y - 27, s->d + 6, 54, 27, th->primary);
             else dashed_rrect(f, a * outlineA * 0.8f, C - 120, s->y - 27, 240, 54, 17, th->primary);
         }
@@ -1468,7 +1603,7 @@ static void draw_ambient(int fi, const fig_xf_t *f)
         break;
     case F_COMPANION: quiet_line(f, 76); hollow_time(f, &FIG_TYPE_FACE_COMPANION, hm, 84, ink); break;
     case F_CARD: quiet_line(f, 120); hollow_time(f, &FIG_TYPE_FACE_CARD, hm, 136, ink); break;
-    case F_MINIMAL: quiet_line(f, 130); hollow_time(f, &FIG_TYPE_FACE_MODULAR, hm, 156, ink); break;
+    case F_MINIMAL: { const float y = MN_TOP[style_of(fi)]; quiet_line(f, y + 18); hollow_time(f, &FIG_TYPE_FACE_MODULAR, hm, y + 44, ink); break; }
     case F_ANALOG: {
         struct tm tm;
         for (int i = 0; i < 4; i++) {
@@ -1512,7 +1647,8 @@ void fig__face_ambient_draw(void)
 
 // ===== the screen's part (home.c calls these for the face page) =====
 
-static int shown_entry(void);
+static void set_face(int fi);
+static void face_chosen(void);
 static int offeredIdx(int fi, const int *off, int n) { for (int i = 0; i < n; i++) if (off[i] == fi) return i; return 0; }
 
 bool fig__face_ring(int *r, int box[4])
@@ -1541,7 +1677,7 @@ void fig__face_draw(const fig_xf_t *f, float a)
     }
     const int cur = fa ? shown_entry() : curFace;
     // the picker (faces at 0.6, side by side) and the editor (the face at 0.86 with its slots outlined)
-    int off[MAXOFFER], n = offered(off);
+    int off[MAXOFFER], n = offered_add(off);
     float k = lerpf(1, 0.6f, 1 - z), gap = 466 * k + 22;
     const fig_theme_t *th = fig_theme_for_seed(fig_system_seed());
     for (int i = 0; i < n; i++) {
@@ -1549,11 +1685,17 @@ void fig__face_draw(const fig_xf_t *f, float a)
         float o = (i - M.pos.value) * gap;
         if (fabsf(o) >= 466) continue;
         if (z > 0.999f && fi != cur) continue;
-        float kk = k * (1 - 0.14f * ek), ty = -18 * ek - 44 * (1 - z);
+        float kk = k * lerpf(1, edit_k(), ek), ty = edit_y() * ek - 44 * (1 - z);
+        if (i == (int)roundf(M.pos.value) && M.mode == 1) ty -= M.upY;
         fig_xf_t g = fig_xf_in(f, (fig_xf_t){ kk, o, ty });
         if (z < 0.999f) {
             float rr = 233 * kk + 3 * f->k;
             fig_gfx_arc(FIG_X(f, C + o), FIG_Y(f, C + ty), rr, 6 * f->k, 0, 2 * PI_F, fi == cur ? th->surfaceContainerHigh : th->surfaceContainerLow, a);
+        }
+        if (fi == E_ADD) {
+            fig_circle(f, C + o, C + ty, 62, th->surfaceContainerHigh, a * (1 - z));
+            fig_icon(f, FIG_ICON_ADD, C + o, C + ty, FIG_ICON_SIZE_L, th->onSurface, a * (1 - z));
+            continue;
         }
         if (fi >= NFACES) {                                       // an app as the face: its face screen, small
             const fig_app_t *ap = fig_app_at(fi - NFACES);
@@ -1564,8 +1706,8 @@ void fig__face_draw(const fig_xf_t *f, float a)
                 shape_clip_reset();
                 int r = fi == cur && ek > 0.004f ? app_row(ap) : -1;      // the editor: its slots outlined
                 for (int si = 0; r >= 0 && si < face_at(r)->n; si++) {
-                    const slot_t *s = &face_at(r)->s[si];
-                    dashed_ring(&g, a * ek * 0.8f, s->x, s->y, s->d / 2 + 4.5f, th->primary);
+                    const slot_t *s = slot_in(r, si);
+                    dashed_ring(&g, a * ek * clamp01(M.slotK.value) * 0.8f, s->x, s->y, s->d / 2 + 4.5f, th->primary);
                 }
                 fig__set_theme(fig_theme_for_seed(fig_app_seed(ap)));
                 if (!ok) fig_app_icon(&g, a, ap, C, C, 200);
@@ -1580,7 +1722,7 @@ void fig__face_draw(const fig_xf_t *f, float a)
             }
             continue;
         }
-        draw_face(fi, &g, a, fi == curFace, fi == curFace ? ek : 0);
+        draw_face(fi, &g, a, fi == curFace, fi == curFace ? ek * clamp01(M.slotK.value) : 0);
     }
     if (M.mode == 1 || z < 0.999f) {                             // the face's name over the picker
         int i = (int)roundf(clamp01(M.pos.value / fmaxf(1, n - 1)) * (n - 1));
@@ -1592,12 +1734,94 @@ void fig__face_draw(const fig_xf_t *f, float a)
     }
     if (ek > 0.004f) {
         fig__set_theme(th);
-        const pal_t *p = pal_at(edit_row());
-        if (p) pal_draw(p, f, a * ek, th->onSurface);
-        else fig_text_c(&FIG_TYPE_BODY_MEDIUM, "Tap a slot", f, C, 412, th->onSurfaceVariant, a * ek);
+        uint8_t pg[3];
+        const int np = pages(pg);
+        for (int i = 0; i < np; i++) {                            // the page's name, sliding with it; what it picked under it
+            const float d = i - M.pagePos.value, pa = a * ek * clamp01(1 - fabsf(d) * 1.8f);
+            if (pa <= 0.004f) continue;
+            int now;
+            const int nc = choices(pg[i], &now);
+            const float x = C + d * 120;
+            fig_text_c(&FIG_TYPE_TITLE_SMALL, pg[i] == PG_STYLE ? "Style" : pg[i] == PG_COLOR ? "Color" : "Tap a slot", f, x, 12, th->onSurface, pa);
+            if (pg[i] == PG_STYLE && nc) fig_text_c(&FIG_TYPE_BODY_SMALL, STYLES[edit_row()][now], f, x, 46, th->onSurfaceVariant, pa);
+            dots_draw(pg[i], f, pa, th);
+        }
         fig__set_theme(NULL);
     }
 }
+
+// ----- a face taken out of the picker, and put back (its last entry) -----
+
+static int askedEntry = -1;
+static void remove_yes(void *ctx)
+{
+    (void)ctx;
+    int off[MAXOFFER], n = offered(off), i = 0;
+    while (i < n && off[i] != askedEntry) i++;
+    if (i == n || n < 2) return;
+    if (off[i] == shown_entry()) {                           // it shows: the one beside it does now
+        const int to = off[i + 1 < n ? i + 1 : i - 1];
+        if (to >= NFACES) { fig_face_app_set(fig_app_at(to - NFACES), true); faceDrew = true; } else { set_face(to); face_chosen(); }
+    }
+    entry_hide(askedEntry, true);
+    n = offered_add(off);
+    if (M.pos.target > n - 1) fig_spring_to(&M.pos, n - 1);
+}
+static void remove_ask(void)
+{
+    int off[MAXOFFER], n = offered(off), i = (int)roundf(M.pos.value);
+    if (i < 0 || i >= n) return;
+    if (n < 2) { fig_sfx(FIG_SFX_FAILURE); return; }          // (the last one stays)
+    askedEntry = off[i];
+    char t[48];
+    snprintf(t, sizeof t, "Remove %s?", entry_name(askedEntry));
+    fig_sfx(FIG_SFX_CLICK);
+    fig_alert_open(&(fig_alert_t){ .icon = FIG_ICON_CLOSE, .title = t, .text = "It can be added again after the last face.", .on_confirm = remove_yes });
+}
+
+typedef struct { fig_list_t L; int n, e[MAXOFFER]; } more_t;
+static more_t *MF;
+static void more_avatar(const fig_xf_t *f, float a, float cx, float cy, float size, void *ctx) { fig_app_icon(f, a, ctx, cx, cy, size); }
+static void more_row(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, float h, float r, bool pressed)
+{
+    (void)L;
+    if (i == 0) { fig_list_header(f, a, "Add a face", w / 2, 32); return; }
+    const bool shop = i > MF->n;
+    const int e = shop ? 0 : MF->e[i - 1];
+    fig_button_t b = { .icon = shop ? FIG_ICON_OPEN_IN_NEW : e < NFACES ? FIG_ICON_WATCH : -1, .label = shop ? "Get more" : entry_name(e), .sub = shop ? "In the Store" : NULL,
+                       .kind = FIG_BTN_CONTAINER, .trailing = FIG_TRAIL_NONE };
+    if (!shop && e >= NFACES) { b.draw_avatar = more_avatar; b.ctx = (void *)fig_app_at(e - NFACES); }
+    fig_button_draw(f, a, &b, 0, 0, w, h, r, 1, pressed);
+}
+extern const fig_screen_t FIG_SCREEN_MORE_FACES;
+static const fig_app_t *shop_app(void) { return fig__app_any("shop"); }
+static void more_enter(void)
+{
+    if (!fig__screen_mem(&MF, sizeof *MF, &FIG_SCREEN_MORE_FACES)) return;
+    MF->n = faces_in(MF->e, true);
+    fig_list_t *L = &MF->L;
+    L->n = 1 + MF->n + (shop_app() ? 1 : 0); L->draw = more_row;
+    for (int i = 0; i < L->n; i++) { L->h[i] = i ? 104 : FIG_LIST_HEADER_H; L->w[i] = i ? FIG_ROW_W : FIG_LIST_HEADER_W; L->r0[i] = i ? FIG_RADIUS_L : 0; }
+    fig_list_reset(L, FIG_LIST_PAD_TOP, FIG_LIST_PAD_BOTTOM, false);
+}
+static void more_step(float dt) { if (MF) fig_list_step(&MF->L, dt); }
+static void more_draw(const fig_xf_t *f, float a) { if (MF) fig_list_draw(&MF->L, f, a); }
+static void more_press(float x, float y, bool d) { if (MF) fig_list_press(&MF->L, x, y, d); }
+static bool more_drag(int p, int axis, float dx, float dy, float v) { (void)dx; (void)v; return MF && fig_list_drag(&MF->L, p, axis, dy); }
+static void more_tap(float x, float y)
+{
+    const int i = MF ? fig_list_hit(&MF->L, x, y) : 0;
+    if (i < 1) return;
+    fig_sfx(FIG_SFX_CLICK);
+    if (i > MF->n) { fig__face_leave(); fig_nav_jump(NULL); shop_app()->on_open(); return; }
+    const int e = MF->e[i - 1];
+    entry_hide(e, false);
+    int off[MAXOFFER], n = offered(off);
+    fig_spring_snap(&M.pos, offeredIdx(e, off, n));
+    fig_nav_back();
+}
+const fig_screen_t FIG_SCREEN_MORE_FACES = { .name = "more faces", .enter = more_enter, .step = more_step, .draw = more_draw, .press = more_press,
+                                             .tap = more_tap, .drag = more_drag };
 
 void fig__face_step(float dt, bool visible)
 {
@@ -1658,10 +1882,16 @@ void fig__face_step(float dt, bool visible)
     fig_spring_step(&M.zoom, dt);
     if (!M.dragging) fig_spring_step(&M.pos, dt);
     fig_spring_step(&M.editK, dt);
+    fig_spring_step(&M.pagePos, dt); fig_spring_step(&M.slotK, dt);
+    if (M.mode == 1 && !M.pulling && M.upY != 0) { M.upY *= expf(-dt * 18); if (fabsf(M.upY) < 0.5f) M.upY = 0; }
     // long press on the face: the picker
     if (M.down && !M.lpFired && M.mode == 0 && visible && now - M.downT >= 0.5) {
         M.lpFired = true; M.pressedSlot = -1;
         fig__face_picker();
+    }
+    if (M.down && !M.lpFired && M.mode == 1 && visible && !M.dragging && now - M.downT >= 0.5) {      // held in the picker: take it out
+        M.lpFired = true;
+        remove_ask();
     }
 }
 
@@ -1749,6 +1979,7 @@ static void set_face(int fi)
 
 const char *fig__face_edge(int *icon, bool *tonal)
 {
+    if (Mp && M.mode == 2) { const int pg = page_now(); *tonal = false; return pg == PG_STYLE || pg == PG_COLOR ? "Done" : NULL; }
     if (!Mp || M.mode != 1) return NULL;
     int off[MAXOFFER], n = offered(off), i = (int)roundf(M.pos.value);
     if (i < 0 || i >= n) return NULL;
@@ -1761,6 +1992,7 @@ const char *fig__face_edge(int *icon, bool *tonal)
 }
 void fig__face_edge_tap(void)
 {
+    if (Mp && M.mode == 2) { fig_sfx(FIG_SFX_CLICK); fig__face_leave(); return; }
     if (!Mp || M.mode != 1) return;
     int off[MAXOFFER], n = offered(off);
     int i = (int)roundf(M.pos.value);
@@ -1768,6 +2000,8 @@ void fig__face_edge_tap(void)
     if (off[i] >= NFACES) { fig_face_app_set(fig_app_at(off[i] - NFACES), true); faceDrew = true; }
     else { set_face(off[i]); face_chosen(); }
     M.mode = 2;
+    M.page = -1; page_to(0);
+    fig_spring_snap(&M.pagePos, 0); fig_spring_snap(&M.slotK, M.slotK.target);
     fig_spring_to(&M.zoom, 1); fig_spring_to(&M.editK, 1);
     fig_spring_to(&M.pos, offeredIdx(shown_entry(), off, n));
 }
@@ -1779,7 +2013,7 @@ static int slot_at(int fi, float x, float y, float k, float ty)
     float X = (x - C) / k + C, Y = (y - C - ty) / k + C;
     const face_t *F = face_at(fi);
     for (int si = 0; si < F->n; si++) {
-        const slot_t *s = &F->s[si];
+        const slot_t *s = slot_in(fi, si);
         float hw, hh, sx = slot_x(fi, si);
         if (s->shape == SH_CIRCLE) hw = hh = s->d / 2 + 14;
         else { hw = s->d / 2 + 14; hh = 34; if (s->shape == SH_INLINE) { sx = C; hw = 140; } }
@@ -1801,7 +2035,7 @@ static void open_slot(int fi, int si, float x, float y)
     fig_sfx(FIG_SFX_CLICK);
     if (D.on_tap) { D.on_tap(D.tap_ctx); return; }
     if (r->p->on_tap) { r->p->on_tap(); return; }
-    if (r->app && r->app->on_open) { const slot_t *s = &face_at(fi)->s[si]; fig_nav_open_from(s->shape == SH_INLINE ? x : slot_x(fi, si), s->y, s->shape == SH_CIRCLE ? s->d / 2 : 30); r->app->on_open(); }
+    if (r->app && r->app->on_open) { const slot_t *s = slot_in(fi, si); fig_nav_open_from(s->shape == SH_INLINE ? x : slot_x(fi, si), s->y, s->shape == SH_CIRCLE ? s->d / 2 : 30); r->app->on_open(); }
 }
 
 bool fig__face_tap(float x, float y)
@@ -1810,8 +2044,9 @@ bool fig__face_tap(float x, float y)
     if (M.lpFired) { M.lpFired = false; return true; }          // the long press's own lift
     if (M.mode == 1) {                                          // the picker: the face in the middle is the face
         if (fabsf(x - C) < 170 && y < 360) {
-            int off[MAXOFFER], n = offered(off), i = (int)roundf(M.pos.value);
+            int off[MAXOFFER], n = offered_add(off), i = (int)roundf(M.pos.value);
             fig_sfx(FIG_SFX_CLICK);
+            if (i >= 0 && i < n && off[i] == E_ADD) { fig_nav_push(&FIG_SCREEN_MORE_FACES, FIG_ENTER_PUSH); return true; }
             if (i >= 0 && i < n && off[i] >= NFACES) { fig_face_app_set(fig_app_at(off[i] - NFACES), true); fig__face_leave(); return true; }
             if (i >= 0 && i < n) { set_face(off[i]); face_chosen(); }
             fig__face_leave();
@@ -1819,16 +2054,17 @@ bool fig__face_tap(float x, float y)
         return true;
     }
     if (M.mode == 2) {                                          // the editor: a slot opens its provider list
-        const int row = edit_row();
-        int si = slot_at(row, x, y, 0.86f, -18);
-        pal_t *p = pal_face();
-        if (p && hypotf(x - C, y - C) > 184 && y > (si >= 0 ? 410 : C + 100)) {   // the palettes' dots: the nearest
-            pal_pick(p, (int)roundf((90 - atan2f(y - C, x - C) * (180 / PI_F)) / PAL_STEP + (p->np - 1) / 2.0f));
-        } else if (si >= 0) {
+        int now;
+        const int row = edit_row(), pg = page_now(), nc = choices(pg, &now);
+        if (nc > 1 && x > C + 130 && hypotf(x - C, y - C) > 160) choose(pg, (int)roundf(atan2f(y - C, x - C) * (180 / PI_F) / PAL_STEP + (nc - 1) / 2.0f));
+        else if (nc > 1) choose(pg, now + 1 < nc ? now + 1 : 0);
+        else if (pg == PG_SLOTS) {
+            const int si = slot_at(row, x, y, edit_k(), edit_y());
+            if (si < 0) return true;
             M.listFace = row; M.listSlot = si == 3 ? -1 : si;
             fig_sfx(FIG_SFX_CLICK);
             fig_nav_push(&FIG_SCREEN_COMPLICATIONS, FIG_ENTER_PUSH);
-        } else if (y > 400 || y < 60) { fig_sfx(FIG_SFX_CLICK); fig__face_leave(); }
+        }
         return true;
     }
     const int row = shown_row();
@@ -1843,7 +2079,7 @@ bool fig__face_tap(float x, float y)
         return true;
     }
     if (si >= 0) {
-        const slot_t *s = &face_at(row)->s[si];
+        const slot_t *s = slot_in(row, si);
         // circles: only on the disc (the slot's box corners are the face's)
         if (s->shape == SH_CIRCLE && hypotf(x - slot_x(row, si), y - s->y) > s->d / 2 + 8) return false;
         fig_comp_data_t D;
@@ -1876,7 +2112,7 @@ void fig__face_press(float x, float y, bool down)
         const int row = shown_row();
         if (M.mode == 0 && row >= 0) {
             int si = slot_at(row, x, y, 1, 0);
-            const slot_t *s = si >= 0 && si < 3 ? &face_at(row)->s[si] : NULL;
+            const slot_t *s = si >= 0 && si < 3 ? slot_in(row, si) : NULL;
             M.pressedSlot = s && s->shape == SH_CIRCLE && hypotf(x - s->x, y - s->y) <= s->d / 2 + 8 ? si : -1;
         }
     } else { M.down = false; M.pressedSlot = -1; }
@@ -1886,9 +2122,15 @@ bool fig__face_drag(int phase, int axis, float dx, float dy, float v)
 {
     if (!Mp || M.mode == 0) return false;
     M.down = false; M.pressedSlot = -1;
-    int off[MAXOFFER], n = offered(off);
+    int off[MAXOFFER], n = offered_add(off);
     if (M.mode == 1) {                                          // the picker pages the faces (the pager's spring)
         float gap = 466 * 0.6f + 22;
+        if (phase == FIG_DRAG_BEGIN) M.pulling = axis != 0 && (int)roundf(M.pos.value) < n - 1;
+        if (M.pulling) {                                       // up: out it goes, once asked
+            M.upY = dy < 0 ? -dy * 0.8f : 0;
+            if (phase == FIG_DRAG_END) { M.pulling = false; if (dy < -90 || (dy < -30 && v < -600)) remove_ask(); }
+            return true;
+        }
         if (phase == FIG_DRAG_BEGIN) { if (axis != 0) return true; M.dragging = true; M.dragP0 = M.pos.value; return true; }
         if (!M.dragging) return true;
         float p = M.dragP0 - dx / gap;
@@ -1905,10 +2147,14 @@ bool fig__face_drag(int phase, int axis, float dx, float dy, float v)
         M.pos.resting = false;
         return true;
     }
-    // the editor: a swipe is the next palette; right, before the first or with none, puts it away
-    pal_t *p = phase == FIG_DRAG_END && axis == 0 && fabsf(dx) > 60 ? pal_face() : NULL;
-    if (p && (pal_pick(p, pal_now(p) + (dx < 0 ? 1 : -1)) || dx < 0)) return true;
-    if (phase == FIG_DRAG_END && axis == 0 && dx > 80) { fig_sfx(FIG_SFX_CLICK); fig__face_leave(); }
+    // the editor: sideways the next page (right from the first puts it away), up and down the next choice
+    if (phase != FIG_DRAG_END) return true;
+    if (axis != 0) {
+        int now;
+        const int pg = page_now(), nc = choices(pg, &now);
+        if (nc > 1 && fabsf(dy) > 40) choose(pg, now + (dy < 0 ? 1 : -1));
+    } else if (dx < -50) page_to(M.page + 1);
+    else if (dx > 50) { if (M.page > 0) page_to(M.page - 1); else { fig_sfx(FIG_SFX_CLICK); fig__face_leave(); } }
     return true;
 }
 
@@ -1917,7 +2163,7 @@ void fig__face_reload(void)
 {
     pal_save();
     for (int i = 0; AF && i < NAPPF; i++) AF[i].p.pal = -1;
-    for (int i = 0; OP && i < NFACES; i++) OP->p[i].pal = -1;
+    for (int i = 0; OP && i < NFACES; i++) { OP->p[i].pal = -1; OP->sty[i] = -1; }
     asgVer = (uint32_t)-1; dirtyAll = true; heroVer++;
 }
 
@@ -2030,11 +2276,113 @@ void fig__face_list(void)
     const fig_app_t *fa = fig_face_app();
     for (int i = 0; i < n; i++) {
         const fig_app_t *a = o[i] < NFACES ? NULL : fig_app_at(o[i] - NFACES);
+        if (!a && o[i] >= NFACES) continue;
         bool on = a ? a == fa : !fa && o[i] == curFace;
         printf("@FACE %s%s \"%s\"%s\n", a ? "app " : "", a ? a->id : FACES[o[i]].code, entry_name(o[i]), on ? ", on" : "");
     }
     printf("@FACE %d faces\n", n);
     fflush(stdout);
+}
+
+// ===== the faces from the phone (IDK Companion, R1B: docs/r1-extensions.md): the list with each one's style, colours and
+// slots; one worn, changed, taken out of the picker or put back =====
+
+static struct { int at; double again; } rb = { -1, 0 };    // the next message of the list; when it goes again (a face's palettes are known once it was drawn)
+
+static int entry_of(const char *code, int n)
+{
+    char c[24];
+    for (int i = 0; i < NFACES; i++) if ((int)strlen(FACES[i].code) == n && !memcmp(FACES[i].code, code, (size_t)n)) return i;
+    for (int i = 0; i < fig_app_count(); i++)
+        if (can_be_face(fig_app_at(i))) { entry_code(NFACES + i, c, sizeof c); if ((int)strlen(c) == n && !memcmp(c, code, (size_t)n)) return NFACES + i; }
+    return -1;
+}
+static int entry_row(int e) { return e < NFACES ? e : app_row(fig_app_at(e - NFACES)); }
+/// Message k of the list. false: past its end. *none: nothing to say there.
+static bool rb_make(int k, uint8_t *b, int *len)
+{
+    int off[2 * MAXOFFER], n = faces_in(off, false);
+    n += faces_in(off + n, true);
+    char code[24], v[40] = "";
+    b[0] = 'R'; b[1] = '1'; b[2] = 'B';
+    if (k < n) {                         // a face: which, how many, flags, its style of how many, its colour of how many, the colours, "code|name|style,style"
+        const int e = off[k], row = entry_row(e);
+        pal_t *p = row >= 0 ? pal_at(row) : NULL;
+        const int ns = styles_in(row), np = p ? p->np : 0;
+        entry_code(e, code, sizeof code);
+        const uint8_t h[9] = { 0x10, (uint8_t)k, (uint8_t)n, (uint8_t)((e == shown_entry()) | (e >= NFACES) << 1 | entry_off(e) << 2), (uint8_t)(row >= 0 ? style_of(row) : 0), (uint8_t)ns,
+                               (uint8_t)(p ? pal_now(p) : 0), (uint8_t)np, (uint8_t)(row >= 0 ? face_at(row)->n : 0) };
+        memcpy(b + 3, h, 9);
+        int at = 12;
+        for (int i = 0; i < np; i++) { b[at++] = (uint8_t)lroundf(p->sw[i].r * 255); b[at++] = (uint8_t)lroundf(p->sw[i].g * 255); b[at++] = (uint8_t)lroundf(p->sw[i].b * 255); }
+        int w = snprintf((char *)b + at, (size_t)(128 - at), "%s|%s|", code, entry_name(e));
+        at = at + w > 127 ? 127 : at + w;
+        for (int i = 0; i < ns && at < 127; i++) { w = snprintf((char *)b + at, (size_t)(128 - at), "%s%s", i ? "," : "", STYLES[row][i]); at = at + w > 127 ? 127 : at + w; }
+        *len = at;
+        return true;
+    }
+    k -= n;
+    if (k < 3 * n) {                     // a slot of a face: which face, which slot, the types it takes, "label|provider"
+        const int e = off[k / 3], si = k % 3, row = entry_row(e);
+        *len = 0;
+        if (row < 0 || si >= face_at(row)->n) return true;
+        const slot_t *s = slot_in(row, si);
+        uint8_t types = 0;
+        for (int i = 0; i < 3 && s->order[i]; i++) types |= (uint8_t)FIG_COMP_T(s->order[i]);
+        const slotc_t *c = &SC[row * 3 + si];
+        b[3] = 0x11; b[4] = (uint8_t)(k / 3); b[5] = (uint8_t)si; b[6] = types;
+        const int w = snprintf((char *)b + 7, 121, "%s|%s", s->label, c->prov >= 0 ? reg[c->prov].p->id : "");
+        *len = 7 + (w > 120 ? 120 : w);
+        return true;
+    }
+    k -= 3 * n;
+    if (k >= nreg) return false;         // something a slot can show: which, how many, the types it gives, "id|name"
+    b[3] = 0x12; b[4] = (uint8_t)k; b[5] = (uint8_t)nreg; b[6] = (uint8_t)reg[k].p->types;
+    if (reg[k].app && strcmp(reg[k].app->name, reg[k].p->name)) snprintf(v, sizeof v, "%s: ", reg[k].app->name);
+    const int w = snprintf((char *)b + 7, 121, "%s|%s%s", reg[k].p->id, v, reg[k].p->name);
+    *len = 7 + (w > 120 ? 120 : w);
+    return true;
+}
+void fig__face_msg(const uint8_t *m, int n)              // m: after "R1B": 1 the list; 2 wear, 3 style i, 4 colour i, 5 hidden i, 6 slot i: "code" ("code|provider")
+{
+    init();
+    if (!SC || n < 1) return;
+    if (m[0] == 1) { reg_build(); rb.at = 0; return; }
+    if (n < 3 || m[0] > 6) return;
+    const int i = m[1];
+    const char *code = (const char *)m + 2, *bar = memchr(code, '|', (size_t)(n - 2));
+    const int e = entry_of(code, bar ? (int)(bar - code) : n - 2);
+    if (e < 0) { rb.at = 0; return; }                    // (the app went: the phone hears what is there now)
+    const int row = entry_row(e);
+    if (Mp && M.mode) fig__face_leave();
+    if (m[0] == 2) {
+        entry_hide(e, false);
+        if (e >= NFACES) fig_face_app_set(fig_app_at(e - NFACES), true);
+        else { fig_face_app_set(NULL, false); set_face(e); }
+    } else if (m[0] == 3 && row >= 0 && i < styles_in(row)) { OP->sty[row] = (int8_t)i; OP->stySave[row] = true; pal_save(); }
+    else if (m[0] == 4 && row >= 0 && pal_at(row) && i < pal_at(row)->np) { pal_at(row)->pal = i; pal_at(row)->save = true; pal_save(); }
+    else if (m[0] == 5 && e != shown_entry()) entry_hide(e, i != 0);
+    else if (m[0] == 6 && row >= 0 && i < face_at(row)->n && bar) {
+        char k[16], v[32];
+        const int l = n - 2 - (int)(bar + 1 - code);
+        snprintf(v, sizeof v, "%.*s", l, bar + 1);
+        slot_key(k, sizeof k, row, slot_in(row, i)->id);
+        settings_set(k, v[0] ? v : "none");
+        fig__face_reload();
+    }
+    dirtyAll = true;
+    rb.again = fig_now() + 0.8;
+}
+void fig__face_pump(int (*send)(const void *, int))      // each pass: the list, as fast as the link takes it
+{
+    if (rb.again > 0 && fig_now() > rb.again) { rb.again = 0; rb.at = 0; }
+    for (int k = 0; rb.at >= 0 && k < 4; k++) {
+        uint8_t b[128];
+        int len = 0;
+        if (!rb_make(rb.at, b, &len)) { rb.at = -1; return; }
+        if (len && send(b, len) != FIG_OK) return;       // (full: from here again)
+        rb.at++;
+    }
 }
 
 // ===== an app as the watch face (fig_app_t.face_screen; setting "face.app"): the root of the stack becomes its screen,

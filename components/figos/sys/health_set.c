@@ -9,10 +9,13 @@
 #include "board.h"
 #include "esp_log.h"
 #include "fig_clock.h"
+#include "esp_heap_caps.h"
+#include "fig_store_int.h"
 #include "fig_wasm.h"
 #include "figos.h"
 #include "health_set.h"
 #include "settings.h"
+#include "store.h"
 
 static const char *TAG = "health";
 const char *const FIG_HEALTH_ZONE[5] = { "Resting", "Easy", "Fat burn", "Cardio", "Peak" };
@@ -113,6 +116,102 @@ void fig__health_start(void)
     }
 }
 
+// ----- the last days -----
+// The system forgets a day at midnight, so what the apps' weeks show is noted here once an hour (at 55 minutes: the day's
+// last note is five minutes short of it). One small record on the watch's flash; it goes with a factory reset.
+#define PAST_NS "figos.health"
+static struct { uint8_t v, pad[3]; fig_health_past_t d[FIG_HEALTH_PAST]; } *past;    // d[0]: the newest
+static double pastNext;
+/// The local date of t, as days since 1970 (0: the clock isn't set).
+static int32_t date_of(time_t t)
+{
+    struct tm tm;
+    localtime_r(&t, &tm);
+    const int y = tm.tm_year + 1899;                           // whole years before this one
+    return tm.tm_year < 120 ? 0 : (int32_t)(y * 365 + y / 4 - y / 100 + y / 400 - 719162 + tm.tm_yday);
+}
+static int32_t today_of(void) { return date_of(time(NULL)); }
+int fig_health_rest(const fig_health_day_t *d)
+{
+    int low[3] = { 0 }, n = 0;
+    for (int h = 0; h < FIG_HEALTH_HOURS; h++) {
+        int v = d->hr_lo[h];
+        if (v < 25 || d->steps_h[h] > 600) continue;
+        for (int i = 0; i < 3; i++) if (!low[i] || v < low[i]) { for (int k = 2; k > i; k--) low[k] = low[k - 1]; low[i] = v; if (n < 3) n++; break; }
+    }
+    return n < 2 ? 0 : (low[0] + low[1] + low[2]) / n;
+}
+static void short_day(const fig_health_day_t *d, const fig_sleep_t *s, fig_health_past_t *o)
+{
+    memset(o, 0, sizeof *o);
+    o->day = today_of();
+    int sum = 0, n = 0;
+    #define LO(a, b) if ((b) && (!(a) || (b) < (a))) a = (b)
+    #define HI(a, b) if ((b) > (a)) a = (b)
+    for (int h = 0; h < FIG_HEALTH_HOURS; h++) {
+        LO(o->spo2_lo, d->spo2_lo[h]); HI(o->spo2_hi, d->spo2_hi[h]);
+        LO(o->stress_lo, d->stress_lo[h]); HI(o->stress_hi, d->stress_hi[h]);
+        if (d->stress_hi[h]) { sum += (d->stress_lo[h] + d->stress_hi[h]) / 2; n++; }
+    }
+    #undef LO
+    #undef HI
+    #define U16(v) (uint16_t)((v) < 0 ? 0 : (v) > 65535 ? 65535 : (v))
+    o->stress_mid = (uint8_t)(n ? sum / n : 0);
+    o->hr_lo = (uint8_t)d->hr_min; o->hr_hi = (uint8_t)d->hr_max; o->hr_rest = (uint8_t)fig_health_rest(d);
+    o->steps = U16(d->steps); o->kcal = U16(d->kcal); o->active_min = U16(d->active_min); o->dist_10m = U16(d->dist_m / 10);
+    #undef U16
+    o->stand = (uint8_t)(d->stand > 0 ? d->stand : 0);
+    if (s->valid && date_of(s->end) == o->day) {                 // (last night's, not an older one)
+        uint32_t asleep = 0, deep = 0, all = 0;
+        for (int i = 0; i < s->n && i < FIG_SLEEP_STAGES; i++) { all += s->stage[i].seconds; if (s->stage[i].kind) asleep += s->stage[i].seconds; if (s->stage[i].kind == 3) deep += s->stage[i].seconds; }
+        o->sleep_min = (uint16_t)((all ? asleep : (uint32_t)(s->end - s->start)) / 60); o->deep_min = (uint16_t)(deep / 60); o->stages = all > 0;
+    }
+}
+static bool past_load(void)
+{
+    if (past) return true;
+    struct fstore *st = fig__store();
+    if (!st || !(past = heap_caps_calloc(1, sizeof *past, MALLOC_CAP_SPIRAM))) return false;
+    if (fstore_get(st, PAST_NS, "days", past, sizeof *past) != (int)sizeof *past || past->v != 1) memset(past, 0, sizeof *past);
+    past->v = 1;
+    return true;
+}
+static void past_note(void)
+{
+    time_t t = time(NULL);
+    pastNext = fig_now() + 60 + (double)((3300 + 3600 - t % 3600 - 60) % 3600);
+    const fig_app_t *a = fig__app_any("activity");
+    fig_health_day_t d;
+    fig_sleep_t s;
+    if (!a || !today_of() || fig_health_today(a, &d) != FIG_OK || fig_health_sleep(a, &s) != FIG_OK || !past_load()) return;
+    fig_health_past_t now;
+    short_day(&d, &s, &now);
+    if (!now.hr_hi && !now.steps && !now.sleep_min) return;                 // (nothing to note yet)
+    if (now.day < past->d[0].day) memset(past->d, 0, sizeof past->d);       // the date was set back: the later days aren't true
+    if (now.day != past->d[0].day) memmove(past->d + 1, past->d, sizeof past->d - sizeof past->d[0]);
+    else if (!memcmp(&now, &past->d[0], sizeof now)) return;
+    past->d[0] = now;
+    fstore_op_t op = { FSTORE_PUT, "days", past, sizeof *past };
+    fstore_commit(fig__store(), PAST_NS, 8192, &op, 1);
+}
+int fig_health_past(const fig_app_t *app, fig_health_past_t out[FIG_HEALTH_PAST])
+{
+    fig_health_day_t d;
+    fig_sleep_t s;
+    memset(out, 0, FIG_HEALTH_PAST * sizeof *out);
+    int r = fig_health_today(app, &d);
+    if (r != FIG_OK || (r = fig_health_sleep(app, &s)) != FIG_OK) return r;
+    fig_health_past_t *now = &out[FIG_HEALTH_PAST - 1];
+    short_day(&d, &s, now);
+    past_load();
+    for (int ago = 1; ago < FIG_HEALTH_PAST; ago++) {
+        fig_health_past_t *o = &out[FIG_HEALTH_PAST - 1 - ago];
+        if (fig__health_past_played(ago, o)) continue;
+        for (int i = 0; past && i < FIG_HEALTH_PAST; i++) if (now->day && past->d[i].day == now->day - ago) *o = past->d[i];
+    }
+    return FIG_OK;
+}
+
 // ----- the watching -----
 
 static bool watching(void)
@@ -121,7 +220,12 @@ static bool watching(void)
     for (unsigned i = 0; i < sizeof W; i++) if (val[W[i]] > 0) return true;
     return false;
 }
-double fig__health_due(void) { return trying >= 0 ? tried + 10 : !started ? 20 : watching() ? next : 1e18; }
+double fig__health_due(void)
+{
+    if (trying >= 0) return tried + 10;
+    if (!started) return 20;
+    return watching() && next < pastNext ? next : pastNext;
+}
 
 static void tell(const char *id, const char *title, const char *text)
 {
@@ -189,6 +293,8 @@ void fig__health_frame(double now)
         for (int k = 0; k < 3; k++) if (val[A[k]] >= 0 && !(broke >> k & 1) && board_health_auto(k, -1) == !val[A[k]]) { auto_set(k, val[A[k]]); return; }
         goals_set();
         started = true;
+        pastNext = now + 60;
     }
     if (now >= next && watching()) look();
+    if (now >= pastNext) past_note();
 }

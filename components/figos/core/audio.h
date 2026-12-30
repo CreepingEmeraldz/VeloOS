@@ -11,6 +11,8 @@ void audio_volume(int pct);
 void audio_rec_start(bool chime);
 /// Stops; the samples (PSRAM, valid until the next start) and how many.
 const int16_t *audio_rec_stop(size_t *n);
+/// Stops; the recording as the phone gets it (voice_clip.h), the caller's to free. NULL: nothing was recorded.
+struct voice_clip *audio_rec_take(void);
 bool audio_recording(void);
 /// Playing: samples go out as they're given (blocking while the codec takes them); audio_level follows them.
 void audio_play(const int16_t *s, size_t n);

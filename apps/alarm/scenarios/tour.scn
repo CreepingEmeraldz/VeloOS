@@ -1,0 +1,104 @@
+# Alarms: none yet, two set, one with its days, ringing with the screen off (snooze, then stop), missed, deleted
+console alarm clear
+wait 0.4
+open alarm
+wait 1.2
+expect text No alarms
+shot 01-none
+tap 233 420
+wait 1.2
+expect screen alarm-time
+shot 02-time
+tap 189 66
+wait 0.4
+tap 277 66
+wait 0.6
+shot 03-evening
+tap 233 420
+wait 0.6
+expect text Rings in
+shot 04-set
+wait 4
+expect screen alarm
+expect text 7:00 PM
+console alarm 6:30 weekdays
+console alarm 22:15 off
+console alarm 9:00 daily
+wait 0.8
+shot 05-list
+swipe up
+wait 1.5
+shot 06-list-end
+swipe down
+wait 1.5
+tap 200 220
+wait 1.2
+expect screen alarm-page
+expect text 6:30 AM
+shot 07-page
+drag 233 330 233 200 0.4
+wait 1
+shot 08-page-more
+expect text Mon
+tap 233 262
+wait 1.2
+expect screen alarm-days
+shot 09-days
+drag 233 330 233 160 0.4
+wait 1
+tap 233 180
+wait 0.5
+shot 10-days-picked
+swipe back
+wait 1
+shot 11-page-days
+swipe back
+wait 1
+# it rings: snoozed; then one rings at its time with the screen off, and the snoozed one after its minutes
+console alarm ring
+wait 1.5
+expect screen alarm-ring
+shot 12-ring
+tap 233 300
+wait 1.2
+expect no-text Stop
+console alarm 15:39 once
+wait 1
+console lock
+wait 125
+expect screen alarm-ring
+expect text 3:39 PM
+shot 13-its-time
+tap 233 420
+wait 1.5
+expect no-text Snooze
+console lock
+wait 480
+expect screen alarm-ring
+expect text 6:30 AM
+tap 233 420
+wait 1.5
+# left alone it snoozes by itself, and says so after the third time
+console alarm ring
+wait 66
+expect no-text Snooze
+# deleted
+home
+wait 1
+open alarm
+wait 1.2
+tap 200 220
+wait 1.2
+swipe up
+wait 1.5
+swipe up
+wait 1.5
+tap 233 420
+wait 0.8
+expect dialog
+shot 14-delete
+tap 305 357
+wait 1.5
+expect screen alarm
+expect no-text 6:30
+shot 15-deleted

@@ -70,7 +70,7 @@ static void ring_drop(int i)
 /// Apps removed since are left out.
 static void ring_clean(void)
 {
-    for (int i = ringN - 1; i >= 0; i--) if (!ring[i]->id || fig__app_any(ring[i]->id) != ring[i]) ring_drop(i);
+    for (int i = ringN - 1; i >= 0; i--) if (!fig__app_here(ring[i])) ring_drop(i);
 }
 
 void fig__recent_note(const fig_app_t *app)
@@ -110,13 +110,15 @@ static size_t pack(const uint16_t *p, uint8_t *o)
     }
     return (size_t)(o - s);
 }
-static void unpack(const look_t *l, int y, uint16_t *p)
+/// Row y of a picture, and for each of its pixels the last one to the right in a run of its colour.
+static void unpack(const look_t *l, int y, uint16_t *p, uint8_t *last)
 {
+    _Static_assert(PIC <= 256, "a pixel's place in a byte");
     const uint8_t *s = l->px + l->row[y];
     for (int x = 0; x < PIC;) {
         int n = *s & 0x7F;
-        if (*s++ & 0x80) { uint16_t c; memcpy(&c, s, 2); s += 2; while (n--) p[x++] = c; }
-        else { memcpy(&p[x], s, (size_t)n * 2); s += n * 2; x += n; }
+        if (*s++ & 0x80) { uint16_t c; memcpy(&c, s, 2); s += 2; memset(last + x, x + n - 1, (size_t)n); while (n--) p[x++] = c; }
+        else { memcpy(&p[x], s, (size_t)n * 2); s += n * 2; while (n--) { last[x] = (uint8_t)x; x++; } }
     }
 }
 /// `app`, whose screen s is on top, is being left: what the panel shows is its picture (a board that doesn't keep a whole frame
@@ -168,6 +170,7 @@ void fig__recent_look(const fig_app_t *app, const fig_screen_t *s)
     }
 }
 /// The picture round, r about (cx, cy) (screen px).
+#define RB(c) (((uint32_t)(c) >> 11) << 16 | ((c) & 31u))      // red and blue in one word, 16 bits each
 static void picture(const look_t *l, float cx, float cy, float r, float a)
 {
     cx = gfx_px(cx); cy = gfx_px(cy); r = gfx_px(r);
@@ -184,6 +187,7 @@ static void picture(const look_t *l, float cx, float cy, float r, float a)
     const int step = (int)(65536.0f * PIC / (2 * r)), top = (PIC - 1) * 65536 - 1;
     const int ox = (int)(PIC * 32768.0f - cx * step) - 32768, oy = (int)(PIC * 32768.0f - cy * step) - 32768;
     uint16_t line[2][PIC];
+    uint8_t last[2][PIC];
     int have[2] = { -1, -1 };
     uint8_t row[FIG_W * 4];
     for (int y = y0; y < y1; y++) {
@@ -197,21 +201,44 @@ static void picture(const look_t *l, float cx, float cy, float r, float a)
         if (a1 <= a0) continue;
         int sy = oy + y * step;
         sy = sy < 0 ? 0 : sy > top ? top : sy;
-        const int j = sy >> 16, fy = sy >> 11 & 31;
-        for (int k = j; k <= j + 1; k++) if (have[k & 1] != k) { unpack(l, k, line[k & 1]); have[k & 1] = k; }
+        const int j = sy >> 16;
+        const uint32_t fy = (uint32_t)sy >> 11 & 31;
+        for (int k = j; k <= j + 1; k++) if (have[k & 1] != k) { unpack(l, k, line[k & 1], last[k & 1]); have[k & 1] = k; }
         const uint16_t *p0 = line[j & 1], *p1 = line[(j + 1) & 1];
-        uint8_t *o = row;
-        for (int x = a0, sx = ox + a0 * step; x < a1; x++, sx += step, o += 4) {
-            const int q = sx < 0 ? 0 : sx > top ? top : sx, i = q >> 16, fx = q >> 11 & 31;
-            const uint16_t A = p0[i], B = p0[i + 1], D = p1[i], E = p1[i + 1];
-            o[3] = 255;
-            if (A == B && D == E && A == D) { o[0] = (uint8_t)((A >> 11) * 33 >> 2); o[1] = (uint8_t)((A >> 5 & 63) * 65 >> 4); o[2] = (uint8_t)((A & 31) * 33 >> 2); continue; }
-            const int w0 = (32 - fx) * (32 - fy), w1 = fx * (32 - fy), w2 = (32 - fx) * fy, w3 = fx * fy;
-            o[0] = (uint8_t)(((A >> 11) * w0 + (B >> 11) * w1 + (D >> 11) * w2 + (E >> 11) * w3) * 33 >> 12);
-            o[1] = (uint8_t)(((A >> 5 & 63) * w0 + (B >> 5 & 63) * w1 + (D >> 5 & 63) * w2 + (E >> 5 & 63) * w3) * 65 >> 14);
-            o[2] = (uint8_t)(((A & 31) * w0 + (B & 31) * w1 + (D & 31) * w2 + (E & 31) * w3) * 33 >> 12);
+        const uint8_t *e0 = last[j & 1], *e1 = last[(j + 1) & 1];
+        uint8_t *to = alpha >= 256 ? gfx_solid_row(a0, y, a1 - a0) : NULL, *o = to ? to : row;     // whole: straight into the frame
+        const int n = to ? 3 : 4;
+        uint32_t lrb = 0, lg = 0, qrb = 0, qg = 0;       // the two columns either side, blended down
+        int was = -1;
+        for (int x = a0, sx = ox + a0 * step; x < a1; x++, sx += step, o += n) {
+            const int q = sx < 0 ? 0 : sx > top ? top : sx, i = q >> 16;
+            const uint32_t fx = (uint32_t)q >> 11 & 31;
+            if (i != was) {
+                if (i == was + 1 && was >= 0) { lrb = qrb; lg = qg; }
+                else { const uint32_t u = p0[i], d = p1[i]; lrb = RB(u) * (32 - fy) + RB(d) * fy; lg = (u >> 5 & 63) * (32 - fy) + (d >> 5 & 63) * fy; }
+                const uint32_t u = p0[i + 1], d = p1[i + 1];
+                qrb = RB(u) * (32 - fy) + RB(d) * fy; qg = (u >> 5 & 63) * (32 - fy) + (d >> 5 & 63) * fy;
+                was = i;
+                // one colour as far as both rows go (a screen is mostly its background): worked out once
+                const int e = e0[i] < e1[i] ? e0[i] : e1[i];
+                if (e - i > 2 && sx >= 0) {
+                    int m = (int)((((int64_t)e << 16) - sx + step - 1) / step);
+                    if (m > a1 - x) m = a1 - x;
+                    const uint8_t r8 = (uint8_t)((lrb >> 16) * 33 >> 7), g8 = (uint8_t)(lg * 65 >> 9), b8 = (uint8_t)((lrb & 0xFFFF) * 33 >> 7);
+                    if (to && r8 == g8 && g8 == b8) memset(o, r8, (size_t)m * 3);
+                    else for (uint8_t *t = o, *te = o + m * n; t < te; t += n) { t[0] = r8; t[1] = g8; t[2] = b8; if (!to) t[3] = 255; }
+                    x += m - 1; sx += step * (m - 1); o += n * (m - 1);
+                    was = -1;
+                    continue;
+                }
+            }
+            const uint32_t rb = lrb * (32 - fx) + qrb * fx, g = lg * (32 - fx) + qg * fx;
+            o[0] = (uint8_t)((rb >> 16) * 33 >> 12);
+            o[1] = (uint8_t)(g * 65 >> 14);
+            o[2] = (uint8_t)((rb & 0xFFFF) * 33 >> 12);
+            if (!to) o[3] = 255;
         }
-        gfx_rgba_row(a0, y, row, a1 - a0, alpha > 256 ? 256 : alpha);
+        if (!to) gfx_rgba_row(a0, y, row, a1 - a0, alpha > 256 ? 256 : alpha);
     }
     gfx_touch(x0, y0, x1, y1);
 }
@@ -249,7 +276,7 @@ static void one(const fig_xf_t *f, float a, int i)
 static void open_one(int i)
 {
     const fig_app_t *a = ring[i];
-    if (fig__app_any(a->id) != a) { ring_clean(); return; }
+    if (!fig__app_here(a)) { ring_clean(); return; }
     fig_sfx(FIG_SFX_CLICK);
     fig_nav_jump(NULL);
     fig_nav_open_from(FIG_REF_C, CY, R0);

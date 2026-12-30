@@ -516,8 +516,8 @@ static inline uint32_t cit_next(const circ_t *k, cit_t *it)
     return v;
 }
 
-// pixels [x0, x1) of row y on the circle's rim, blended
-static void circ_aa(ctx_t *c, int y, float py, const circ_t *k, float cx, float cy, int x0, int x1, const paint_t *p)
+// pixels [x0, x1) of row y on the circle's rim, blended; out: what the circle leaves of them (a ring's inner edge)
+static inline void circ_rim(ctx_t *c, int y, float py, const circ_t *k, float cx, float cy, int x0, int x1, const paint_t *p, bool out)
 {
     if (x0 >= x1 || !clipx(c, y, &x0, &x1)) return;
     mark(c, y, x0, x1);
@@ -528,7 +528,7 @@ static void circ_aa(ctx_t *c, int y, float py, const circ_t *k, float cx, float 
         if (!k->exact && n > 16) n = 16;    // an ellipse's steps aren't exact: start again every 16 pixels
         cit_start(k, &it, cx, cy, py, x);
         for (int i = 0; i < n; i++, q += 3) {
-            uint32_t a = alpha_of(p, cit_next(k, &it));
+            uint32_t v = cit_next(k, &it), a = alpha_of(p, out ? 4096 - v : v);
             if (a >= 255) { q[0] = p->r; q[1] = p->g; q[2] = p->b; }
             else if (a) {
                 uint32_t ka = 255 - a;
@@ -539,6 +539,15 @@ static void circ_aa(ctx_t *c, int y, float py, const circ_t *k, float cx, float 
         }
         x += n;
     }
+}
+
+static void circ_aa(ctx_t *c, int y, float py, const circ_t *k, float cx, float cy, int x0, int x1, const paint_t *p)
+{
+    circ_rim(c, y, py, k, cx, cy, x0, x1, p, false);
+}
+static void hole_aa(ctx_t *c, int y, float py, const circ_t *k, float cx, float cy, int x0, int x1, const paint_t *p)
+{
+    circ_rim(c, y, py, k, cx, cy, x0, x1, p, true);
 }
 
 // the circle's row y, restricted to pixels [lo, hi]
@@ -687,6 +696,34 @@ static void arc(ctx_t *c, float cx, float cy, float r, float w, float a0, float 
         int as0 = 0, as1 = -1, af0 = 0, af1 = -1, bs0 = 0, bs1 = -1, bf0 = 0, bf1 = -1;
         if (!circ_row(&ko, cx, cy, py, &os0, &os1, &of0, &of1)) continue;
         bool hi = has_in && circ_row(&ki, cx, cy, py, &is0, &is1, &if0, &if1);
+        // most rows meet no cap, and so no ray inside the band: its outer edge, its inside and its inner edge, on the left and
+        // on the right, each half in the sweep or not as a whole. The same pixels as below, without cutting the row up
+        if ((full || (fabsf(py - p0y) > hw + 1.5f && fabsf(py - p1y) > hw + 1.5f)) &&
+            of0 <= of1 && (!hi || (if0 <= if1 && of0 <= is0 && is1 <= of1))) {
+            const int lx = of0, rx = of1;                     // a pixel of each half
+            bool lin = true, rin = true;
+            if (!full) {
+                float vx = lx + 0.5f - cx;
+                bool c0 = d0x * vy - d0y * vx >= 0, c1 = vx * d1y - vy * d1x >= 0;
+                lin = wide ? (c0 || c1) : (c0 && c1);
+                vx = rx + 0.5f - cx;
+                c0 = d0x * vy - d0y * vx >= 0; c1 = vx * d1y - vy * d1x >= 0;
+                rin = wide ? (c0 || c1) : (c0 && c1);
+            }
+            if (lin) {
+                circ_aa(c, y, py, &ko, cx, cy, os0, of0, p);
+                span_cov(c, y, of0, hi ? is0 : of1 + 1, p, 4096);
+                if (hi) hole_aa(c, y, py, &ki, cx, cy, is0, if0, p);
+            }
+            if (rin) {
+                if (hi) {
+                    hole_aa(c, y, py, &ki, cx, cy, if1 + 1, is1 + 1, p);
+                    span_cov(c, y, is1 + 1, of1 + 1, p, 4096);
+                }
+                if (hi || lin) circ_aa(c, y, py, &ko, cx, cy, of1 + 1, os1 + 1, p);
+            }
+            continue;
+        }
         bool ha = false, hb = false;
         int cut[20], nc = 0;
         cut[nc++] = os0; cut[nc++] = of0; cut[nc++] = of1 + 1; cut[nc++] = os1 + 1;

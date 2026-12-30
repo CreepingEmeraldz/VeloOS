@@ -1,4 +1,5 @@
-// The phone's keypad and its favourite contacts, on the watch: IDK Companion places the call (core/companion.h). The number
+// The phone's keypad and its favourite contacts. The watch calls by itself, through Bluetooth hands-free (board_call); not
+// joined to the phone for calls, it has IDK Companion ring from the phone (core/companion.h). The number
 // is grouped as it is read out, takes the largest type that fits, and past that shows its end. The favourites are kept
 // on the watch, so they are there before the phone is. Memory: taken when a screen opens, given back when the last goes.
 #include "dialer.h"
@@ -7,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../../components/figos/core/board.h"
 #include "../../components/figos/core/companion.h"
 #include "../../components/figos/ui/phone_ui.h"
 #include "esp_heap_caps.h"
@@ -85,9 +87,14 @@ static bool ui(void)
     return D != NULL;
 }
 
-static void call(const char *number)
+static void call(const char *number, const char *name)
 {
     if (!number[0] || dialing) return;
+    if (board_call(number, name) == FIG_OK) {            // the watch's own call: its microphone and speaker, its call screen
+        fig_sfx(FIG_SFX_START);
+        fig_confirm_show(true, "Calling", &DIALER_APP);
+        return;
+    }                                                    // (it isn't joined to the phone for calls: the phone rings it)
     if (cp_dial(number) != FIG_OK) { fig_sfx(FIG_SFX_FAILURE); fig_confirm_show(false, cp_err_title(CP_ERR_OFFLINE), &DIALER_APP); return; }
     dialing = true;
     fig_sfx(FIG_SFX_START);
@@ -123,14 +130,14 @@ static void f_draw(const fig_xf_t *f, float a)
     if (!D) return;
     if (D->nfavs) fig_list_draw(&D->L, f, a);
     else if (!cp_on()) fig__phone_page(f, a, FIG_ICON_SMARTPHONE, cp_err_title(CP_ERR_OFFLINE), "Your favorites come from IDK Companion");
-    else fig__phone_page(f, a, FIG_ICON_GROUPS, "No favorites yet", "Star a contact on your phone");
+    else fig__phone_page(f, a, FIG_ICON_GROUPS, "No favorites yet", "Add some on the phone");
 }
 static void f_press(float x, float y, bool d) { if (D && D->nfavs) fig_list_press(&D->L, x, y, d); }
 static bool f_drag(int p, int axis, float dx, float dy, float v) { (void)dx; (void)v; return D && D->nfavs && fig_list_drag(&D->L, p, axis, dy); }
 static void f_tap(float x, float y)
 {
     int i = D && D->nfavs ? fig_list_hit(&D->L, x, y) : 0;
-    if (i > 0) call(D->favs[i - 1].number);
+    if (i > 0) call(D->favs[i - 1].number, D->favs[i - 1].name);
 }
 static const fig_screen_t FAVS = { .name = "dialer-favs", .app = &DIALER_APP, .enter = f_enter, .step = f_step, .draw = f_draw,
                                    .press = f_press, .tap = f_tap, .drag = f_drag };
@@ -231,7 +238,7 @@ static void tap(float x, float y)
 static const char *edge(int *icon, bool *tonal) { (void)icon; bool n = D && D->len; *tonal = !n; return dialing ? NULL : n ? "Call" : "Favorites"; }
 static void edge_tap(void)
 {
-    if (D && D->len) call(D->num);
+    if (D && D->len) call(D->num, NULL);
     else fig_nav_push(&FAVS, FIG_ENTER_PUSH);
 }
 static const fig_screen_t MAIN = { .name = "dialer", .app = &DIALER_APP, .enter = enter, .step = step, .draw = draw, .press = press,
@@ -281,7 +288,7 @@ static void tile_draw(const fig_xf_t *f, float a)
     int n = tile_favs();
     if (!n) {
         fig__phone_line(&FIG_TYPE_TITLE_MEDIUM, "No favorites yet", f, C, 200, 370, th->onSurface, a);
-        fig__phone_line(&FIG_TYPE_BODY_MEDIUM, cp_on() ? "Star a contact on your phone" : "Open IDK Companion", f, C, 242, 390, th->onSurfaceVariant, a);
+        fig__phone_line(&FIG_TYPE_BODY_MEDIUM, cp_on() ? "Add some on the phone" : "Open IDK Companion", f, C, 242, 390, th->onSurfaceVariant, a);
         return;
     }
     for (int i = 0; i < n; i++) {
@@ -294,7 +301,7 @@ static void tile_tap(float x, float y)
 {
     (void)x;
     int i = y >= TILE_Y ? (int)((y - TILE_Y) / TILE_DY) : -1;
-    if (i >= 0 && i < tile_favs()) { call(T[i].number); return; }
+    if (i >= 0 && i < tile_favs()) { call(T[i].number, T[i].name); return; }
     fig_sfx(FIG_SFX_CLICK);
     fig_nav_open_from(C, C, 120);
     on_open();

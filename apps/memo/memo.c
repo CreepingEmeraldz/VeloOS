@@ -14,6 +14,8 @@
 #include <time.h>
 
 #include "../../components/figos/core/companion.h"
+#include "../../components/figos/core/voice_clip.h"
+#include "../../components/figos/sys/fig_clock.h"
 #include "../../components/figos/ui/phone_ui.h"
 #include "esp_heap_caps.h"
 #include "fig_dialog.h"
@@ -61,7 +63,7 @@ static void when(uint32_t at, char *o, size_t cap)
     time_t t = at, now = time(NULL);
     struct tm a, b;
     localtime_r(&t, &a); localtime_r(&now, &b);
-    if (a.tm_year == b.tm_year && a.tm_yday == b.tm_yday) strftime(o, cap, "%H:%M", &a);
+    if (a.tm_year == b.tm_year && a.tm_yday == b.tm_yday) fig__clock_hm(&a, o, cap, true);
     else strftime(o, cap, "%d %b", &a);
 }
 
@@ -233,7 +235,6 @@ static void failed(cp_err_t e) { fig_sfx(FIG_SFX_FAILURE); gone(); fig_confirm_s
 
 static void mic(fig_textview_t *tv, int ev)
 {
-    size_t n = 0;
     if (ev == FIG_TV_MIC_START) {
         if (U->dict) return;
         fig_perm_t p = fig_permission(&MEMO_APP, FIG_PERM_MIC);
@@ -246,17 +247,17 @@ static void mic(fig_textview_t *tv, int ev)
         if (fig_textview_state(tv) == FIG_TV_IDLE) fig_textview_caret(tv, len);
         U->dict = ++dictId ? dictId : ++dictId;
         waitTold = false;
-        if (!fig_textview_pending(tv, U->dict)) { fig_mic_stop(&MEMO_APP, &n); U->dict = 0; }
+        if (!fig_textview_pending(tv, U->dict)) { vc_free(fig_mic_take(&MEMO_APP)); U->dict = 0; }
         return;
     }
     bool listening = false;
     if (!U->dict || fig_textview_pending_id(tv, &listening) != U->dict || !listening) return;
-    const int16_t *pcm = fig_mic_stop(&MEMO_APP, &n);
-    if (ev == FIG_TV_MIC_CANCEL) { gone(); return; }
-    if (!pcm || !fig_mic_speech()) { failed(pcm ? CP_ERR_NO_SPEECH : CP_ERR_MIC); return; }
+    voice_clip_t *c = fig_mic_take(&MEMO_APP);
+    if (ev == FIG_TV_MIC_CANCEL) { vc_free(c); gone(); return; }
+    if (!c || !vc_speech(c)) { failed(c ? CP_ERR_NO_SPEECH : CP_ERR_MIC); vc_free(c); return; }
     fig_sfx(FIG_SFX_CLICK);
     fig_textview_pending_wait(tv, U->dict, NULL);
-    cp_reply_voice(CP_DICTATE, pcm, n);  // (what fails shows in its state, below)
+    cp_reply_voice(CP_DICTATE, c);  // (what fails shows in its state, below)
 }
 
 static void n_step(float dt)
@@ -392,5 +393,5 @@ static void draw_icon(const fig_xf_t *f, float a, float cx, float cy, float d)
         fig_rrect(f, cx - w * 0.30f, cy - h * 0.24f + (float)i * h * 0.20f, i == 2 ? w * 0.36f : w * 0.60f, 0.075f * r, FIG_RADIUS_FULL(0.075f * r), th->primary, a);
 }
 
-const fig_app_t MEMO_APP = { .id = "memo", .name = "Notes", .icon = FIG_ICON_EDIT, .draw_icon = draw_icon, .seed = 0xFACD35,
+const fig_app_t MEMO_APP = { .id = "memo", .name = "Notes", .icon = FIG_ICON_EDIT, .draw_icon = draw_icon, .seed = 0xFACD35, .optional = true,
                              .on_open = on_open, .on_frame = on_frame, .on_lock = on_lock };

@@ -1,0 +1,54 @@
+# Calendar: the phone's events, the month turned and back, a day picked, an event, the tile; no permission
+companion on
+companion calendar 8
+wait 0.5
+open calendar
+wait 2.5
+expect screen calendar
+expect text October
+shot 01-month
+swipe up
+wait 1.5
+shot 02-events
+swipe up
+wait 1.5
+shot 03-more
+tap 233 285
+wait 1.2
+expect screen calendar-event
+expect text Nile
+shot 04-event
+swipe back
+wait 1.2
+swipe down
+swipe down
+wait 1.5
+drag 330 260 120 260 0.3
+wait 1.2
+shot 05-next-month
+tap 233 70
+wait 1.0
+shot 06-back-today
+expect text October
+drag 120 260 330 260 0.3
+wait 1.2
+expect text September
+expect screen calendar
+drag 330 260 120 260 0.3
+wait 1.2
+tap 77 298
+wait 1
+expect text Tomorrow
+shot 07-day-picked
+companion calendar denied
+swipe back
+wait 1
+open calendar
+wait 2
+shot 08-denied
+home
+wait 1
+set tile.0 calendar
+swipe left
+wait 1.5
+shot 09-tile

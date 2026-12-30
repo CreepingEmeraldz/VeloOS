@@ -1,17 +1,15 @@
-// The watch's mic as the stock recorder gives it, made into a clip: which channels it has, its level for the meter, and
-// a gain. Measured on a watch (cmf-watch-sdk docs/abi-1.4.md "Mic", 2026-11-26): two channels, 63,000 B/s, channel 0 the
+// The watch's mic as the stock recorder gives it, made into a clip: which channels it has, and its level for the
+// meter. Measured on a watch (cmf-watch-sdk docs/abi-1.4.md "Mic", 2026-11-26): two channels, 63,000 B/s, channel 0 the
 // mic; speech is quiet (peaks 3,500…4,500 of 32,767) over a noise of about 50 RMS. The emulator gives one, 32,000 B/s.
 #pragma once
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 
 #define MIC_WINDOW_MS 400
 #define MIC_STEREO_BPS 44000             // one channel never comes near it, with 4 KB still in the stock's ring too
 #define MIC_LIFT_DB 14                   // what the meter adds: speech near this mic reads as it does on the reference board
-#define MIC_FRAME 320                    // 20 ms
 
 typedef struct { uint32_t t0, bytes, total, best; bool counting, stereo; } mic_t;
 
@@ -54,25 +52,4 @@ static inline float mic_meter(float was, float db)
     float v = (db + MIC_LIFT_DB + 45) / 35;
     v = v < 0 ? 0 : v > 1 ? 1 : v;
     return was < 0 || v >= was ? v : was + (v - was) * 0.2f;
-}
-
-// The clip brought to a steady loudness (12× at most, as the SDK's voice typing): its 200 loudest ms, but for the 60
-// loudest (a knock on the glass), to −20 dBFS, which leaves its peaks room. The gain it used.
-static inline float mic_gain(int16_t *s, size_t n)
-{
-    uint16_t hist[97] = { 0 };
-    for (size_t f = 0; f + MIC_FRAME <= n; f += MIC_FRAME) {
-        int k = (int)-mic_dbfs(s + f, MIC_FRAME, 1);
-        hist[k < 0 ? 0 : k > 96 ? 96 : k]++;
-    }
-    int k = 0;
-    for (int seen = 0; k < 96 && (seen += hist[k]) < 13; k++) {}
-    float g = powf(10, (float)(k - 20) / 20);
-    g = g < 1 ? 1 : g > 12 ? 12 : g;
-    if (g > 1.05f)
-        for (size_t i = 0; i < n; i++) {
-            float v = s[i] * g;
-            s[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
-        }
-    return g;
 }

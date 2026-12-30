@@ -9,15 +9,32 @@ shot 03-measuring
 console watch hr 72
 wait 2
 expect text 72
-expect text 52–148 today
+expect text 52–148 bpm
 shot 04-reading
+swipe up
+wait 1.5
+expect text At rest
+shot 04b-more
+swipe up
+wait 1.5
+shot 04c-more
+swipe up
+wait 1.5
+shot 04d-more
+swipe up
+wait 1.5
+shot 04e-end
+swipe back
+wait 1
+open heart
+wait 1.5
 console watch hr off-wrist
 wait 2
 expect text Not on your wrist
 shot 05-off-wrist
 console watch health 0 500 0 0
 wait 6
-expect text No readings today
+expect text No readings yet
 shot 06-empty-day
 swipe back
 wait 1

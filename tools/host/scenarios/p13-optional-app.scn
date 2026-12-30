@@ -1,0 +1,29 @@
+# An optional app (fig_app_t.optional: Notes) taken away in the store leaves the recent apps too. (The CMF Watch Pro 2.)
+console have memo on
+wait 0.5
+open memo
+wait 1
+home
+wait 1
+open sleep
+wait 1
+home
+wait 1
+button top double
+wait 1.2
+expect screen recents
+swipe left
+wait 1
+expect text Notes
+home
+wait 1
+console have memo off
+wait 0.5
+button top double
+wait 1.2
+expect screen recents
+swipe left
+wait 1
+expect no-text Notes
+expect text Close all
+shot 01-without

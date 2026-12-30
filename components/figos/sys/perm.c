@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "audio.h"
+#include "voice_clip.h"
 #include "fig_dialog.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -88,7 +89,7 @@ void fig__perm_set(const fig_app_t *app, fig_perm_kind_t kind, fig_perm_t v)
     perm_t *p = pm();
     for (int i = 0; p && i < p->ncache; i++) if (p->cache[i].app == app && p->cache[i].kind == kind) p->cache[i].v = (uint8_t)v;
     if (!ok) ESP_LOGW(TAG, "couldn't keep %s's answer", app->name);
-    if (kind == FIG_PERM_MIC && v != FIG_PERM_ALLOWED && P && P->owner == app) { audio_rec_stop(&(size_t){ 0 }); P->owner = NULL; }   // revoked: off now
+    if (kind == FIG_PERM_MIC && v != FIG_PERM_ALLOWED && P && P->owner == app) { vc_free(audio_rec_take()); P->owner = NULL; }   // revoked: off now
     // (health and location: core/watch.c drops a revoked app's hold on its next frame)
     ESP_LOGI(TAG, "%s: %s %s", app->name, KINDS[kind].what, v == FIG_PERM_ALLOWED ? "allowed" : v == FIG_PERM_DENIED ? "not allowed" : "will ask");
 }
@@ -135,6 +136,7 @@ bool fig_mic_start(const fig_app_t *app)
     perm_t *p = pm();
     if (!p || fig_permission(app, FIG_PERM_MIC) != FIG_PERM_ALLOWED || !in_front(app) || p->owner || audio_recording()) return false;
     audio_rec_start(false);
+    if (!audio_recording()) { ESP_LOGW(TAG, "%s: the microphone didn't start", app->name); return false; }
     p->owner = app;
     p->t0 = fig_now();
     ESP_LOGI(TAG, "%s: microphone on", app->name);
@@ -183,6 +185,16 @@ const int16_t *fig_mic_stop(const fig_app_t *app, size_t *n)
     return pcm;
 }
 
+struct voice_clip *fig_mic_take(const fig_app_t *app)
+{
+    if (!P || P->owner != app) return NULL;
+    P->owner = NULL;
+    ESP_LOGI(TAG, "%s: microphone off", app->name);
+    voice_clip_t *c = audio_rec_take();
+    P->speech = c && vc_speech(c);
+    return c;
+}
+
 bool fig_mic_speech(void) { return P && P->speech; }
 
 bool fig_mic_live(void) { return P && P->owner; }
@@ -193,9 +205,8 @@ void fig__mic_frame(void)
 {
     if (!P || !P->owner || in_front(P->owner)) return;
     // its app went away from the front (or the screen locked): nothing records in the background
-    size_t n;
-    audio_rec_stop(&n);
-    ESP_LOGI(TAG, "%s: microphone off (the app isn't in front any more; %u samples dropped)", P->owner->name, (unsigned)n);
+    vc_free(audio_rec_take());
+    ESP_LOGI(TAG, "%s: microphone off (the app isn't in front any more; the recording is dropped)", P->owner->name);
     P->owner = NULL;
 }
 

@@ -14,6 +14,8 @@ protocol, `stub/` or `pack.py`.
 | `R1F` (5 bytes) | a fall or an SOS |
 | `R1H` `R1W` `R1T` | telemetry, the wallpaper, the time |
 | `R1I` `R1Q` `R1A` | an installed app's own questions |
+| `R1J` | pictures: covers, icons, the camera, the wallpaper |
+| `R1E` `R1B` | the calendar; the watch's faces, changed from the phone |
 
 ## 1. Transport Constraints (Verified)
 - **Host → Watch (`0x90A5` MSG):** `slot: u8`, `data[1..=128]` (`MSG_MAX = 128` bytes in `wp2-core/src/chan.rs`). Reply `0xB0A5` status.
@@ -47,17 +49,14 @@ access). A key it can't match to one notification is "not found": it never falls
 
 ## 3. `R1Q` / `R1A` — Lightweight AI Assistant (Gemini / Claude)
 
-### Recommended Architecture
-Implement as a **WASM app (`wasm-apps/ai/`)** rather than adding native C firmware code:
-- Reuses the existing `R1Q` / `fig__wasm_phone()` bridge in `sys/wasm_apps.c`.
-- **0 bytes** added to the OS's 15 KB static RAM ceiling.
-- Loads ~85 KB from the 3.5 MB heap only while open; unloaded 5 s after its screen goes, and at once when the watch's screen turns off (`sys/wasm_apps.c`).
+The bridge an installed app's `fig_phone_send` uses (`sys/wasm_apps.c`). Questions to Gemini are the Gemini app's now
+(section 4); the old `wasm-apps/ai` is no longer in the store.
 
 ### Text / Preset Prompt (`R1Q`, Watch → Companion, max 128 B)
 ```text
 [0..3]  "R1Q"
 [3]     req_id (u8, wrapping)
-[4]     cmd (0x01 = ask text, 0x02 = cancel)
+[4]     cmd (0x01 = ask text, 0x02 = cancel, 0x20 = Claude's usage)
 [5..N]  prompt_utf8 (up to 123 bytes UTF-8)
 ```
 *(Note: OS automatically precedes this with `R1I<app_id>` so the Companion knows which WASM app sent it.)*
@@ -70,6 +69,10 @@ Implement as a **WASM app (`wasm-apps/ai/`)** rather than adding native C firmwa
 [5]     flags (bit 0 = last chunk, bit 1 = error)
 [6..N]  text_utf8 (up to 122 bytes UTF-8; split on UTF-8 codepoint boundaries)
 ```
+`cmd 0x20` (`wasm-apps/claude-usage`): the answer is `SESSION% SECS WEEK% SECS AGE` as decimal numbers: how much of the
+session and of the week is used, the seconds until each starts again, how old the numbers are. The phone reads them from
+the store's site with the code the user put in its Settings (`ClaudeUsage`); `tools/claude-usage.mjs` puts them there.
+
 A 400-character concise answer fits in **4 chunks (~1.0 s at default 250 ms polling)**. Companion should instruct the LLM to keep watch replies short (≤ 3–4 sentences, plain text, no markdown).
 
 ---
@@ -139,6 +142,10 @@ silent for 9 s gives way to a smaller one, and is asked last for the next ten mi
   The watch shows the queue once it has all of it, and asks again (`cmd 8`) when a part doesn't come.
 - **State (`0x12`):** `"R1M" 0x12 code`: 0 nothing plays, 1 IDK Companion has no notification access, 2 this player shares no queue.
 - **Where it is (`0x13`):** `"R1M" 0x13 position_s:u16le length_s:u16le volume` (0…100).
+
+Watch → phone also: `"R1M" 0x09 text` looks for songs, `"R1M" 0x0A i` plays the i-th found. Phone → watch: `"R1M" 0x14 i
+total title|artist` a song found (total 0: none), `"R1M" 0x15 name` whose player it is, `"R1M" 0x16 why` the search failed (1
+no internet, else the site). Covers are section 16's pictures.
 
 The queue is the player's `MediaSession` queue. A player may share none (Android leaves it to the app): then code 2, and the
 watch says so.
@@ -244,26 +251,25 @@ while its app is open (`WeatherBridge`).
 
 Watch → phone: `"R1C" cmd arg` (5 bytes, cmd below 0x20: a longer one is an installed app's id, FigLinkBridge). cmd 1
 open, 2 take a photo (arg: after so many seconds), 3 the other camera, 4 close, 5 still looking (every 4 s; the phone
-closes its camera when they stop for 13 s).
+closes its camera when they stop for 13 s), 6 photos (0) or videos (1), 7 stop (0) or start (1) a video, 8 open the phone's
+own camera app, 9 zoom (× 10), 10 the lamp (1: on).
 
 | Phone → watch | |
 | --- | --- |
-| `"R1C" 10 state value flags` | 1 opening, 2 ready, 3 counting (value: seconds left), 4 taken, 5 waits for a touch on the phone, 6 failed (value 1: the camera isn't allowed); flags bit 0: the front camera |
-| `"R1C" 11 frame bw bh` | a picture begins: bw × bh blocks of 4 × 4 pixels, 128 px a side at most |
-| `"R1C" 12 frame first:u16le blocks` | up to 20 blocks from number first, 6 bytes each: two colours (RGB565 LE, low then high) and 16 bits, row by row, set: the high one |
-| `"R1C" 13 frame` | show it |
+| `"R1C" 10 state value flags zoom valueHi` | 1 opening, 2 ready, 3 counting (value: seconds left), 4 taken, 5 waits for a touch on the phone, 6 failed (value 1: the camera isn't allowed), 7 recording (value and valueHi: seconds so far), 8 the phone's own camera app is open; flags bit 0: the front camera, 1: videos, 2: the lamp; zoom × 10 |
 
-The watch keeps the blocks it has, so only those that changed are sent (`CameraPicture`).
+What it sees comes as pictures (section 16, kind 1), one after another while the watch says it still looks.
 
 ## 12. `R1S`: the store
 
-Watch → phone: `"R1S" 01` its list, `"R1S" 02 id` install that app.
+Watch → phone: `"R1S" 01` its list, `"R1S" 02 id` install that app, `"R1S" 03 id` more about it.
 
 | Phone → watch | |
 | --- | --- |
 | `"R1S" 10 i total flags kb:u16le id\|name\|about` | one app, 32 at most; flags 1 installed, 2 an update, 4 a watch face, 8 a game; total 0: the store is empty |
 | `"R1S" 11 1 pct`, `11 2 0`, `11 0 why` | on its way, installed, not installed |
 | `"R1S" 12 why` | no list |
+| `"R1S" 13 part flags text` | about the app, in parts; flags bit 0: the last one, bits 4…7: how many screenshots it has |
 
 why: 1 no internet, 2 the site, 3 no room on the watch, 4 battery, else the watch refused it.
 
@@ -286,3 +292,34 @@ A recording for a note is sent as `R1V` with the key `FFFFFFFE`; its words come 
 
 `/store` in this repository (its README): `GET /api/apps` and `GET /api/firmware`, read by `StoreSite` and `StoreBridge`. Its
 "Install on my watch" opens the app at `idkstore://app/ID`: the app with that id from the store's own list, after a yes.
+
+## 16. `R1J`: pictures
+
+A cover, an icon, a screenshot, what the camera sees, the face's wallpaper: a JPEG in parts, decoded on the watch
+(`core/companion.c`, `cp_pic`; at most 400 px a side but the wallpaper).
+
+| | |
+| --- | --- |
+| watch → phone `"R1J" 01 kind id` | wants that picture. kind: 1 the camera, 2 the cover, 3 a queue item's, 4 a found song's, 5 the wallpaper, 6 a store app's icon, 7 a screenshot; id: which one |
+| phone → watch `"R1J" 10 kind id seq len:u16le at:u16le bytes` | a part, up to 117 bytes from byte `at` of `len`; `seq` changes with the picture |
+| phone → watch `"R1J" 11 kind id` | it has none |
+| phone → watch `"R1J" 14 05` | the wallpaper taken away |
+| watch → phone `"R1J" 13 05 00 ok` | the wallpaper is on (1), or couldn't be read (0) |
+
+## 17. `R1E`: the calendar
+
+Watch → phone: `"R1E" 01 days`. Phone → watch: `"R1E" 10 i total start:u32le end:u32le flags title|place`, in order by start, and
+`"R1E" 12 why` when it couldn't (the calendar isn't allowed). The events stay between the phone and the watch.
+
+## 18. `R1B`: the faces
+
+Phone → watch: `"R1B" 01` the list; `"R1B" 02 00 code` wear it, `03 i code` its style, `04 i code` its colours, `05 hidden code` out of
+the picker or back in it, `06 i code|provider` what its slot i shows.
+
+| Watch → phone | |
+| --- | --- |
+| `"R1B" 10 k n flags style nstyles palette npalettes nslots RGB… code\|name\|style,style` | face k of n; flags 1 worn, 2 an app's, 4 hidden; three bytes a palette |
+| `"R1B" 11 face slot types label\|provider` | a slot, the types it takes, what it shows |
+| `"R1B" 12 i n types id\|name` | something a slot can show |
+
+`sys/face.c` (`fig__face_msg`) and the app's `Faces.kt`. `"R1G" 04 text` (section 4) is a question to Gemini in words.

@@ -1,0 +1,32 @@
+# The faces from the phone (R1B): the list, one worn, its style and colour, a slot, one taken out and put back
+companion on
+home
+wait 1
+companion faces
+wait 2
+expect companion faces
+companion face style 1 md
+wait 1.5
+shot 01-minute-ring
+companion face colour 3 md
+wait 1.5
+shot 02-coral
+companion face wear 0 mn
+wait 1.5
+shot 03-minimal
+companion face style 2 mn
+wait 1.5
+shot 04-minimal-bottom
+companion face slot 0 mn|sys.date
+wait 1.5
+shot 05-date
+companion face hide 1 cd
+wait 1.5
+expect setting faces.off cd
+companion face hide 0 cd
+wait 1.5
+hold 233 233 0.8
+wait 1
+companion face wear 0 an
+wait 1.5
+shot 06-classic

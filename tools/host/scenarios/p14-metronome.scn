@@ -1,0 +1,14 @@
+# The store's metronome (wasm-apps/metronome), installed as the phone does: its screens and what a tap does.
+console app file ../../wasm-apps/metronome/metronome.wasm
+frames 2
+open metronome
+wait 1.0
+shot stopped
+knob +20
+wait 0.5
+tap 233 430
+wait 1.2
+shot beats
+tap 233 430
+wait 0.5
+expect text Start

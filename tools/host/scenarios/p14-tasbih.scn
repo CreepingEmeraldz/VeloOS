@@ -1,0 +1,82 @@
+# The store's tasbih (wasm-apps/tasbih), installed as the phone does: its screens and what a tap does.
+console app file ../../wasm-apps/tasbih/tasbih.wasm
+frames 2
+open tasbih
+wait 1.0
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+wait 0.6
+expect text 12
+shot twelve
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+tap 233 233 0.05
+wait 0.05
+wait 0.6
+shot round
+tap 233 233
+wait 0.6
+shot second
+tap 233 20
+wait 1.0
+shot menu

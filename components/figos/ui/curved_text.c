@@ -268,11 +268,31 @@ static const char *fit(const fig_curved_style_t *st, const metrics_t *m, const c
     return buf;
 }
 
-void fig_curved_draw(const fig_curved_style_t *st, const char *text, fig_color_t c, float a)
+/// A character's upright picture at the style's size before k, turned and scaled onto the baseline at (x, y), its middle; false:
+/// it has none that fits (an emoji, a script that shapes, no memory).
+static bool turned(const fig_curved_style_t *st, float k, uint32_t cp, float x, float y, float phi, fig_color_t c, float a)
+{
+    if (cp >= 0x590) return false;
+    const char s[3] = { cp < 0x80 ? (char)cp : (char)(0xC0 | cp >> 6), cp < 0x80 ? 0 : (char)(0x80 | (cp & 63)), 0 };
+    const float px = roundf(st->px / k * 64) / 64;              // (the same picture at every k)
+    const fig_text_style_t t = { st->font, px, px, 0 };
+    const fig_text_layer_t *l = fig_text_layer(&t, s, 0, 1, FIG_TEXT_LEFT);
+    if (!l || l->nemoji) return false;
+    text__layer_turned(l, l->box_w / 2, floorf(fig_text_baseline(&t) + 0.5f), x, y, gfx_px(k), phi, c, a);
+    return true;
+}
+
+static void curved(const fig_curved_style_t *st, float k, const char *text, fig_color_t c, float a);
+void fig_curved_draw(const fig_curved_style_t *st, const char *text, fig_color_t c, float a) { curved(st, 1, text, c, a); }
+void fig__curved_draw_scaled(const fig_curved_style_t *st, float k, const char *text, fig_color_t c, float a) { curved(st, k, text, c, a); }
+
+static void curved(const fig_curved_style_t *st, float k, const char *text, fig_color_t c, float a)
 {
     init();
     if (!slots || !text || !*text || a <= 0) return;
     const float v[13] = { st->font, st->px, st->side, st->cx, st->cy, st->radius, st->angle, st->max_sweep, st->spacing, c.r, c.g, c.b, a };
+    const fig_curved_style_t *ref = st;                    // (in reference px)
+    const bool moving = k > 0.05f && fabsf(k - 1) > 0.0005f;
 #if GFX_SCALED
     // reference px → the panel: every length of the style at its scale (the angles stay)
     fig_curved_style_t ps = *st;
@@ -309,7 +329,7 @@ void fig_curved_draw(const fig_curved_style_t *st, const char *text, fig_color_t
         float phi = th + dir * (PI / 2);
         float bx = st->cx + m.rb * cosf(th), by = st->cy + m.rb * sinf(th);
         float ox = bx - cosf(phi) * adv / 2, oy = by - sinf(phi) * adv / 2;   // its origin, half an advance back
-        if (cp != ' ') {
+        if (cp != ' ' && !(moving && turned(ref, k, cp, bx, by, phi, c, a))) {
             float t = phi / TAU;
             int ab = (int)lroundf((t - floorf(t)) * ANGLES) & (ANGLES - 1);
             int ix = (int)floorf(ox), iy = (int)floorf(oy);

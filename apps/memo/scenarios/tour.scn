@@ -1,6 +1,8 @@
 # Notes: none yet; one said and written down by the phone; edited; more words at its end; the list; deleted; and each
 # way it can go wrong (the phone away, nobody spoke, no internet)
 companion on
+console have memo on
+wait 0.3
 open memo
 wait 1
 expect screen memo
@@ -27,7 +29,9 @@ expect text Buy milk
 expect no-text Writing
 shot 05-written
 wait 2
-swipe back
+down 12 233
+frames 2
+drag 12 233 400 233 0.25
 wait 1
 expect screen memo
 expect text Buy milk
@@ -53,7 +57,9 @@ wait 5.5
 expect text And call Omar
 shot 09-more
 wait 2
-swipe back
+down 12 233
+frames 2
+drag 12 233 400 233 0.25
 wait 1
 expect screen memo
 # the phone away: the notes stay, a new one can't be said

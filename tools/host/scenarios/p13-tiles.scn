@@ -1,0 +1,66 @@
+# The tiles and their editor (a tile held): each in a ring as the recent apps stand; moved, taken out (− or a swipe up),
+# added again after the last. (The CMF Watch Pro 2.)
+console watch health 320 500 52 148 8432 10000 24 30 9 12
+console watch sleep 440 26 49 23
+home
+wait 1
+swipe left
+wait 1.2
+expect text Timer
+shot 01-first
+hold 233 200 0.8
+wait 1
+expect screen tile edit
+shot 02-editor
+drag 330 216 130 216 0.2
+wait 1
+shot 03-next
+tap 129 390
+wait 1
+shot 04-moved-back
+tap 233 390
+wait 1.2
+shot 05-removed
+drag 233 230 233 90 0.15
+wait 1.2
+shot 06-thrown
+swipe left
+wait 0.6
+swipe left
+wait 0.6
+swipe left
+wait 0.6
+swipe left
+wait 0.6
+swipe left
+wait 0.6
+swipe left
+wait 0.6
+swipe left
+wait 0.6
+swipe left
+wait 0.6
+swipe left
+wait 0.6
+swipe left
+wait 0.6
+swipe left
+wait 0.6
+swipe left
+wait 0.6
+swipe left
+wait 1
+expect text Add a tile
+shot 07-add
+tap 233 216
+wait 1
+expect screen tile add
+shot 08-list
+tap 233 200
+wait 1
+expect screen tile edit
+shot 09-added
+tap 233 216
+wait 1
+expect screen face
+shot 10-seen
