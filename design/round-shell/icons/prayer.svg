@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+<!-- Prayer Times: a dome under the moon -->
+<circle id="disc" cx="96" cy="96" r="96" fill="#123A5C"/>
+<path d="M44 146V116c0-26 40-34 52-58 12 24 52 32 52 58v30Z" fill="#CFE6F7"/><rect x="40" y="136" width="112" height="16" rx="8" fill="#7FB6DC"/><path d="M82 146v-14a14 14 0 0 1 28 0v14Z" fill="#123A5C"/><path d="M104 28a16 16 0 1 0 8 26 20 20 0 0 1-8-26Z" fill="#F5C04A"/>
+</svg>

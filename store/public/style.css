@@ -109,3 +109,9 @@ code { font: 15px ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
   .top { justify-content: center; }
   .rows li { border-radius: 28px; }
 }
+
+/* the rest of an app's screens, and more about it */
+.shots { display: flex; justify-content: center; flex-wrap: wrap; gap: 16px; margin: 24px 0 8px; }
+.shots img { width: min(38vw, 176px); aspect-ratio: 1; border-radius: 50%; background: #000; box-shadow: 0 0 0 1px #2a2f36; }
+.more { max-width: 34rem; margin: 16px auto 0; text-align: start; }
+.more p { margin: 0 0 12px; }

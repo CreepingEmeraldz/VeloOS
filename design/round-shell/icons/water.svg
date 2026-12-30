@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+<!-- Water: a drop -->
+<circle id="disc" cx="96" cy="96" r="96" fill="#1F6FB8"/>
+<path d="M96 34C96 34 50 86 50 114a46 46 0 0 0 92 0C142 86 96 34 96 34Z" fill="#D6ECFF"/><path d="M50 114a46 46 0 0 0 92 0c0-6-2-12-5-18-14 14-27-6-42 2s-26 8-40-2c-3 6-5 12-5 18Z" fill="#6DB8F5"/>
+</svg>

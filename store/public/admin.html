@@ -37,12 +37,13 @@
             <span><span id="module-name">Choose the .wasm file, or drop it here</span><small id="module-facts">256 KB at most</small></span>
             <input id="module" type="file" accept=".wasm,application/wasm"></label>
           <label>What it does, in a sentence or two <textarea id="description" maxlength="400" required></textarea></label>
+          <label>More about it, for its page (may be empty) <textarea id="about" maxlength="1500"></textarea></label>
           <div class="pair">
             <label>Kind <select id="kind"><option value="app">App</option><option value="game">Game</option><option value="face">Watch face</option></select></label>
             <label>Version <input id="version" maxlength="16" placeholder="1.0"></label>
             <label>Made by <input id="author" maxlength="60"></label>
           </div>
-          <label>Screenshot (466 × 466; the round part shows) <input id="shot" type="file" accept="image/png,image/jpeg,image/webp"></label>
+          <label>Screenshots, 5 at most (466 × 466; the round part shows) <input id="shot" type="file" multiple accept="image/png,image/jpeg,image/webp"></label>
           <div class="go"><button id="app-go" class="button">Put it in the store</button><button id="app-cancel" class="quiet" type="button" hidden>Cancel</button><p id="app-said" class="said" role="status"></p></div>
         </form>
         <ul id="apps" class="rows"></ul>
@@ -60,6 +61,12 @@
           <div class="go"><button id="fw-go" class="button">Publish</button><progress id="fw-bar" max="100" value="0" aria-label="Upload" hidden></progress><p id="fw-said" class="said" role="status"></p></div>
         </form>
         <ul id="images" class="rows"></ul>
+      </section>
+
+      <section>
+        <h2>Claude Usage</h2>
+        <p class="lead">The Claude Usage app shows how much of your Claude session and week is used. Copy this code into IDK Companion (Settings, Claude Usage), and give it to Claude Code on your computer as store/README.md says. Keep it to yourself: whoever has it can read and change those numbers.</p>
+        <div class="go"><button id="usage-copy" class="button" type="button">Copy the code</button><p id="usage-said" class="said" role="status"></p></div>
       </section>
       <p class="lead"><br>Phones and the front page see a change within about five minutes.</p>
     </div>

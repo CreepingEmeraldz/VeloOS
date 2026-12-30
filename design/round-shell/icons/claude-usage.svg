@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+<!-- Claude Usage: two gauges, one in the other -->
+<circle id="disc" cx="96" cy="96" r="96" fill="#D97757"/>
+<path d="M57 139A58 58 0 1 1 135 139" fill="none" stroke="#B0563A" stroke-width="18" stroke-linecap="round"/><path d="M57 139A58 58 0 0 1 117 42" fill="none" stroke="#FFF3EC" stroke-width="18" stroke-linecap="round"/><path d="M75 118A30 30 0 1 1 117 118" fill="none" stroke="#B0563A" stroke-width="14" stroke-linecap="round"/><path d="M75 118A30 30 0 1 1 126 96" fill="none" stroke="#FFD9C7" stroke-width="14" stroke-linecap="round"/>
+</svg>

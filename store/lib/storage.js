@@ -59,6 +59,21 @@ const blob = {
     return new Uint8Array(await r.arrayBuffer());
   },
   remove: (url) => del(url),
+  /** A small file under a name of its own, the last one kept. */
+  async keep(pathname, text) {
+    await put(pathname, text, { access: 'public', contentType: 'application/json', allowOverwrite: true, cacheControlMaxAge: 60 });
+  },
+  async kept(pathname) {
+    try {
+      const h = await head(pathname);
+      const r = await fetch(`${h.url}?v=${encodeURIComponent(h.etag)}`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return await r.text();
+    } catch (e) {
+      if (e instanceof BlobNotFoundError) return null;
+      throw e;
+    }
+  },
 };
 
 const folder = () => process.env.STORE_DIR ?? '.data';
@@ -95,6 +110,11 @@ const disk = {
     return new Uint8Array(await readFile(inFolder(url)));
   },
   remove: (url) => rm(inFolder(url), { force: true }),
+  async keep(pathname, text) {
+    await mkdir(path.dirname(path.join(folder(), pathname)), { recursive: true });
+    await writeFile(path.join(folder(), pathname), text);
+  },
+  kept: (pathname) => readFile(path.join(folder(), pathname), 'utf8').catch(() => null),
 };
 
 /** null: the project has no Blob store yet. */

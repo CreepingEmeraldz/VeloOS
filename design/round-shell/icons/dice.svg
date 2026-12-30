@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+<!-- Dice: one, a five -->
+<circle id="disc" cx="96" cy="96" r="96" fill="#E5533A"/>
+<rect x="48" y="48" width="96" height="96" rx="26" fill="#FFF1EE"/><g fill="#C23A24"><circle cx="72" cy="72" r="10"/><circle cx="120" cy="72" r="10"/><circle cx="96" cy="96" r="10"/><circle cx="72" cy="120" r="10"/><circle cx="120" cy="120" r="10"/></g>
+</svg>

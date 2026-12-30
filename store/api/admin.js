@@ -7,25 +7,27 @@ import { MODULE_MAX, readModule } from '../lib/module.js';
 import { pictureKind, png } from '../lib/png.js';
 import { mustBeIn } from '../lib/session.js';
 import { storage } from '../lib/storage.js';
+import { usageKey } from '../lib/usage.js';
 
 const KINDS = ['app', 'game', 'face'];
 const SHOT_MAX = 1536 * 1024;
+const SHOTS = 5;
 const line = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const lines = (v, max) => String(v ?? '').replace(/\r/g, '').split('\n').map((l) => line(l, max)).join('\n').trim().slice(0, max);
 const bytesOf = async (f) => (f && typeof f !== 'string' && f.size > 0 ? new Uint8Array(await f.arrayBuffer()) : null);
 
 async function everything() {
   const { data } = await load(true);
-  return json({ apps: allApps(data), firmware: [...data.firmware].sort((a, b) => b.build - a.build), direct: storage()?.direct ?? false });
+  return json({ apps: allApps(data), firmware: [...data.firmware].sort((a, b) => b.build - a.build), direct: storage()?.direct ?? false, usage: usageKey() });
 }
 
 /** A new app, a new version of one, or only other words about it. */
 async function saveApp(request) {
   const form = await request.formData();
   const module = await bytesOf(form.get('module'));
-  const shot = await bytesOf(form.get('shot'));
+  const shots = (await Promise.all(form.getAll('shot').slice(0, SHOTS).map(bytesOf))).filter(Boolean);
   if (module && module.length > MODULE_MAX) throw new UserError('It is bigger than the watch takes: 256 KB at most.');
-  if (shot && (shot.length > SHOT_MAX || !pictureKind(shot))) throw new UserError('The picture has to be a PNG, JPEG or WebP of 1.5 MB at most.');
+  if (shots.some((s) => s.length > SHOT_MAX || !pictureKind(s))) throw new UserError('A picture has to be a PNG, JPEG or WebP of 1.5 MB at most.');
   const is = module ? readModule(module) : null;
   const id = is?.id ?? line(form.get('id'), 15);
   const sha = module ? await sha256(module) : '';
@@ -39,7 +41,9 @@ async function saveApp(request) {
     files.url = await s.add(`apps/${id}.wasm`, module, 'application/wasm');
     if (is.art) files.icon = await s.add(`apps/${id}.png`, png(is.art), 'image/png');
   }
-  if (s && shot) files.shot = await s.add(`shots/${id}.${pictureKind(shot)}`, shot, `image/${pictureKind(shot).replace('jpg', 'jpeg')}`);
+  if (s && shots.length) {
+    files.shots = await Promise.all(shots.map((p) => s.add(`shots/${id}.${pictureKind(p)}`, p, `image/${pictureKind(p).replace('jpg', 'jpeg')}`)));
+  }
 
   let gone;
   const saved = await change((data) => {
@@ -47,10 +51,11 @@ async function saveApp(request) {
     const now = { ...data.apps[id] };
     now.name = is?.name ?? was.name;
     now.description = line(form.get('description'), 400);
+    if (form.has('about')) now.about = lines(form.get('about'), 1500);
     now.author = line(form.get('author'), 60);
     now.version = line(form.get('version'), 16) || was?.version || '1.0';
     now.kind = KINDS.includes(form.get('kind')) ? form.get('kind') : is?.kind ?? was?.kind ?? 'app';
-    if (files.shot) now.shot = files.shot;
+    if (files.shots) Object.assign(now, { shot: files.shots[0], shots: files.shots });
     if (files.url) {
       Object.assign(now, { url: files.url, sha256: sha, sizeBytes: module.length, seed: is.seed, icon: files.icon ?? null });
       now.versionCode = (was?.versionCode ?? 0) + 1;

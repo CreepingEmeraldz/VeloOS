@@ -5,6 +5,7 @@
 #include "figos_app.h"
 
 FIG_APP("analog", "Analog", "9BC2E5", "timelapse");
+FIG_ICON("analog.icon");
 
 #define C 233.0f
 

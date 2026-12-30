@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+<!-- Snake: its body and the fruit -->
+<circle id="disc" cx="96" cy="96" r="96" fill="#24513A"/>
+<path d="M46 132h44a18 18 0 0 0 18-18V96a18 18 0 0 1 36 0v6" fill="none" stroke="#8AD7A7" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/><circle cx="144" cy="96" r="4.500" fill="#12301F"/><circle cx="72" cy="78" r="16" fill="#FF6B57"/><path d="M72 64q2-10 11-12" fill="none" stroke="#8AD7A7" stroke-width="6" stroke-linecap="round"/>
+</svg>

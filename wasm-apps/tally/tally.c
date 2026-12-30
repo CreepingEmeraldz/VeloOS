@@ -4,6 +4,7 @@
 #include "figos_app.h"
 
 FIG_APP("tally", "Tally", "9BC2E5", "add");
+FIG_ICON("tally.icon");
 
 static int count;
 static int pressed;                       // the minus button held down

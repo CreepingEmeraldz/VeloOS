@@ -28,6 +28,10 @@ function describe(a) {
   $('a-name').textContent = a.name;
   $('a-text').textContent = a.description;
   $('a-facts').textContent = [KIND[a.kind] ?? 'App', a.author && `by ${a.author}`, `version ${a.version}`, `${a.sizeKb} KB`].filter(Boolean).join(', ');
+  $('a-more').replaceChildren(...(a.about ?? '').split(/\n+/).filter(Boolean).map((t) => el('p', { textContent: t })));
+  const others = (a.shots ?? []).slice(1);
+  $('a-shots').hidden = !others.length;
+  $('a-shots').replaceChildren(...others.map((src, i) => el('img', { src, alt: `${a.name}, screen ${i + 2}`, loading: 'lazy' })));
   $('a-install').href = `idkstore://app/${encodeURIComponent(a.id)}`;
   $('a-file').href = a.url;
   $('a-file').download = `${a.id}.wasm`;
@@ -85,7 +89,8 @@ function say(title, text) {
   $('a-name').textContent = title;
   $('a-text').textContent = text;
   $('a-facts').textContent = '';
-  $('a-install').hidden = $('a-file').hidden = $('a-help').hidden = true;
+  $('a-more').replaceChildren();
+  $('a-install').hidden = $('a-file').hidden = $('a-help').hidden = $('a-shots').hidden = true;
 }
 
 $('filters').addEventListener('click', (e) => {

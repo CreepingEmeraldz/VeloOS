@@ -57,7 +57,9 @@ test('the apps that come with the site are whole', async () => {
     assert.equal(await sha256(file), a.sha256, a.id);
     assert.equal(readModule(file).id, a.id);
     assert.equal(file.length, a.sizeBytes);
-    assert.ok(a.description.length > 10 && a.shot);
+    assert.ok(a.description.length > 10 && a.about.length > 40 && a.icon, a.id);
+    assert.equal(a.shots[0], a.shot);
+    for (const s of [a.icon, ...a.shots]) assert.ok((await readFile(new URL(`../public${s}`, import.meta.url))).length > 500, s);
   }
 });
 
@@ -166,14 +168,58 @@ test('firmware: whole, for this watch, newest first', async () => {
 });
 
 test('two changes at once both stay', async () => {
-  const rs = await Promise.all(['analog', 'tally', 'ai'].map((id) => post('/api/admin?do=hide', { id, hidden: true })));
+  const rs = await Promise.all(['analog', 'tally', 'dice'].map((id) => post('/api/admin?do=hide', { id, hidden: true })));
   assert.ok(rs.every((r) => r.status === 200), JSON.stringify(rs.map((r) => r.body)));
   const { apps } = (await get('/api/admin')).body;
-  for (const id of ['analog', 'tally', 'ai']) assert.equal(apps.find((a) => a.id === id).hidden, true, id);
+  for (const id of ['analog', 'tally', 'dice']) assert.equal(apps.find((a) => a.id === id).hidden, true, id);
 });
 
 test('the real image, when it is built', { skip: false }, async (t) => {
   const image = await readFile(new URL('../../boards/wp2/firmware/target/fw-wp2.bin', import.meta.url)).catch(() => null);
   if (!image) return t.skip('no target/fw-wp2.bin');
   assert.ok(readFirmware(new Uint8Array(image)).build >= 0x1001f);
+});
+
+test('the Claude usage: kept and given with the key only', async () => {
+  const { usage } = (await get('/api/admin')).body;
+  assert.match(usage, /^[\w-]{43}$/);
+  const ask = (key, body) => fetch(`${base}/api/usage`, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), headers: { Authorization: `Bearer ${key}` } });
+  assert.equal((await ask('no')).status, 401);
+  assert.equal((await ask('no', { five_hour: { used_percentage: 1, resets_at: 2 } })).status, 401);
+  assert.equal((await ask(usage)).status, 404);
+  assert.equal((await ask(usage, { hello: 1 })).status, 400);
+  const five_hour = { used_percentage: 41.6, resets_at: 1800000000, email: 'nobody' };
+  assert.equal((await ask(usage, { five_hour })).status, 200);
+  const kept = await (await ask(usage)).json();
+  assert.deepEqual(kept.five_hour, { used_percentage: 42, resets_at: 1800000000 });
+  assert.equal(kept.seven_day, null);
+  assert.ok(Math.abs(kept.at - Date.now() / 1000) < 5);
+
+  // Claude Code's status line, as it runs on the computer
+  const { execFile, spawn } = await import('node:child_process');
+  const script = path.resolve(import.meta.dirname, '../../tools/claude-usage.mjs');
+  const env = { ...process.env, WATCH_USAGE_DIR: await mkdtemp(path.join(tmpdir(), 'usage-')) };
+  const run = (...args) => new Promise((done) => execFile(process.execPath, [script, ...args], { env }, (e, out) => done(out)));
+  await run('set', `${base}/api/usage#${usage}`);
+  assert.match(await run('test'), /is right/);
+  const line = () => new Promise((done) => {
+    const p = spawn(process.execPath, [script], { env });
+    let out = '';
+    p.stdout.on('data', (d) => { out += d; });
+    p.on('close', () => done(out.trim()));
+    p.stdin.end(JSON.stringify({ rate_limits: { five_hour: { used_percentage: 55.2, resets_at: 1800000100 }, seven_day: { used_percentage: 9, resets_at: 1800500000 } } }));
+  });
+  assert.equal(await line(), 'Session 55% · Week 9%');
+  for (let i = 0; i < 50 && (await (await ask(usage)).json()).five_hour.used_percentage !== 55; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal((await (await ask(usage)).json()).seven_day.used_percentage, 9);
+  await rm(env.WATCH_USAGE_DIR, { recursive: true, force: true });
+});
+
+test('several pictures and more words of an app', async () => {
+  const pic = (n) => new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, n])]);
+  const f = form({ id: 'dice', description: 'Dice.', about: 'One.\n\nTwo.', kind: 'app' });
+  f.append('shot', pic(1)); f.append('shot', pic(2));
+  assert.equal((await post('/api/admin?do=app', f)).status, 200);
+  const a = (await get('/api/admin')).body.apps.find((x) => x.id === 'dice');
+  assert.deepEqual([a.about, a.shots.length, a.shots[0] === a.shot], ['One.\n\nTwo.', 2, true]);
 });

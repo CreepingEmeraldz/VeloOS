@@ -89,6 +89,7 @@ function clearApp() {
 }
 function fill(a) {
   $('description').value = a.description ?? '';
+  $('about').value = a.about ?? '';
   $('kind').value = a.kind;
   $('author').value = a.author ?? '';
   $('version').value = a.version ?? '';
@@ -144,8 +145,8 @@ $('app').addEventListener('submit', (e) => {
     const form = new FormData();
     if (module) form.set('module', module.file);
     else form.set('id', editing.id);
-    for (const k of ['description', 'kind', 'version', 'author']) form.set(k, $(k).value);
-    if ($('shot').files[0]) form.set('shot', $('shot').files[0]);
+    for (const k of ['description', 'about', 'kind', 'version', 'author']) form.set(k, $(k).value);
+    for (const f of [...$('shot').files].slice(0, 5)) form.append('shot', f);
     say('app-said', 'Saving');
     const { app } = await ask('/api/admin?do=app', { method: 'POST', body: form });
     clearApp();
@@ -233,6 +234,11 @@ function list() {
     }),
   )));
 }
+
+$('usage-copy').addEventListener('click', async () => {
+  const code = `${location.origin}/api/usage#${state.usage}`;
+  await navigator.clipboard.writeText(code).then(() => say('usage-said', 'Copied.'), () => say('usage-said', code));
+});
 
 // ----- the start -----
 function setup({ password, storage }) {
