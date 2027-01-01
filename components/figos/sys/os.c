@@ -291,6 +291,18 @@ static void memory_step(double fn)
 static volatile bool lockReq;
 void fig__lock_now(void) { lockReq = true; }
 
+/// Whether turning the wrist away may turn the screen off: not while something holds the screen on (boards/wp2).
+bool fig__may_sleep(void)
+{
+    extern int link_pair_state_i(void);
+    extern bool fig__wifi_keep_on(void);
+    if (locked || fig_tour_on() || fig__charge_on() || fig_mic_live() || audio_recording() || audio_speaking() ||
+        cp_waiting() || link_pair_state_i() >= 1 || fig__wifi_keep_on()) return false;
+    const fig_app_t *fg = fig_app_foreground();
+    for (int i = 0; i < napps && fg; i++) if (apps[i] == fg) return !keepOn[i];
+    return true;
+}
+
 __attribute__((weak)) int board_autobright_get(void) { return -1; }
 static int panel_pct(void);
 static void wake(double tn)
