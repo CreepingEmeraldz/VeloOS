@@ -29,7 +29,7 @@ maker's drivers, Bluetooth and updater underneath.
 > **Flashing can break your watch for good.** VeloOS is unofficial firmware, and you install it at your own risk. If a flash goes
 > wrong, the watch may not start, may lose Bluetooth, and may not be recoverable. It can also void your warranty.
 >
-> - Only for the **CMF Watch Pro 2**. Never flash a file made for another watch, or one you don't trust.
+> - **CMF Watch Pro 2 only**, no other watch, not even another CMF one. Never flash a file made for another watch, or one you don't trust.
 > - Charge the watch to at least **40%**, and keep the phone or computer right next to it.
 > - Don't turn off Bluetooth, close the app or page, or restart the watch until it has finished.
 > - Keep a firmware that works on your phone before you try a new one.
