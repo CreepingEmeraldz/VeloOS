@@ -1,191 +1,259 @@
+<p align="center"><img src="docs/images/veloos/logo.svg" width="96" alt="The VeloOS logo"></p>
+
 <h1 align="center">VeloOS</h1>
 
 <p align="center">
-A Wear OS-inspired smartwatch operating system for the <b>CMF Watch Pro 2</b> (Actions ATS3089C), built on <a href="https://github.com/fmctools/figOS">figOS</a>.<br>
-Companion app and web store live in their own repositories (<code>VeloOS-Companion</code> and <code>VeloOS-Store</code>).<br>
-Code license: <a href="LICENSE">Apache 2.0</a> · Brand &amp; trademarks: <a href="BRAND_LICENSE.md">BRAND_LICENSE.md</a>.
+<b>The Wear OS feel, on a CMF Watch Pro 2.</b><br>
+A full replacement for the watch's own interface: faces, apps, notifications, health and a store,<br>
+with Material 3 controls and spring motion.
 </p>
 
 <p align="center">
-<a href="docs/getting-started.md"><b>Get started</b></a> ·
-<a href="docs/tutorial.md"><b>Tutorial</b></a> ·
-<a href="docs/apps.md"><b>Write an app</b></a> ·
-<a href="docs/components.md"><b>Components</b></a> ·
-<a href="AGENTS.md"><b>AGENTS.md</b></a>
+<img src="docs/images/veloos/hero.webp" width="812" alt="Three watches running VeloOS: the activity rings and heart rate, the watch face picker, and a notification arriving and the notification list">
 </p>
 
 <p align="center">
-<img src="docs/images/readme/hero.webp" width="900" alt="The figOS launcher, app list and Notes playing on a round device, with the launcher, notifications, quick settings, dropdowns, tiles and the Clock app around it">
+<a href="https://idk-watch-store.vercel.app"><b>Store and phone app</b></a> ·
+<a href="#what-it-does"><b>Features</b></a> ·
+<a href="#how-it-got-fast"><b>How it got fast</b></a> ·
+<a href="#build-it"><b>Build it</b></a> ·
+<a href="AGENTS.md"><b>Write an app</b></a>
 </p>
 
-<br>
+The CMF Watch Pro 2 ships with a simple, closed interface. VeloOS replaces it with one that looks and moves like Wear
+OS 6: a round app drawer, tiles, quick settings, a crown that scrolls, cards you throw away with a finger, and apps you
+install from a store. It runs on the same hardware, an Actions ATS3089C with a 466 × 466 round AMOLED, and keeps the
+maker's drivers, Bluetooth and updater underneath.
 
-figOS gives a round screen a clock face, an app launcher, notifications, quick settings, tiles and Settings. Its
-controls, type scale and spring motion follow Wear OS and Material 3. Apps are written in C against one header,
-`figos.h`, or installed over USB as WebAssembly without reflashing.
+> [!WARNING]
+> **Flashing can break your watch for good.** VeloOS is unofficial firmware, and you install it at your own risk. If a flash goes
+> wrong, the watch may not start, may lose Bluetooth, and may not be recoverable. It can also void your warranty.
+>
+> - Only for the **CMF Watch Pro 2**. Never flash a file made for another watch, or one you don't trust.
+> - Charge the watch to at least **40%**, and keep the phone or computer right next to it.
+> - Don't turn off Bluetooth, close the app or page, or restart the watch until it has finished.
+> - Keep a firmware that works on your phone before you try a new one.
 
-**figOS 0.1 is a developer preview.** It has no updates over the air, no Bluetooth and no notifications from a
-phone yet, and the C API can change in any 0.x release. [docs/known-issues.md](docs/known-issues.md) lists the
-rest.
+VeloOS is based on [figOS](https://github.com/fmctools/figOS). It is not Wear OS, and it doesn't run Android apps.
 
-## Four swipes from the clock face
+<sub>Every animation on this page was recorded from VeloOS in its simulator at 30 frames a second, with made-up data. The speeds
+measured on a real watch are in <a href="#how-it-got-fast">How it got fast</a>.</sub>
 
-<img src="docs/images/readme/swipes.webp" width="240" align="right" alt="The launcher, notifications, tiles and quick settings, one after the other">
+## What it does
 
-Swipe up from the clock face for your apps, right for notifications, left for tiles and down for quick settings.
-The top button goes back to the face from anywhere, and the bottom button opens the launcher.
-
-Swipe right from the left edge to go back. Inside an app, a swipe down from the top opens
-that app's menu, which comes down from its top bar.
-
-<br clear="right">
-
-## Components made for a round display
-
-<img src="docs/images/readme/components.webp" width="240" align="right" alt="The carousel, twin wheels, thermostat, completing ring, slice chart, mode dial, dot dial and two sliders, one after the other">
-
-figOS has eight controls built for the circle: the carousel, twin wheels, a thermostat, a completing ring, a slice
-chart, a mode dial, a dot dial and a pair of sliders. A toolkit of lists, buttons, dialogs, sheets and the
-EdgeButton sits under them, and every app shares it.
-
-All of them run on the device in the Sample UI app. [docs/components.md](docs/components.md) says what each one is
-for.
-
-<br clear="right">
-
-## Eleven apps to start from
-
-Each reference app is a small, working example of one part of the system. Copy the one closest to your idea, or
-start from the template with `bin/figos new app NAME`. [AGENTS.md](AGENTS.md#what-an-app-is) has a table of what
-each app shows a developer how to do.
-
-<p align="center">
-<img src="docs/images/readme/icons/timer.png" width="52" alt="Timer">
-<img src="docs/images/readme/icons/pomodoro.png" width="52" alt="Pomodoro">
-<img src="docs/images/readme/icons/tiles.png" width="52" alt="2048">
-<img src="docs/images/readme/icons/level.png" width="52" alt="Level">
-<img src="docs/images/readme/icons/tiltmaze.png" width="52" alt="Tilt Maze">
-<img src="docs/images/readme/icons/weather.png" width="52" alt="Weather">
-<img src="docs/images/readme/icons/controller.png" width="52" alt="Controller">
-<img src="docs/images/readme/icons/notes.png" width="52" alt="Notes">
-<img src="docs/images/readme/icons/playground.png" width="52" alt="Sample UI">
-<img src="docs/images/readme/icons/orbit.png" width="52" alt="Orbit">
-<img src="docs/images/readme/icons/lamp.png" width="52" alt="Lamp">
-<br>
-<sub>Timer · Pomodoro · 2048 · Level · Tilt Maze · Weather · Controller · Notes · Sample UI · Orbit · Lamp</sub>
-</p>
-
-## Run the whole OS on your computer before you have a board
-
-The simulator is the firmware compiled for macOS or Windows. It runs in a window, where the mouse is your finger, or
-headless from a script. A scripted run saves every screen as PNGs, a contact sheet, a film and a GIF, and estimates
-each frame's time on the board. [AGENTS.md](AGENTS.md) walks Claude Code and Codex through the same loop.
-
-<p align="center">
-<img src="docs/images/readme/contact.webp" width="900" alt="A contact sheet of ten shots from 2048's scripted tour: the board, a new-game dialog, game over and the clock face">
-</p>
-
-```bash
-git clone https://github.com/lcoutodemos/figOS figos && cd figos
-bin/figos doctor              # checks the tools and prints the command for anything missing
-bin/figos sim                 # the whole firmware in a window: the mouse is the finger, Up/Down the buttons
-bin/figos sim tiles tour      # or a scripted run, headless: shots, a contact sheet, a GIF, the frame budgets
-```
-
-Add `--profile crowpanel-1.28` to run it at the CrowPanel's 240 × 240. On Windows, run the same commands as
-`bin\figos …`. Linux builds, but it is mostly untested.
-
-## Connect device apps to your computer over Wi-Fi
-
-figOS Link lets an app on the device talk to a small host program on your computer, such as the Controller's host.
-You open Pair in Settings and choose the device on your computer. Both screens show the same six digits. Then you
-switch on, app by app, what that computer may reach. From then on they talk directly over your network, with no cloud
-service, no account and no phone app.
-
-<p align="center">
-<img src="docs/images/readme/link.webp" width="760" alt="Pairing in four screens: the device waiting, the code 123 456, a switch for Timer, and Connected">
-</p>
-
-The protocol is in [link/SPEC.md](link/SPEC.md), with host libraries for Node and Python in [link/](link/).
-
-## Two boards
+### Home, apps and groups
 
 <table>
 <tr>
-<td align="center" width="50%"><img src="docs/images/readme/real-maze.webp" height="320" alt="Video of the Waveshare board held in two hands, tilted to roll the ball through Tilt Maze"></td>
-<td align="center" width="50%"><img src="docs/images/readme/real-knob.webp" height="320" alt="Video of the CrowPanel on a desk: a finger turns its knob and the LEDs round its edge light"></td>
+<td align="center" width="33%"><img src="docs/images/veloos/faces.webp" width="260" alt="Swiping through the watch faces and picking Dial"></td>
+<td align="center" width="33%"><img src="docs/images/veloos/drawer.webp" width="260" alt="The app drawer scrolling and opening Heart rate"></td>
+<td align="center" width="33%"><img src="docs/images/veloos/groups.webp" width="260" alt="Making a group called Health and adding two more apps to it"></td>
 </tr>
 <tr>
-<td valign="top"><b><a href="https://www.waveshare.com/esp32-s3-touch-amoled-1.75c.htm">Waveshare ESP32-S3-Touch-AMOLED-1.75C</a></b>, the 32 MB flash variant<br>
-<sub>1.75-inch round AMOLED, 466 × 466, touch. Two buttons, a motion sensor (QMI8658), a speaker, two microphones and a battery gauge (AXP2101).</sub></td>
-<td valign="top"><b><a href="https://www.elecrow.com/crowpanel-1-28inch-hmi-esp32-rotary-display-240-240-ips-round-touch-knob-screen.html">Elecrow CrowPanel 1.28" Rotary Display</a></b><br>
-<sub>1.28-inch round IPS, 240 × 240, touch. A knob that turns round the screen and presses, and five RGB LEDs round the edge.</sub></td>
+<td valign="top"><b>Watch faces</b><br>
+Hold the face to choose another and edit its style, colours and slots. Faces can come from the store, or from your own photo. Many have an always-on version.</td>
+<td valign="top"><b>App drawer</b><br>
+A grid that follows the curve of the glass, or a list. Scroll with a finger or the crown. An app grows out of its icon and goes back into it.</td>
+<td valign="top"><b>Groups</b><br>
+Hold an app to open it, add it to a group, read about it or uninstall it. A group shows its apps in one icon, and you can rename it or break it up.</td>
 </tr>
 </table>
 
-Both boards use an ESP32-S3 with 8 MB of PSRAM. Neither has a real-time clock or a vibration motor. The facts for each
-board are in `tools/figos/profiles/`. To install figOS on one, with ESP-IDF 5.5.2:
+### Notifications and chats
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="docs/images/veloos/notifications.webp" width="260" alt="Notifications arriving, one opened, the list, one swiped away, then Clear all"></td>
+<td align="center" width="33%"><img src="docs/images/veloos/whatsapp.webp" width="260" alt="WhatsApp chats, an Arabic conversation and a quick reply being sent"></td>
+<td align="center" width="33%"><img src="docs/images/veloos/gemini.webp" width="260" alt="Asking Gemini a question by voice and reading the answer"></td>
+</tr>
+<tr>
+<td valign="top"><b>Notifications</b><br>
+A card slides in over whatever is open. Swipe right on the face for the list. Throw a card away and the ones below close the gap, or clear them all.</td>
+<td valign="top"><b>WhatsApp</b><br>
+Recent chats with faces, photos and stickers. Answer by voice, on the keyboard or with a ready reply. The last chats stay readable with the phone away.</td>
+<td valign="top"><b>Gemini</b><br>
+Ask out loud or type. The phone sends the question, and the answer comes back to your wrist. Earlier answers are kept.</td>
+</tr>
+</table>
+
+- The phone sends a notification again until the watch says it has it, so a weak connection doesn't lose one.
+- Replies go through the notification's own Reply button. If VeloOS isn't sure which chat a reply belongs to, it
+  doesn't send it.
+- Choose which apps reach the watch. Silent notifications go to the list without a card.
+- Arabic is shaped and read right to left, also when it shares a line with English. The keyboard has both.
+- The chats are those that arrived as notifications. This is not a separate WhatsApp login.
+
+### Every day
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="docs/images/veloos/panels.webp" width="260" alt="Quick settings, Do not disturb, then tiles for Timer, Alarms, Weather and Heart rate"></td>
+<td align="center" width="33%"><img src="docs/images/veloos/recents.webp" width="260" alt="The recent apps as live cards, one picked"></td>
+<td align="center" width="33%"><img src="docs/images/veloos/daily.webp" width="260" alt="Weather, Calendar, Prayer Times and a running Timer"></td>
+</tr>
+<tr>
+<td valign="top"><b>Quick settings and tiles</b><br>
+Swipe down for brightness, sound, flashlight and Do not disturb. Swipe left for tiles, and hold one to move, remove or add tiles.</td>
+<td valign="top"><b>Recent apps</b><br>
+Press the crown twice for the apps you used last, each as a picture of where you left it.</td>
+<td valign="top"><b>Weather, calendar, timers</b><br>
+The forecast by hour and by day, the calendar on your phone, prayer times, alarms, timers and a stopwatch.</td>
+</tr>
+</table>
+
+### Health, music and games
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="docs/images/veloos/health.webp" width="260" alt="Activity rings, steps, heart rate and sleep"></td>
+<td align="center" width="33%"><img src="docs/images/veloos/music.webp" width="260" alt="The music player changing songs and its queue"></td>
+<td align="center" width="33%"><img src="docs/images/veloos/games.webp" width="260" alt="Snake and 2048"></td>
+</tr>
+<tr>
+<td valign="top"><b>Health</b><br>
+Steps, calories, exercise and stand rings, heart rate, blood oxygen, stress and sleep, by hour and over the week. Workouts too.</td>
+<td valign="top"><b>Music and media</b><br>
+Cover art, volume, and the queue of what plays on the phone, if its player shares one.</td>
+<td valign="top"><b>Games and small apps</b><br>
+Snake, 2048, Orbit, Tilt Maze, X O, Pairs, a calculator, a metronome, water, breathing, tasbih and more.</td>
+</tr>
+</table>
+
+### And the rest
+
+- **Phone on your wrist:** calls and favourites, the phone's camera as a viewfinder and shutter, and find my phone.
+- **SOS and fall detection:** a countdown you can stop, then the phone calls your number or sounds its alarm. Fall
+  detection is off until you turn it on. Don't rely on it as a medical or emergency device.
+- **Wrist gestures:** turn or shake your wrist to play or pause, skip a song, open recent apps or turn on the light.
+- **Flashlight, Level, Storage and Notes**, a charging screen, and raise to wake. Covering the watch with your palm
+  turns the screen off.
+- **Settings on the watch or the phone:** faces, tiles and a performance report you can read and share.
+
+## The apps
+
+| | |
+| --- | --- |
+| **Built in** | Timer and Stopwatch, Alarms, Weather, Gemini, Heart rate, Activity, Workout, Sleep, Stress, Blood oxygen, Media, Phone, Storage, Level, Flashlight |
+| **Turned on from the Store** | Calendar, Notes, WhatsApp, Camera, Music |
+| **Installed over Bluetooth** | 2048, Orbit, Tilt Maze, Snake, X O, Pairs, Dice, Pomodoro, Prayer Times, Tasbih, Water, Breathe, Calculator, Metronome, Tally, Claude Usage |
+| **Installed faces** | Analog, Chrono, Concentric, Dial, Regulator, Sport |
+
+Installed apps are WebAssembly files, usually around 20 KB. Each runs in its own sandbox with at most 256 KB of memory. If one
+crashes or hangs, VeloOS closes it and the watch carries on.
+
+## How it got fast
+
+The watch has little memory to spare and no fast path for drawing a whole screen. The first versions drew everything
+again for every frame. Most of the changes below came from
+reports the watch recorded itself.
+
+**What changed**
+
+1. **The display hardware moves the picture.** Opening an app, going back, and sliding between the face, tiles and
+   notifications draw each screen once. The chip's Display Engine then moves, scales and fades it.
+2. **Rows and icons are kept as pictures.** They are made while the screen is still, before your finger lands, and
+   reused while you scroll.
+3. **Two parts of the chip work at once.** While the Display Engine puts one frame together, VeloOS prepares the next.
+4. **Only what changed is drawn.** The top bar is drawn once per scroll, a small moving part is sent alone, and a still
+   screen sends nothing.
+5. **Memory has a floor.** Saved pictures are dropped before the watch runs short, and large blocks can borrow from
+   the system's own memory.
+6. **The GPU is a choice.** VG-Lite can draw shapes. It is off at first, has to pass test pictures before it is used,
+   and falls back to the Display Engine if it is wrong or slow.
+7. **The watch measures itself.** It records the frames the screen really showed, the longest gap, the worst frames
+   and the touch delay, with no personal data.
+
+**What the watch measured**
+
+| Firmware | Opening and closing apps | Scrolling lists | Longest gap while scrolling |
+| --- | --- | --- | --- |
+| `0x1002F` | 54.9 fps | 23.5 fps | 237 ms |
+| `0x10030` | | 27.2 fps | 73 ms |
+| `0x10035` | 54.7 fps | 27.0 fps | 91 ms |
+| `0x10038` | 54.7 fps | 27.5 fps | 92 ms |
+| `0x1003A` | | 35.6 fps | 365 ms |
+| `0x1003B` | | 26.4 fps | 128 ms |
+| `0x1003C` | not measured yet | not measured yet | not measured yet |
+
+These are single reports from one watch in normal use, so small differences between rows mean little. An empty cell was not written down.
+
+Transitions are close to the screen's 60 fps. **Scrolling is not there yet.** `0x1003B` lost speed because its saved
+pictures no longer fitted in memory. `0x1003C` gives that memory back and times both drawing paths to keep the faster
+one. The goal is 55 to 60 fps in lists too. The full story, with what failed, is in
+[docs/wp2-display-engine.md](docs/wp2-display-engine.md).
+
+## If something goes wrong
+
+- A frozen system restarts by itself. An app that keeps crashing is turned off.
+- After four bad starts in a row the watch opens safe mode, without apps.
+- If VeloOS can't start, the maker's own clock shows and Bluetooth stays on, so the phone can send a firmware again.
+- The watch checks a whole firmware before it replaces the old one. Charge it to 40% first.
+
+If a firmware is so broken that Bluetooth itself doesn't start, the phone app can't bring the watch back. Read the
+warning at the top of this page before you flash.
+
+## Get it
+
+**Read the warning at the top of this page first.** Flashing can break the watch for good.
+
+1. Install **VeloOS Companion** on an Android phone from [the store's site](https://idk-watch-store.vercel.app).
+2. Charge the watch to at least 40% and keep it next to the phone.
+3. In the app, open **Settings › Rescue** and install a `VeloOS-*.bin` file, or build one as below.
+
+A watch that already runs VeloOS can also update from **My watch** on [the store's site](https://idk-watch-store.vercel.app/#watch),
+in Chrome or Edge. The site picks the newest firmware and gives it only to a watch that proves it runs VeloOS.
+
+Ready-made firmware files aren't published here, and the watch's own Store app isn't in this repository. The phone app
+installs and removes apps, so a build of your own works without it.
+
+## Build it
 
 ```bash
-bin/figos doctor --board      # checks ESP-IDF
-bin/figos-board flash         # builds for the board on USB (told apart by its flash size) and flashes it
-bin/figos-board wifi          # joins a Wi-Fi network over the same cable
+git clone --recurse-submodules https://github.com/idk9012/VeloOS && cd VeloOS
+bin/figos doctor                       # checks the tools and says what is missing
+python tools/watch-sim.py              # the whole watch in a window, with its apps and a pretend phone
+boards/wp2/firmware/build --ota        # the firmware image for the watch
 ```
 
-<sub>The two videos above are footage of the boards running figOS. The device at the top is generated from a
-product photo, with real figOS recordings from the simulator on its screen. The other screens on this page are
-recordings from the simulator.</sub>
+In the simulator the mouse is your finger, Up is the crown's press, Down is the other button, and the wheel turns the crown. The firmware needs
+Rust, `arm-none-eabi-gcc` and the maker's own firmware image, which is not in this repository. The
+[firmware guide](boards/wp2/firmware/README.md) has the details.
 
-## Documentation
+To write an app, start with the [tutorial](docs/tutorial.md). An installable app is one C file:
 
-- [Getting started](docs/getting-started.md): prerequisites on macOS, Linux and Windows, the simulator, flashing each
-  board, Wi-Fi, the time.
-- [Tutorial](docs/tutorial.md): a first C app, checked, run in the simulator and on the CrowPanel; then a WebAssembly
-  app installed without reflashing.
-- [Writing apps](docs/apps.md): where the API is, the rules `figos check` enforces, the LED API.
-- [Components](docs/components.md) and [Patterns](docs/patterns.md): what each component is for, and the rules for putting an app together.
-- [Recovery](docs/recovery.md): safe mode, crash quarantine, recovering and reflashing over USB, erasing settings.
-- [Known issues](docs/known-issues.md): hardware limits, what is not verified yet, what is not built yet.
-- [AGENTS.md](AGENTS.md): the full app API, the toolkit, the rules and the scenario language, for coding agents and
-  people.
-- [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
-
-## What's here
-
-```
-components/figos/   the OS: core/ (board, drawing, text, theme, audio, settings, Wi-Fi, console), ui/ (the toolkit),
-                    sys/ (the system UI), include/ (the app API: figos.h)
-apps/               the reference apps: timer, pomodoro, tiles (2048), level, tiltmaze, weather, controller, notes,
-                    playground (Sample UI), lamp (CrowPanel only), orbit
-main/               boots figOS with the reference apps
-wasm-apps/          installable WebAssembly apps: tally (an example), crash (a deliberately faulty app for tests)
-bin/figos           the app tools: doctor, new app, sim, check, install, an MCP server, the web flasher
-bin/figos-board     the board over USB: flash, Wi-Fi, settings, screenshots, logs, recovery
-tools/host/         the simulator and test harness: the firmware compiled for the computer, scenarios, goldens
-tools/wasm/         the WebAssembly app header (figos_app.h) and build script
-tools/figos/        the app template and the board profiles
-web/                the web flasher (Chrome or Edge; not yet tested against a board)
-link/               figOS Link: the device-to-computer protocol (SPEC.md), host libraries, example hosts
+```bash
+tools/wasm/build.sh wasm-apps/tally/tally.c
 ```
 
-## Versioning
+## Where things are
 
-| What | Now | The promise |
-| --- | --- | --- |
-| Firmware | 0.1.0 (`components/figos/core/fig_version.h`) | Semantic versioning. In 0.x any release can change behaviour; the release notes say how. An update keeps settings and data unless its notes say otherwise. |
-| C SDK | experimental (`FIG_API_MAJOR`, `FIG_API_MINOR` in `figos.h`) | Source compatibility only, and only within a release. Apps are compiled into the firmware; there is no binary interface. |
-| WebAssembly app ABI | 1 (`FIG_ABI` in `tools/wasm/figos_app.h`) | The ABI is written into each app's manifest. An install is refused when the module's ABI is not the firmware's. |
-| Link wire protocol | 1.0 (`link/SPEC.md`) | Within 1.x, any device and any host work together. |
-| Host libraries | 0.1.0 (`link/js`, `link/py`) | Used from this repository, not published. Their API can change in 0.x. |
+| | |
+| --- | --- |
+| `components/figos/` | The OS: drawing, text, motion, the toolkit, the system's screens and the app API |
+| `apps/` | The built-in apps |
+| `wasm-apps/` | The installable apps, games and faces |
+| `boards/wp2/` | The CMF Watch Pro 2: its board layer and firmware build |
+| `tools/host/` | The simulator and its tests |
+| `docs/` | The guides: [components](docs/components.md), [patterns](docs/patterns.md), [the phone's messages](docs/r1-extensions.md), [health](docs/wp2-health.md), [recovery](docs/recovery.md), [known issues](docs/known-issues.md) |
+| [VeloOS-Companion](https://github.com/idk9012/VeloOS-Companion) | The Android app |
+| [VeloOS-Store](https://github.com/idk9012/VeloOS-Store) | The store's site |
+
+figOS also runs on two ESP32-S3 boards, and that code is still here: see [Getting started](docs/getting-started.md).
 
 ## Licence and credits
 
-figOS is under the Apache License 2.0 (`LICENSE`). The third-party work in it is listed in `NOTICE`, and the names
-figOS uses, its own among them, in `TRADEMARKS.md`.
+The code is under the [Apache License 2.0](LICENSE), and `boards/wp2/firmware` has parts under the MIT License. The VeloOS name and logo are
+not: see [BRAND_LICENSE.md](BRAND_LICENSE.md). Third-party work is listed in [NOTICE](NOTICE), and names in
+[TRADEMARKS.md](TRADEMARKS.md).
 
-figOS is not affiliated with, endorsed by or sponsored by Google. Wear OS, Material, Google Sans and Google Sans Flex
-are trademarks of Google LLC; they are named here only to describe what figOS is modelled on.
+VeloOS is an independent project. It is not affiliated with or endorsed by Nothing, CMF, Google, WhatsApp or the
+figOS project. Wear OS, Material, Gemini, Google Sans and Google Sans Flex are trademarks of Google LLC, and WhatsApp is a trademark of its
+owner. They are named only to say what VeloOS resembles or works with.
 
+- [figOS](https://github.com/fmctools/figOS), by its authors, under the Apache License 2.0: the system VeloOS is built on.
+- [cmf-watch-sdk](https://github.com/fmctools/cmf-watch-sdk), under the MIT License: the watch's loader, updater and
+  addresses.
 - Google Sans Flex, by Google, under the SIL Open Font License 1.1 (`components/figos/assets/fonts/OFL.txt`,
   `components/figos/assets/fonts/TRADEMARKS.md`). The OS embeds static instances made from it by `tools/fonts/build-fonts.py`.
 - Material Symbols icons, by Google, under the Apache License 2.0, taken from Google's Wear OS Material 3 design kit

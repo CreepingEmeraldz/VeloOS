@@ -1,5 +1,14 @@
 # figOS firmware for the CMF Watch Pro 2
 
+> [!WARNING]
+> **Flashing can break your watch for good.** VeloOS is unofficial firmware, and you install it at your own risk. If a flash goes
+> wrong, the watch may not start, may lose Bluetooth, and may not be recoverable. It can also void your warranty.
+>
+> - Only for the **CMF Watch Pro 2**. Never flash a file made for another watch, or one you don't trust.
+> - Charge the watch to at least **40%**, and keep the phone or computer right next to it.
+> - Don't turn off Bluetooth, close the app or page, or restart the watch until it has finished.
+> - Keep a firmware that works on your phone before you try a new one.
+
 One image, built from this fork: the stock JX402 1.0.0.73 core (Zephyr, BLE, drivers, OTA) with figOS as the whole UI.
 The stock firmware stays for its drivers, its OTA and as an API; nothing of the stock UI shows. There is no App Loader:
 the stub in app.bin loads figOS itself.
