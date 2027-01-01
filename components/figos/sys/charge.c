@@ -42,6 +42,8 @@ static struct {
     bool on, rest, known, finger;        // rest: it was not played, it stands since t0
     double t0, at, onAt, seen;           // begun; the battery's last look; last on the charger; the end's fade begun (0: not)
     float k, was;                        // the recording's frame now, and at the last pass
+    float play;                          // s into the motion: it slows with a slow watch, never jumps ahead
+    double stepped;                      // the last step (0: none yet)
     float breath;                        // the bolt's, 0…1
     int bolt[4];                         // where it stands
     int pct, shift;                      // shift: the minutes it stands (the column moves a little with them, for the panel's sake)
@@ -142,7 +144,7 @@ bool fig__charge_look(int set)
 void fig__charge_start(double now, bool rest)
 {
     quarter = 0; spun = 0; cs = 1; sn = 0; placed = false;       // (opened the way the watch lies, not turning to it)
-    S.on = true; S.rest = rest; S.t0 = now; S.seen = 0; S.k = S.was = rest ? 102 : 2; S.breath = 1; S.shift = 0;
+    S.on = true; S.rest = rest; S.t0 = now; S.seen = 0; S.play = 0; S.stepped = 0; S.k = S.was = rest ? 102 : 2; S.breath = 1; S.shift = 0;
 }
 void fig__charge_end(void) { if (S.on && S.seen <= 0) S.seen = fig_now(); }
 bool fig__charge_docked(double now) { return S.known && !S.on && now - S.onAt < 3 && wanted(); }
@@ -172,12 +174,14 @@ int fig__charge_step(double now, bool dark)
     }
     if (!S.on) return r;
     if (fig_dialog_any() || fig_notify_showing()) { gone(); return 0; }              // a call, an alarm: at once
-    const float t = (float)(now - S.t0);
-    static double last;
-    const float dt = fminf((float)(now - last), 0.05f);
-    last = now;
+    const float since = S.stepped > 0 ? (float)(now - S.stepped) : 0, dt = fminf(since, 0.05f);
+    S.stepped = now;
     if (dark) sensor_off();
-    else orient(dt > 0 ? dt : 0);
+    else orient(dt);
+    // a stalled pass moves the motion on by 0.05 s at most, so nothing of it (the ring) is jumped over; standing, or
+    // unseen, it keeps real time
+    S.play += dark || S.play >= THERE ? since : dt;
+    const float t = S.rest ? (float)(now - S.t0) : S.play;
     S.was = S.k;
     if (!S.rest) S.k = frame_of(t);
     if (S.rest || t > THERE) {
