@@ -421,7 +421,7 @@ static int display_fill(void)
     if (raiseOn >= 0) {
         rowRaise = (int8_t)n;
         Dsp.b[n++] = (fig_button_t){ .icon = -1, .label = "Raise to wake",
-                                     .sub = fig_dnd() ? "Off while Do not disturb is on" : "Lift your wrist to turn the screen on",
+                                     .sub = fig_dnd() ? "Off while Do not disturb is on" : "Lift your wrist for on, turn it away for off",
                                      .trailing = raiseOn ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF };
     }
     if (raiseOn >= 0) {
