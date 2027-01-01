@@ -4,6 +4,8 @@
 // It stays while the device charges, its bolt breathing: a touch or a press puts it away, and it is back, dimmed, when the
 // screen would have gone off (os.c, screen_timer). Off the charger the face is there again.
 // Once the ring stands only what moves is drawn and sent: the gap's two ends, the column in the middle.
+// It turns as a phone's screen does, a quarter at a time, so it reads upright however the watch lies on its charger; flat,
+// it is the right way up.
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -13,6 +15,8 @@
 #include "charge.h"
 #include "fig_clock.h"
 #include "fig_dialog.h"
+#include "fig_imu.h"
+#include "fig_spring.h"
 #include "fig_notify.h"
 #include "fig_os.h"
 #include "figos.h"
@@ -20,6 +24,7 @@
 #include "face.h"
 #include "gfx.h"
 #include "settings.h"
+#include "text.h"
 
 #define C FIG_REF_C
 #define MINT fig_hex(0xADE7CEu)          // the recording's own colours, whatever the face's
@@ -37,10 +42,57 @@ static struct {
     bool on, rest, known, finger;        // rest: it was not played, it stands since t0
     double t0, at, onAt, seen;           // begun; the battery's last look; last on the charger; the end's fade begun (0: not)
     float k, was;                        // the recording's frame now, and at the last pass
+    float play;                          // s into the motion: it slows with a slow watch, never jumps ahead
+    double stepped;                      // the last step (0: none yet)
     float breath;                        // the bolt's, 0…1
     int bolt[4];                         // where it stands
     int pct, shift;                      // shift: the minutes it stands (the column moves a little with them, for the panel's sake)
 } S;
+
+// ----- which way is up -----
+
+static int imu = -1;             // the motion sensor, while the screen shows
+static int quarter;              // which way is up: quarter turns clockwise
+static float spun;               // degrees shown, on its way to quarter × 90
+static fig_spring_t turning;     // (its degrees run past 360, so that it always goes the short way round)
+static float cs = 1, sn;         // of turn
+static bool placed;              // a reading has come: from then on it turns smoothly
+
+// Gravity in the screen's axes (x to 3 o'clock, y to 12, g) to the quarter the screen should be at. Near flat there is
+// no up: the right way up. Both edges have some give, so it doesn't flicker between two.
+static int quarter_for(float ax, float ay, int was)
+{
+    const float lean = sqrtf(ax * ax + ay * ay);
+    if (lean < (was ? 0.40f : 0.55f)) return 0;
+    const float deg = atan2f(ax, ay) * 180 / FIG_PI;
+    if (fabsf(remainderf(deg - was * 90, 360)) < 55) return was;
+    return ((int)lroundf(deg / 90) + 4) % 4;
+}
+static void orient(float dt)
+{
+    if (imu < 0) imu = fig_imu_start(NULL, 10, 2);
+    fig_imu_t m;
+    if (imu < 0 || !fig_imu_get(imu, &m)) return;
+    quarter = quarter_for(m.ax, m.ay, quarter);
+    if (!placed) fig_spring_init(&turning, quarter * 90, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.3f);   // as it lies: no turn
+    else fig_spring_to(&turning, turning.target + remainderf(quarter * 90 - turning.target, 360));
+    fig_spring_step(&turning, dt);
+    spun = remainderf(turning.value, 360);
+    placed = true;
+    cs = cosf(spun * FIG_PI / 180);
+    sn = sinf(spun * FIG_PI / 180);
+}
+static void sensor_off(void)
+{
+    if (imu >= 0) { fig_imu_stop(imu); imu = -1; }
+}
+// (x, y) turned with the screen about its middle
+static void spin(float *x, float *y)
+{
+    const float dx = *x - C, dy = *y - C;
+    *x = C + dx * cs - dy * sn;
+    *y = C + dx * sn + dy * cs;
+}
 
 /// A table of the recording: v[0] at frame k0, one value every `step` frames, straight between them, held at the ends.
 static float at(const float *v, int n, float k0, float step, float k)
@@ -91,7 +143,8 @@ bool fig__charge_look(int set)
 }
 void fig__charge_start(double now, bool rest)
 {
-    S.on = true; S.rest = rest; S.t0 = now; S.seen = 0; S.k = S.was = rest ? 102 : 2; S.breath = 1; S.shift = 0;
+    quarter = 0; spun = 0; cs = 1; sn = 0; placed = false;       // (opened the way the watch lies, not turning to it)
+    S.on = true; S.rest = rest; S.t0 = now; S.seen = 0; S.play = 0; S.stepped = 0; S.k = S.was = rest ? 102 : 2; S.breath = 1; S.shift = 0;
 }
 void fig__charge_end(void) { if (S.on && S.seen <= 0) S.seen = fig_now(); }
 bool fig__charge_docked(double now) { return S.known && !S.on && now - S.onAt < 3 && wanted(); }
@@ -99,6 +152,7 @@ bool fig__charge_dim(double now) { return S.on && (S.rest || now - S.t0 > 10); }
 static void gone(void)
 {
     S.on = false;
+    sensor_off();
     gfx_invalidate();
     fig__face_wake();                                            // (the face, when it shows, comes in as after a lock)
 }
@@ -120,7 +174,14 @@ int fig__charge_step(double now, bool dark)
     }
     if (!S.on) return r;
     if (fig_dialog_any() || fig_notify_showing()) { gone(); return 0; }              // a call, an alarm: at once
-    const float t = (float)(now - S.t0);
+    const float since = S.stepped > 0 ? (float)(now - S.stepped) : 0, dt = fminf(since, 0.05f);
+    S.stepped = now;
+    if (dark) sensor_off();
+    else orient(dt);
+    // a stalled pass moves the motion on by 0.05 s at most, so nothing of it (the ring) is jumped over; standing, or
+    // unseen, it keeps real time
+    S.play += dark || S.play >= THERE ? since : dt;
+    const float t = S.rest ? (float)(now - S.t0) : S.play;
     S.was = S.k;
     if (!S.rest) S.k = frame_of(t);
     if (S.rest || t > THERE) {
@@ -148,8 +209,11 @@ static void bolt(float cx, float cy, float k, float p, float fill, float a)
     if (fill > 0.004f) {
         float xy[24];
         for (int i = 0; i < 6; i++) {
-            xy[2 * i] = gfx_px(cx + P[i][0] * k); xy[2 * i + 1] = gfx_px(cy + P[i][1] * k);
-            xy[12 + 2 * i] = gfx_px(cx - P[i][0] * k); xy[13 + 2 * i] = gfx_px(cy - P[i][1] * k);
+            for (int h = 0; h < 2; h++) {
+                float x = cx + (h ? -P[i][0] : P[i][0]) * k, y = cy + (h ? -P[i][1] : P[i][1]) * k;
+                spin(&x, &y);
+                xy[12 * h + 2 * i] = gfx_px(x); xy[12 * h + 2 * i + 1] = gfx_px(y);
+            }
         }
         fig_gfx_fill_poly(xy, 12, MINT, fill * a);
     }
@@ -160,12 +224,17 @@ static void bolt(float cx, float cy, float k, float p, float fill, float a)
         float dx = P[i + 1][0] - P[i][0], dy = P[i + 1][1] - P[i][1], l = hypotf(dx, dy), q = left < l ? left / l : 1;
         float x0 = P[i][0] * k, y0 = P[i][1] * k, x1 = x0 + dx * q * k, y1 = y0 + dy * q * k;
         left -= l;
-        for (int s = 1; s >= -1; s -= 2) fig_gfx_line(gfx_px(cx + s * x0), gfx_px(cy + s * y0), gfx_px(cx + s * x1), gfx_px(cy + s * y1), gfx_px(w), MINT, a);
+        for (int s = 1; s >= -1; s -= 2) {
+            float ax = cx + s * x0, ay = cy + s * y0, bx = cx + s * x1, by = cy + s * y1;
+            spin(&ax, &ay);
+            spin(&bx, &by);
+            fig_gfx_line(gfx_px(ax), gfx_px(ay), gfx_px(bx), gfx_px(by), gfx_px(w), MINT, a);
+        }
     }
 }
 static void arc(float r, float w, float from, float to, fig_color_t c, float a)     // parts of a turn, from 12 o'clock
 {
-    if (to - from > 0.0005f) fig_gfx_arc(gfx_px(C), gfx_px(C), gfx_px(r), gfx_px(w), (from - 0.25f) * 2 * FIG_PI, (to - 0.25f) * 2 * FIG_PI, c, a);
+    if (to - from > 0.0005f) fig_gfx_arc(gfx_px(C), gfx_px(C), gfx_px(r), gfx_px(w), (from - 0.25f) * 2 * FIG_PI + spun * FIG_PI / 180, (to - 0.25f) * 2 * FIG_PI + spun * FIG_PI / 180, c, a);
 }
 static const fig_text_style_t *digits(void)
 {
@@ -180,6 +249,22 @@ static const fig_text_style_t *small(int i)
     if (!st[i].size) st[i] = fig_text_scaled(&FIG_TYPE_BODY_LARGE, i ? 1.25f : 1.12f);
     return &st[i];
 }
+/// fig_text_mid, turned with the screen.
+static void line(const fig_text_style_t *st, const char *s, float x, float y, fig_color_t c, float a)
+{
+    const fig_xf_t f = { 1, 0, 0 };
+    if (spun == 0) { fig_text_mid(st, s, &f, x, y, c, a); return; }
+    const fig_text_layer_t *l = a > 0.004f && *s ? fig_text_layer(st, s, 0, 1, FIG_TEXT_LEFT) : NULL;
+    if (!l) return;
+    spin(&x, &y);
+    const float px = gfx_px(x), py = gfx_px(y), reach = gfx_px(l->box_w / 2 + l->box_h) + 4;
+    const float v[] = { st->font, st->size, px, py, spun, c.r, c.g, c.b, a };
+    gfx_op(px - reach, py - reach, px + reach, py + reach);
+    gfx_hash_f(82, v, 9);
+    gfx_hash_bytes(s, strlen(s));
+    if (!gfx_op_skip())
+        text__layer_turned(l, l->box_w / 2, fig_text_baseline(st) - fig_text_cap_height(st) / 2, px, py, gfx_px(1), spun * FIG_PI / 180, c, a);
+}
 static bool words(char *h, char *m, char *d, size_t n)
 {
     struct tm tm;
@@ -191,7 +276,6 @@ static bool words(char *h, char *m, char *d, size_t n)
 }
 void fig__charge_draw(void)
 {
-    const fig_xf_t f = { 1, 0, 0 };
     const float k = S.k, part = S.pct / 100.0f;
     const float a = (S.seen > 0 ? 1 - ramp((float)(fig_now() - S.seen), 0, FADE) : 1) * (S.rest ? ramp((float)(fig_now() - S.t0), 0, 0.3f) : 1);
     static const int8_t DX[4] = { 0, 3, 0, -3 }, DY[4] = { 0, 2, 4, 2 };
@@ -213,14 +297,14 @@ void fig__charge_draw(void)
     const float x = (k < 90 ? C : bx + (C - bx) * AT(B_LEFT, 90, 1, k)) + mx;
     if (k >= 102) { S.bolt[0] = (int)x - 11; S.bolt[1] = (int)(89 + my) - 16; S.bolt[2] = (int)x + 12; S.bolt[3] = (int)(89 + my) + 17; }
     bolt(x, AT(B_RISE_Y, 65, 2, k) + my, k < 65 ? AT(B_SIZE, 2, 4, k) : AT(B_RISE_K, 65, 2, k), AT(B_DRAWN, 2, 2, k), ramp(k, 27.6f, 44), a * (0.35f + 0.65f * S.breath));
-    if (k > 90) fig_text_mid(ps, pc, &f, C + mx + group / 2 - pw / 2, 90 + my, MINT, a * AT(P_IN, 90, 1, k));
+    if (k > 90) line(ps, pc, C + mx + group / 2 - pw / 2, 90 + my, MINT, a * AT(P_IN, 90, 1, k));
     if (k > 73) {
         char h[8], m[8], d[16];
         if (!words(h, m, d, sizeof h)) return;
         const float o = AT(T_OFF, 73, 1, k) + my;
-        fig_text_mid(digits(), h, &f, C + mx, 174.5f + o, DEEP, a * ramp(k, 73, 75));
-        if (k > 78) fig_text_mid(digits(), m, &f, C + mx, 293 + o, MINT, a * ramp(k, 78, 80));
-        if (k > 81) fig_text_mid(small(1), d, &f, C + mx, 370 + o, MINT, a * ramp(k, 81, 84));
+        line(digits(), h, C + mx, 174.5f + o, DEEP, a * ramp(k, 73, 75));
+        if (k > 78) line(digits(), m, C + mx, 293 + o, MINT, a * ramp(k, 78, 80));
+        if (k > 81) line(small(1), d, C + mx, 370 + o, MINT, a * ramp(k, 81, 84));
     }
 }
 
@@ -237,7 +321,7 @@ static void ring_box(int b[4], float from, float to)
     const float m = RING_W / 2 + 2;
     b[0] = (int)fmaxf(0, x0 - m); b[1] = (int)fmaxf(0, y0 - m); b[2] = (int)fminf(FIG_REF_W, x1 + m + 1); b[3] = (int)fminf(FIG_REF_H, y1 + m + 1);
 }
-int fig__charge_boxes(int b[][4], int max)
+static int upright_boxes(int b[][4], int max)
 {
     const float k = S.k, p = S.was;
     if (S.seen > 0 || max < 3 || p < 2.01f) return 0;
@@ -246,7 +330,7 @@ int fig__charge_boxes(int b[][4], int max)
         struct tm tm = { 0 };
         fig__clock_now(&tm);
         const bool in = S.rest && fig_now() - S.t0 < 0.4;
-        const uint32_t is = in ? 0 : 1u << 31 | (uint32_t)(S.shift & 3) << 24 | (uint32_t)S.pct << 16 | (uint32_t)(tm.tm_mday * 1440 + tm.tm_hour * 60 + tm.tm_min);
+        const uint32_t is = in ? 0 : 1u << 31 | (uint32_t)quarter << 26 | (uint32_t)(S.shift & 3) << 24 | (uint32_t)S.pct << 16 | (uint32_t)(tm.tm_mday * 1440 + tm.tm_hour * 60 + tm.tm_min);
         const bool same = is && is == drawn;
         drawn = is;
         if (!same) return 0;
@@ -272,6 +356,23 @@ int fig__charge_boxes(int b[][4], int max)
         b[n][3] = k < 73 ? 292 : (int)fminf(FIG_REF_H - 20, k < 78 ? 224 + o : k < 81 ? 342 + o : 390 + o) + 4;
         if (k < 80 && b[n][3] < 292) b[n][3] = 292;
         n++;
+    }
+    return n;
+}
+int fig__charge_boxes(int b[][4], int max)
+{
+    static float drawnTurn;
+    const bool turned = spun != drawnTurn;                       // it is turning: all of it
+    drawnTurn = spun;
+    const int n = upright_boxes(b, max);
+    if (turned) return 0;
+    for (int i = 0; i < n; i++) {                                // (at rest it is a whole quarter: a box stays a box)
+        float x0 = b[i][0], y0 = b[i][1], x1 = b[i][2], y1 = b[i][3];
+        spin(&x0, &y0);
+        spin(&x1, &y1);
+        b[i][0] = (int)floorf(fminf(x0, x1)) - 1; b[i][1] = (int)floorf(fminf(y0, y1)) - 1;
+        b[i][2] = (int)ceilf(fmaxf(x0, x1)) + 1; b[i][3] = (int)ceilf(fmaxf(y0, y1)) + 1;
+        for (int j = 0; j < 4; j++) b[i][j] = b[i][j] < 0 ? 0 : b[i][j] > FIG_REF_W ? FIG_REF_W : b[i][j];
     }
     return n;
 }

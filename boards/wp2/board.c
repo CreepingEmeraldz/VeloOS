@@ -1466,6 +1466,7 @@ void wp2_input_poll(uint32_t timeout_ms)
 // ponytail: what changes with time alone (a minute, a timer on screen) shows up to IDLE_MS late; os.c's next due
 // time handed down here would make it exact
 #define IDLE_MS 1000
+#define STILL_MS 300                 // still this long before the long wait
 // ----- where the CPU goes: the stock's Zephyr threads (docs/recon.md "Thread list", JX402 1.0.0.73: _kernel
 // 0x380445B0, list head +0x2C, k_thread next +0x74, name +0x78, s8 prio +0xE, u64 run time +0xC0). Read only; shares
 // of the run time between two samples, so its unit doesn't matter. Console `threads` (since the last `threads`) and
@@ -1585,7 +1586,12 @@ bool host_pace(double t_start)
     seen = wp2_frames;
     // (a frame drawn but not sent yet, the panel still reading the one before, isn't a still screen: asleep here, no
     // task of figOS's runs, and an animation froze till the next touch, a second at most)
+    static uint32_t movedAt;
+    if (!still) movedAt = wp2_millis();
     if (!still || in.on || in.qn || board_top() || vib_until || !gfx_wait_idle(0)) return false;
+    // (one pass that changed nothing isn't a still screen yet: a motion holds for a moment, or creeps under a pixel,
+    // and asleep here for IDLE_MS it jumped over what came next: the charging ring)
+    if (!asleep_now() && wp2_millis() - movedAt < STILL_MS) { wp2_input_poll(33); return false; }
     extern int fig__due_ms(int cap);
     extern int fig__rest_ms(int cap);                   // (the next scroll's pictures are drawn meanwhile: sys/os.c)
     wp2_input_poll(asleep_now() ? (uint32_t)fig__due_ms(SLEEP_POLL_MS) : (uint32_t)fig__rest_ms(IDLE_MS));
