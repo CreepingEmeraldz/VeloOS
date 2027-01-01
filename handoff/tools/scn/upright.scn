@@ -1,0 +1,22 @@
+set charge.look 1
+wait 1
+battery 80 charging
+frames 20
+film in 12 4
+wait 6
+shot up
+accel 1 0 0.1
+wait 2
+shot right
+accel 0 -1 0.1
+wait 2
+shot down
+accel -1 0 0.1
+wait 2
+shot left
+accel 0 0 1
+wait 2
+shot flat
+battery 80
+wait 2
+shot off
