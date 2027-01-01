@@ -61,7 +61,9 @@ OS_SRCS = core/gfx.c core/imu.c core/watch.c core/companion.c core/voice_clip.c 
           core/recstore.c core/store.c core/logring.c core/hwinfo.c core/cdinfo.c
 # the apps that need nothing the watch lacks (Controller and apps/weather need Wi-Fi, Lamp the LEDs; forecast has the
 # phone's weather)
-APPS = timer alarm calendar gemini level memo whatsapp flashlight heart activity stress oxygen sleep media dialer workout forecast storage camera shop
+APPS = timer alarm calendar gemini level memo whatsapp flashlight heart activity stress oxygen sleep media dialer workout forecast storage camera
+# the watch's Store is private (apps/shop, not in git): built in where its folder is
+APPS += $(if $(wildcard $(FIGOS)/apps/shop/shop.c),shop)
 APP_DIRS = $(addprefix $(FIGOS)/apps/,$(APPS))
 APP_SRCS = $(foreach d,$(APP_DIRS),$(wildcard $(d)/*.c))
 PLATFORM_SRCS = $(wildcard $(CURDIR)/*.c)

@@ -1,2 +1,0 @@
-list-end | shop | blind's list  # the blind's rows rest above its handle, in the list's shrinking edge: the OS's blind (tools/host/allow.txt has the same line for it)
-neutral-tint | * | *  # the icons are the apps' own colours (Calendar's page is drawn in its scheme's dark pink)

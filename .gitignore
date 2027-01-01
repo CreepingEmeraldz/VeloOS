@@ -18,3 +18,5 @@ __pycache__/
 *.pyc
 .DS_Store
 handoff/out/
+# the watch's Store: on the owner's computer only
+/apps/shop/

@@ -14,7 +14,12 @@
 #include "media.h"
 #include "memo.h"
 #include "oxygen.h"
+#if __has_include("shop.h")      // the Store is private (apps/shop, not in git): the watch has it where its folder is
 #include "shop.h"
+#define WP2_SHOP &SHOP_APP,
+#else
+#define WP2_SHOP
+#endif
 #include "sleep.h"
 #include "storage.h"
 #include "stress.h"
@@ -27,7 +32,7 @@ static inline void wp2_apps_register(void)
     static const fig_app_t *const APPS[] = {
         &TIMER_APP, &ALARM_APP, &CALENDAR_APP, &FORECAST_APP, &GEMINI_APP, &MEMO_APP, &WHATSAPP_APP, &CAMERA_APP, &HEART_APP,
         &ACTIVITY_APP, &WORKOUT_APP, &SLEEP_APP, &STRESS_APP, &OXYGEN_APP, &MEDIA_APP, &MUSIC_APP,
-        &DIALER_APP, &SHOP_APP, &STORAGE_APP, &LEVEL_APP, &FLASHLIGHT_APP,
+        &DIALER_APP, WP2_SHOP &STORAGE_APP, &LEVEL_APP, &FLASHLIGHT_APP,
     };
     for (unsigned i = 0; i < sizeof APPS / sizeof APPS[0]; i++) fig_app_register(APPS[i]);
 }
