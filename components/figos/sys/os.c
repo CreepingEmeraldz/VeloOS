@@ -292,6 +292,7 @@ static volatile bool lockReq;
 void fig__lock_now(void) { lockReq = true; }
 
 __attribute__((weak)) int board_autobright_get(void) { return -1; }
+__attribute__((weak)) void board_brightness_boost(bool on) { (void)on; }    // (a board with automatic brightness of its own)
 static int panel_pct(void);
 static void wake(double tn)
 {
@@ -483,7 +484,7 @@ static void screen_timer(double tn, bool input)
     const fig_app_t *fg = fig_app_foreground();
     bool keep = false, f = false;
     for (int i = 0; i < napps && fg; i++) if (apps[i] == fg) { keep = keepOn[i]; f = fullOn[i]; }
-    if (f != full) { full = f; board_brightness(dimmed ? panel_pct() * 2 / 5 : panel_pct()); }
+    if (f != full) { full = f; board_brightness_boost(f); board_brightness(dimmed ? panel_pct() * 2 / 5 : panel_pct()); }
     if (keep && tn - lastInput >= KEEP_ON_CAP_S) {
         if (!capSaid) { capSaid = true; ESP_LOGW(TAG, "%s kept the screen on 10 min after the last touch: the timer runs again", fg->id); }
         keep = false;
