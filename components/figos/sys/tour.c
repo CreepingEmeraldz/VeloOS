@@ -20,6 +20,8 @@
 // second press within 250 ms turns the screen off; the launcher never shows) · a press or a tap (wake) · bottom hold (power) ·
 // Cancel.
 //
+// On a watch with a phone and health sensors the welcome comes first (below): what the watch is and does, page by page.
+//
 // Cost: no scrim (a translucent full-screen layer every frame is what the board can't afford); the capsule, the arcs
 // and the ghost are bounded, and the frame is skipped between the ghost's loops.
 #include <math.h>
@@ -119,6 +121,8 @@ static const step_t STEPS[] = {
 #define BTN_CLEAR 4.0f               // and the gap the capsule keeps from it
 
 static struct { bool on, skipDown, skipIn, pass, handover, told, asking; int i; float t, wait, x0, y0; } T;   // told: this step's error logged
+static struct { fig_spring_t pos; float in, from; bool drag, on; } W;   // the welcome (below)
+static const fig_screen_t WELCOME;
 static bool knobTour(void) { return fig_has(FIG_HW_KNOB); }
 static const step_t *steps(void) { return knobTour() ? KSTEPS : STEPS; }
 static int nsteps(void) { return knobTour() ? NKSTEPS : NSTEPS; }
@@ -138,7 +142,8 @@ static void own_bottom(void) { fig__edge_hidden = skip_shown(); }
 
 static void skip_tiles(void) { if (T.i == (knobTour() ? K_TILES : S_TILES) && fig__home_tiles() == 0) T.i++; }
 
-void fig_tour_start(void)
+/// The gestures themselves, from the face.
+static void gestures_start(void)
 {
     fig_dialogs_close_now();
     fig_nav_home();
@@ -159,6 +164,7 @@ static void stop(const char *why)
 void fig_tour_step(float dt)
 {
     own_bottom();
+    if (W.on && !fig_nav_on_stack(&WELCOME) && !fig_nav_moving()) { W.on = false; settings_set("tour.done", "1"); }   // (left early)
     if (!T.on) return;
     const step_t *s = &steps()[T.i];
     T.t += dt;
@@ -176,6 +182,95 @@ void fig_tour_step(float dt)
     turns0 = fig__rotary_turns();
     skip_tiles();
     own_bottom();
+}
+
+// ----- the welcome, on a watch: what it is and does, a page each; the last one starts the gestures -----
+//
+// The pages turn with a swipe, the crown or the button. Leaving early (the crown's press, back from the first page) counts
+// as skipped. Nothing moves while a page rests but its ring, which draws itself once.
+typedef struct { int icon; const char *title, *text; } page_t;
+static const page_t PAGES[] = {
+    { FIG_ICON_WATCH, "Welcome to VeloOS", "Based on figOS" },
+    { FIG_ICON_APPS, "The crown", "Press: apps. Twice: the recent ones. Turn: scroll. Hold: power" },
+    { FIG_ICON_TARGET, "Four swipes", "Up: apps. Down: settings. Right: notifications. Left: tiles" },
+    { FIG_ICON_SMARTPHONE, "Your phone, here", "VeloOS brings your messages, calls, music and Gemini" },
+    { FIG_ICON_EDIT, "Make it yours", "Hold the watch face to change it, its colours and what it shows" },
+    { FIG_ICON_HEART, "It looks after you", "Heart rate, sleep and stress through the day, and help if you fall" },
+    { FIG_ICON_TROPHY, "More in the Store", "Music, Calendar, Camera, WhatsApp, games and new faces" },
+    { FIG_ICON_CHECK, "Now you try", "A minute of swipes and presses. Skip ends it" },
+};
+#define NPAGES ((int)(sizeof PAGES / sizeof PAGES[0]))
+
+static int w_page(void) { int p = (int)(W.pos.target + 0.5f); return p < 0 ? 0 : p > NPAGES - 1 ? NPAGES - 1 : p; }
+static void w_to(int p)
+{
+    p = p < 0 ? 0 : p > NPAGES - 1 ? NPAGES - 1 : p;
+    if (p != w_page()) { fig_sfx(FIG_SFX_CLICK); W.in = 0; }
+    fig_spring_to(&W.pos, (float)p);
+}
+static void w_enter(void) { fig_spring_init(&W.pos, 0, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.002f); W.in = 0; W.drag = false; W.on = true; }
+static void w_step(float dt)
+{
+    if (!W.drag) fig_spring_step(&W.pos, dt);
+    if (W.in < 1) W.in = fminf(1, W.in + dt / 0.7f);
+}
+static void w_draw(const fig_xf_t *f, float a)
+{
+    const fig_theme_t *th = fig_theme();
+    for (int i = 0; i < NPAGES; i++) {
+        const float d = (float)i - W.pos.value, k = fabsf(d);
+        if (k >= 1) continue;
+        const float o = a * (1 - k) * (1 - k);
+        const fig_xf_t g = fig_xf_in(f, (fig_xf_t){ 1 - 0.12f * k, d * 300, 0 });
+        const float in = i == w_page() ? 1 - (1 - W.in) * (1 - W.in) * (1 - W.in) : 1;       // its ring runs round once
+        fig_gfx_arc(FIG_X(&g, C), FIG_Y(&g, 130), 62 * g.k, FIG_STROKE_TRACK * g.k, 0, 2 * FIG_PI, th->surfaceContainer, o);
+        if (in > 0.01f) fig_gfx_arc(FIG_X(&g, C), FIG_Y(&g, 130), 62 * g.k, FIG_STROKE_TRACK * g.k, -FIG_PI / 2, -FIG_PI / 2 + 2 * FIG_PI * in, th->primary, o);
+        fig_circle(&g, C, 130, 48, th->primaryContainer, o);
+        fig_icon(&g, PAGES[i].icon, C, 130, FIG_ICON_SIZE_L, th->onPrimaryContainer, o);
+        fig_text_mid(&FIG_TYPE_TITLE_LARGE, PAGES[i].title, &g, C, 224, th->onSurface, o);
+        const fig_text_layer_t *l = fig_text_layer(&FIG_TYPE_BODY_MEDIUM, PAGES[i].text, 376, 3, FIG_TEXT_CENTER);
+        if (l) fig_layer(l, &g, C - l->box_w / 2, 246, th->onSurfaceVariant, o);
+        if (i == 0) fig_text_mid(&FIG_TYPE_LABEL_MEDIUM, "Ported by IDK", &g, C, 304, th->primary, o);
+    }
+    for (int i = 0; i < NPAGES; i++) {                   // where in them, over the pages: the bottom is the button's
+        const float near = clamp01(1 - fabsf((float)i - W.pos.value));
+        fig_circle(f, C + ((float)i - (float)(NPAGES - 1) / 2) * 18, 34, 4 + 2 * near, fig_color_mix(th->outlineVariant, th->primary, near), a);
+    }
+}
+static bool w_drag(int phase, int axis, float dx, float dy, float v)
+{
+    (void)dy;
+    if (phase == FIG_DRAG_BEGIN) { if (axis) return false; W.drag = true; W.from = W.pos.value; return true; }
+    if (!W.drag) return false;
+    float p = W.from - dx / 300;
+    if (p < 0) p *= 0.3f;
+    if (p > NPAGES - 1) p = NPAGES - 1 + (p - (NPAGES - 1)) * 0.3f;
+    W.pos.value = p;
+    if (phase == FIG_DRAG_END) {
+        W.drag = false;
+        const int at = (int)(W.from + 0.5f);
+        w_to(fabsf(v) > 300 ? at + (v < 0 ? 1 : -1) : (int)(p + 0.5f));
+    }
+    return true;
+}
+static bool w_rotary(int n) { const int p = w_page(); w_to(p + (n > 0 ? 1 : -1)); return p != w_page(); }
+static const char *w_edge(int *icon, bool *tonal) { *icon = FIG_ICON_NONE; *tonal = false; return w_page() == NPAGES - 1 ? "Try it" : "Next"; }
+static void w_edge_tap(void)
+{
+    if (w_page() < NPAGES - 1) { w_to(w_page() + 1); return; }
+    W.on = false;
+    gestures_start();
+}
+static const fig_screen_t WELCOME = { .name = "welcome", .enter = w_enter, .step = w_step, .draw = w_draw, .drag = w_drag, .rotary = w_rotary,
+                                      .edge_action = w_edge, .edge_tap = w_edge_tap, .swipe = FIG_SWIPE_CONTENT };
+
+void fig_tour_start(void)
+{
+    if (!fig_has(FIG_HW_PHONE) || !fig_has(FIG_HW_HEALTH)) { gestures_start(); return; }
+    fig_dialogs_close_now();
+    fig_nav_jump(NULL);
+    fig__home_reset();
+    fig_nav_push(&WELCOME, FIG_ENTER_RISE);
 }
 
 /// The ghost's place and alpha now: it moves over 1.2 s of each 1.8 s (EasingStandard), fading in and out.
@@ -198,15 +293,25 @@ static bool ghost(const step_t *s, float *x, float *y, float *o)
     return true;
 }
 
+/// A watch's knob is its crown.
+static const char *words_of(const step_t *s)
+{
+    static char b[40];
+    const char *k = fig_has(FIG_HW_HEALTH) ? strstr(s->text, "knob") : NULL;
+    if (!k) return s->text;
+    snprintf(b, sizeof b, "%.*scrown%s", (int)(k - s->text), s->text, k + 4);
+    return b;
+}
 /// The instruction's capsule: curved text in the top bar's band, centred on 12 o'clock (degrees: −90 at 12).
 static void instruction(const step_t *s, const fig_theme_t *th)
 {
+    const char *said = words_of(s);
     fig_curved_style_t st = fig_curved_top(&FIG_TYPE_ARC_SMALL);              // the top bar's capsule labels
     float cap = fig_text_cap_height(&FIG_TYPE_ARC_SMALL);
     st.radius = BAND_MID - cap / 2 + fig_curved_ascent(&st);                  // the caps centred on the band's middle
     st.max_sweep = 0;
     float px2deg = 180 / (FIG_PI * BAND_MID);
-    float text = fig_curved_sweep(&st, s->text), half = text / 2 + FIG_PAD_SCREEN * px2deg;   // the capsule's tips
+    float text = fig_curved_sweep(&st, said), half = text / 2 + FIG_PAD_SCREEN * px2deg;   // the capsule's tips
     float limit = BAND_MAX;
     if ((s->btn == B_TOP || s->btn == B_BOTTOM) && !knobTour()) {   // (the knob's press lights the whole rim)                              // and clear of the button's arc
         float deg = s->btn == B_TOP ? BOARD_BTN_TOP_DEG : BOARD_BTN_BOTTOM_DEG;
@@ -215,13 +320,13 @@ static void instruction(const step_t *s, const fig_theme_t *th)
     }
     if (half > limit && !T.told) {
         T.told = true;
-        ESP_LOGE("tour", "the instruction \"%s\" spans ±%.0f°, past ±%.0f°: shorter words", s->text, half, limit);
+        ESP_LOGE("tour", "the instruction \"%s\" spans ±%.0f°, past ±%.0f°: shorter words", said, half, limit);
     }
     float capd = BAND_THICK / 2 * px2deg;                                     // the round caps' share of the sweep
     float t0 = (-90 - half + capd) * FIG_PI / 180, t1 = (-90 + half - capd) * FIG_PI / 180;
     fig_gfx_arc(C, C, BAND_MID, BAND_THICK, t0, t1, th->primary, 1);
     st.angle = -90;
-    fig_curved_draw(&st, s->text, th->onPrimary, 1);
+    fig_curved_draw(&st, said, th->onPrimary, 1);
 }
 
 void fig_tour_draw(void)

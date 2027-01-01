@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "arabic.h"
 #include "audio.h"
 #include "console.h"
 #include "esp_heap_caps.h"
@@ -95,7 +96,9 @@ struct fig_tv_priv {
     undo_t *u[UNDO_MAX]; int nu;
     const fig_text_style_t *body, *title, *meta;
     bool title_first;                    // tv->title_first_line as laid out
+    bool ro;                             // only read: an Arabic paragraph stands at the right (the cursor's maths go from the left)
     float header;                        // tv->header_h as laid out
+    uint32_t ver; int way;               // the lines' pictures: of which text; the way the last scroll went
 };
 
 static fig_textview_t *focus;            // the one drawn last (scenario words)
@@ -170,6 +173,7 @@ static float wrap_para(struct fig_tv_priv *p, int s, int e, bool title, float y)
     float lh = title ? TLH : p->lh.value;
     const char *t = p->text;
     if (s == e) { add_line(p, s, e, title, true); return y + lh; }
+    const bool right = p->ro && !title && fig_arabic_rtl(t + s, t + e);
     int ls = s;
     while (ls < e && p->nl < MAXL) {
         float avail = title ? title_avail(y) : COLW;
@@ -198,6 +202,7 @@ static float wrap_para(struct fig_tv_priv *p, int s, int e, bool title, float y)
         }
         if (end < 0) end = e;
         add_line(p, ls, end, title, end >= e);
+        if (right && p->nl) p->L[p->nl - 1].x = COL + COLW - p->L[p->nl - 1].w;
         y += lh;
         ls = end;
     }
@@ -207,6 +212,7 @@ static float wrap_para(struct fig_tv_priv *p, int s, int e, bool title, float y)
 /// The lines again, from the paragraph that holds byte `from` down (0: all of them).
 static void relayout_from(struct fig_tv_priv *p, int from)
 {
+    p->ver++;
     if (from < 0) from = 0;
     if (from > p->len) from = p->len;
     while (from > 0 && p->text[from - 1] != '\n') from--;
@@ -480,6 +486,46 @@ static bool pill_box(const struct fig_tv_priv *p, int li, float *x, float *y, fl
     return true;
 }
 
+// While the text scrolls its lines are pictures the board moves (gfx.h gfx_sprite), as a list's rows are.
+#define PIC_M 4                          // px beside the words, for what leans out of them
+static bool scrolls(const struct fig_tv_priv *p) { return (p->P.down && p->P.mode == M_SCROLL) || p->vel != 0 || p->autoScroll; }
+/// Nothing on the text but words: no cursor's tools, selection, dictation or tint.
+static bool plain(const struct fig_tv_priv *p)
+{
+    return p->caret < 0 && p->sb <= p->sa && !p->pend.id && (p->flash.t == 0 || p->now - p->flash.t >= 1.6) && p->tools.value <= 0.01f && p->la.value < 0.01f && !fig_spring_moving(&p->lh);
+}
+typedef struct { struct fig_tv_priv *p; int i; } linepic_t;
+static void line_draw(void *ctx, int x, int y)
+{
+    const linepic_t *q = ctx; struct fig_tv_priv *p = q->p; const line_t *l = &p->L[q->i];
+    const fig_text_style_t *st = l->title ? p->title : p->body;
+    int e = l->e;
+    if (!l->para_end) while (e > l->s && p->text[e - 1] == ' ') e--;
+    const fig_text_layer_t *tl = layer_of(p, st, l->s, e);
+    const fig_xf_t f = { 1, x, y };
+    if (tl) fig_layer(tl, &f, PIC_M, (line_h(p, l) - st->line) / 2, fig_theme()->onSurface, 1);
+}
+static int line_w(const line_t *l) { const int w = (int)ceilf(l->w) + 2 * PIC_M; return w < FIG_REF_W ? w : FIG_REF_W; }
+static uint32_t line_id(const struct fig_tv_priv *p, int i) { return p->ver << 12 | (uint32_t)i; }
+/// The next line that will come in sight, drawn before it does. False: all there, or not now.
+static bool line_ahead(struct fig_tv_priv *p)
+{
+    int a = -1, b = -1;
+    for (int i = 0; i < p->nl; i++) {
+        const float top = p->ly[i] - p->scroll;
+        if (top <= FIG_REF_H && top + line_h(p, &p->L[i]) >= 0) { if (a < 0) a = i; b = i; }
+    }
+    if (a < 0) return false;
+    const int back = p->way < 0 ? a - 3 : a - 1, on = p->way < 0 ? b + 1 : b + 3;
+    for (int k = back; k <= on; k++) {
+        const int i = p->way < 0 ? on - (k - back) : k;
+        if (i < 0 || i >= p->nl || p->L[i].e <= p->L[i].s) continue;
+        linepic_t q = { p, i };
+        if (gfx_sprite_ahead(p, line_id(p, i), line_w(&p->L[i]), (int)line_h(p, &p->L[i]), line_draw, &q)) return true;
+    }
+    return false;
+}
+
 static void draw_line(struct fig_tv_priv *p, int i, const fig_xf_t *f, float a)
 {
     const line_t *l = &p->L[i];
@@ -720,6 +766,7 @@ void fig_textview_draw(fig_textview_t *tv, const fig_xf_t *f, float a)
     struct fig_tv_priv *p = tv->p;
     focus = tv;
     const fig_theme_t *th = fig_theme();
+    const bool pics = gfx_blank() && !gfx_sprites_backed() && !fig_menu_up() && plain(p);   // (their pictures are opaque: on black)
     if (tv->draw_header && p->header > 0 && p->scroll < TOP + p->header) tv->draw_header(tv, f, a, TOP - p->scroll);
     // the meta line under the title (not part of the text)
     if (tv->meta && tv->meta[0] && p->metaY > 0) {
@@ -735,7 +782,21 @@ void fig_textview_draw(fig_textview_t *tv, const fig_xf_t *f, float a)
     for (int i = 0; i < p->nl; i++) {
         float top = p->ly[i] - p->scroll;
         if (top > FIG_REF_H || top + line_h(p, &p->L[i]) < 0) continue;
+        if (pics && p->L[i].e > p->L[i].s) {
+            const line_t *l = &p->L[i];
+            const lxf_t lf = line_xf(p, i);
+            const fig_xf_t g = line_g(f, &lf);
+            const int w = line_w(l), h = (int)line_h(p, l);
+            linepic_t q = { p, i };
+            if (a * lf.a <= 0.01f) continue;
+            if (gfx_sprite(p, line_id(p, i), w, h, line_draw, &q, FIG_X(&g, l->x - PIC_M), FIG_Y(&g, lf.top), w * g.k, h * g.k, 0, FIG_H, a * lf.a)) continue;
+        }
         draw_line(p, i, f, a);
+    }
+    if (pics) {
+        gfx_sprites_go();
+        int left = gfx_probing() ? 4 : 2;
+        while (a >= 1 && left-- && gfx_ahead_ok() && line_ahead(p)) {}
     }
     if (tv->editable && !dictating(p)) {
         float ha = a * p->handlesA.value * (p->D.kind ? 1 : 0.7f);
@@ -755,7 +816,8 @@ void fig_textview_draw(fig_textview_t *tv, const fig_xf_t *f, float a)
         }
     }
     float ms = max_scroll(p);
-    if (ms > 0 && p->scrollShow > 0.01f) fig_scroll_indicator(f, a * c01(p->scrollShow), c01(p->scroll / ms), fminf(1, FIG_REF_H / p->height));
+    extern void fig__ind_draw(const fig_xf_t *f, float a, float pos, float size);      // (list.c)
+    if (ms > 0 && p->scrollShow > 0.01f) fig__ind_draw(f, a * c01(p->scrollShow), c01(p->scroll / ms), fminf(1, FIG_REF_H / p->height));
     // behind the tools the text fades to black, so they never sit on readable words
     float v = p->tools.value;
     if (v > 0.01f) {
@@ -1073,8 +1135,9 @@ void fig_textview_step(fig_textview_t *tv, float dt)
     if (!tv || !tv->p) return;
     struct fig_tv_priv *p = tv->p;
     p->now = fig_now();
+    const float was = p->scroll;
     if (!editing(tv) && !p->P.down) fig_rotary_offer(tv, rotary);
-    if (tv->title_first_line != p->title_first) { p->title_first = tv->title_first_line; relayout_from(p, 0); }
+    if (tv->title_first_line != p->title_first || p->ro == tv->editable) { p->title_first = tv->title_first_line; p->ro = !tv->editable; relayout_from(p, 0); }
     if (!tv->editable && (p->caret >= 0 || p->sb > p->sa)) { p->caret = -1; p->sa = p->sb = 0; }
     // hold: the word under the finger, and moving on extends it
     if (p->P.down && p->P.mode == M_WAIT && p->now - p->P.t0 > HOLD_S) {
@@ -1122,6 +1185,8 @@ void fig_textview_step(fig_textview_t *tv, float dt)
     if (!editing(tv)) fig_spring_to(&p->handlesA, 0);
     fig_spring_step(&p->tools, dt); fig_spring_step(&p->handlesA, dt);
     fig_spring_step(&p->la, dt); fig_spring_step(&p->lx, dt); fig_spring_step(&p->lyS, dt);
+    if (p->scroll != was) p->way = p->scroll > was ? 1 : -1;
+    { extern void fig__list_moves(bool on); fig__list_moves(scrolls(p) && plain(p)); }
     state_changed(tv);
 }
 
@@ -1192,7 +1257,7 @@ bool fig_textview_set(fig_textview_t *tv, const char *s, int n)
     p->scroll = 0; p->vel = 0; p->autoScroll = false; p->toolsOn = false;
     memset(&p->P, 0, sizeof p->P); p->D.kind = K_NONE;
     fig_spring_snap(&p->lh, LH_READ); fig_spring_snap(&p->tools, 0); fig_spring_snap(&p->handlesA, 0); fig_spring_snap(&p->la, 0);
-    p->title_first = tv->title_first_line; p->header = tv->header_h;
+    p->title_first = tv->title_first_line; p->header = tv->header_h; p->ro = !tv->editable;
     relayout_from(p, 0);
     p->lastState = FIG_TV_IDLE;
     return !cut;

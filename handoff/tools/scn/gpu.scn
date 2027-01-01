@@ -1,0 +1,32 @@
+# VG-Lite drawing: off at first, turned on from Settings, the same pictures; a refusal turns it off and says so
+wait 5
+open heart
+wait 1
+shot heart-cpu
+home
+console gpu on
+wait 2
+console gpu
+open heart
+wait 1
+shot heart-gpu
+console gpu
+home
+wait 0.5
+press bottom
+wait 1
+shot launcher-gpu
+home
+wait 0.5
+open activity
+wait 1
+shot activity-gpu
+home
+wait 0.5
+console gpufake refuse
+open activity
+wait 3
+shot refused
+console gpu
+console gpu log 0
+console gpu log 1

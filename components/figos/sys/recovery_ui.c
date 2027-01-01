@@ -10,13 +10,14 @@
 #include "esp_heap_caps.h"
 #include "figos.h"
 #include "fig_list.h"
+#include "gpu_draw.h"
 #include "recovery.h"
 #include "settings.h"
 #include "widgets.h"
 
 #define MAXROWS 20
 enum { K_BUTTON, K_SUB, K_NOTE };
-enum { A_NONE, A_RESTART, A_SAFE, A_UNQ, A_RESET_NET, A_RESET_APPS, A_RESET_ALL, A_RESET_RETRY, A_RESET_CANCEL, A_STORAGE };
+enum { A_NONE, A_RESTART, A_SAFE, A_UNQ, A_RESET_NET, A_RESET_APPS, A_RESET_ALL, A_RESET_RETRY, A_RESET_CANCEL, A_STORAGE, A_GPU };
 extern const fig_screen_t FIG_SCREEN_STORAGE, FIG_SCREEN_SYSTEM;
 typedef struct {
     fig_list_t L;
@@ -100,7 +101,7 @@ static void reset_now(void *ctx)
 {
     if (fig_reset_start((fig_reset_t)(intptr_t)ctx)) return;      // (it restarts)
     fig_alert_open(&(fig_alert_t){ .icon = FIG_ICON_CLOSE, .title = "Couldn't start the reset",
-        .text = "This device has no system record: its partition table is older than this firmware's. Flash figOS again over USB.", .dismiss_only = true });
+        .text = "This device has no system record: its partition table is older than this firmware's. Flash VeloOS again over USB.", .dismiss_only = true });
 }
 static void reset_retry(void *ctx) { (void)ctx; recovery_reset_resolve(true); }
 static void reset_cancel(void *ctx) { (void)ctx; recovery_reset_resolve(false); }
@@ -111,6 +112,7 @@ static void factory_second(void *ctx)
         .text = "Settings, apps' data and notes are erased. This can't be undone.",
         .on_confirm = reset_now, .ctx = (void *)(intptr_t)FIG_RESET_FACTORY });
 }
+static void gpu_yes(void *ctx) { (void)ctx; fig__gpu_want(true); }
 static void restart_now(void *ctx) { (void)ctx; fig_sfx(FIG_SFX_CLICK); fig_restart_safe(false); }
 static void safe_now(void *ctx) { (void)ctx; fig_restart_safe(true); }
 static void unq_now(void *ctx) { recovery_unquarantine((const char *)ctx); fig_restart_safe(false); }
@@ -158,6 +160,13 @@ static void act(rows_t *R, int i)
     case A_STORAGE:
         fig_nav_push(&FIG_SCREEN_STORAGE, FIG_ENTER_PUSH);
         break;
+    case A_GPU: {
+        const bool on = !fig__gpu_on();
+        if (on) fig_alert_open(&(fig_alert_t){ .icon = FIG_ICON_BOLT, .title = "Try VG-Lite?",
+            .text = "The GPU draws shapes and lists. If it hangs, the watch restarts without it.", .on_confirm = gpu_yes });
+        else fig__gpu_want(false);
+        break;
+    }
     default: break;
     }
 }
@@ -194,6 +203,14 @@ const fig_screen_t FIG_SCREEN_SAFE = { .name = "safe-mode", .time = true, .enter
 // ----- Settings › System -----
 
 static rows_t *Sy;
+static int gpuRow = -1;
+static char gpuSub[64];
+static void gpu_row(void)
+{
+    if (!Sy || gpuRow < 0) return;
+    snprintf(gpuSub, sizeof gpuSub, "%s", fig__gpu_state());
+    Sy->b[gpuRow].trailing = fig__gpu_on() ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF;
+}
 static void system_enter(void)
 {
     if (!fig__screen_mem(&Sy, sizeof *Sy, &FIG_SCREEN_SYSTEM)) return;
@@ -201,12 +218,24 @@ static void system_enter(void)
     add(Sy, K_BUTTON, "Restart in safe mode", FIG_ICON_RESTART, "No apps, for when one misbehaves", A_SAFE);
     common_rows(Sy);
     add(Sy, K_BUTTON, "Memory & storage", FIG_ICON_INFO, "RAM, cache, app store", A_STORAGE);
+    gpuRow = -1;
+    if (fig__gpu_there()) {
+        snprintf(gpuSub, sizeof gpuSub, "%s", fig__gpu_state());
+        gpuRow = add(Sy, K_BUTTON, "VG-Lite drawing", FIG_ICON_BOLT, gpuSub, A_GPU);
+        gpu_row();
+    }
     char t[96];
     snprintf(t, sizeof t, "Last restart: %s.", recovery_last_boot());
     add(Sy, K_NOTE, t, 0, NULL, A_NONE);
     layout(Sy);
 }
-static void system_step(float dt) { if (Sy) fig_list_step(&Sy->L, dt); }
+static void system_step(float dt)
+{
+    static float since;
+    if (!Sy) return;
+    if ((since += dt) > 1) { since = 0; gpu_row(); }           // (its count, while you look)
+    fig_list_step(&Sy->L, dt);
+}
 static void system_draw(const fig_xf_t *f, float a) { if (Sy) fig_list_draw(&Sy->L, f, a); }
 static void system_press(float x, float y, bool d) { if (Sy) fig_list_press(&Sy->L, x, y, d); }
 static void system_tap(float x, float y) { if (!Sy) return; int i = fig_list_hit(&Sy->L, x, y); if (i > 0) { fig_sfx(FIG_SFX_CLICK); act(Sy, i); } }

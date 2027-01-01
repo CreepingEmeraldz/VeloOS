@@ -1,0 +1,73 @@
+# every app with content, scrolled: each moves as pictures (all 1)
+wait 5
+console watch phone on
+console have calendar on
+wait 0.4
+console have music on
+wait 0.4
+console have whatsapp on
+wait 0.4
+console have memo on
+wait 0.4
+companion on
+companion store 7
+companion calendar 8
+companion chats 5
+companion queue 12
+companion playing Blinding Lights|The Weeknd 42 200
+companion weather 24 2 Cairo
+companion found 5
+companion gemini What is the tallest mountain?|Mount Everest, 8,849 metres above the sea. It stands on the border of Nepal and China, and was first climbed in 1953 by Edmund Hillary and Tenzing Norgay. It grows by about four millimetres a year.
+wait 1.5
+open shop
+wait 3
+swipe up
+frames 2
+shot shop-mid
+wait 1.5
+shot shop
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+open calendar
+wait 3
+swipe up
+frames 2
+shot calendar-mid
+wait 1.5
+shot calendar
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+open whatsapp
+wait 3
+swipe up
+frames 2
+shot whatsapp-mid
+wait 1.5
+shot whatsapp
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+open media
+wait 3
+swipe up
+frames 2
+shot media-mid
+wait 1.5
+shot media
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5

@@ -1,3 +1,4 @@
+#include <malloc.h>
 #include <stdarg.h>
 #include <stdio.h>
 // The FreeRTOS calls figOS makes, on the one thread the stock bridge starts (firmware/shell): each task is a coroutine with its
@@ -67,6 +68,18 @@ static void task_start(void)
     vTaskDelete(NULL);
 }
 
+// The stock's tick stands still in deep sleep (cmf-watch-sdk docs/recon.md, "Why only with heart rate"); its PMU's clock
+// (8 Hz) goes on. What the tick missed is added here, so a timer that ran through the night is over in the morning.
+int64_t wp2_slept_ms;
+void wp2_clock_sync(void)
+{
+    static bool started;
+    static int64_t base;                                            // the clock ahead of the tick
+    int64_t d = (int64_t)(wp2_clock() - (uint64_t)wp2_millis());
+    if (!started || d < base) { started = true; base = d; }         // (the tick a little fast: no time to add)
+    else if (d - base > 400) { wp2_slept_ms += d - base; base = d; }
+}
+
 int64_t esp_timer_get_time(void)
 {
     // ponytail: wp2_millis wraps after 49 days; figOS's times are deltas, a wrap is one odd frame
@@ -75,7 +88,7 @@ int64_t esp_timer_get_time(void)
     uint32_t now = wp2_millis();
     if (now < prev) hi += 1LL << 32;
     prev = now;
-    return (hi + now) * 1000;
+    return (hi + now + wp2_slept_ms) * 1000;
 }
 
 TickType_t xTaskGetTickCount(void) { return (TickType_t)(esp_timer_get_time() / 1000); }
@@ -130,6 +143,9 @@ void vTaskDelete(TaskHandle_t t)
 // blocks the running task on `on` for up to `ms` (portMAX_DELAY: forever); false when it timed out
 static bool block(const void *on, TickType_t ms)
 {
+    // the scheduler's own (a line from the phone's console is handled there, wp2_input_poll): it can't wait for a task, which
+    // only it runs. Without this `cur` was written through as NULL: `perf` asked for while something moved took the watch down
+    if (!cur) { if (!on) wp2_sleep(ms < 20 ? ms : 20); return false; }
     cur->state = BLOCKED;
     cur->on = on;
     cur->wake = ms == portMAX_DELAY ? -1 : esp_timer_get_time() + (int64_t)ms * 1000;
@@ -154,18 +170,19 @@ static void wake(const void *on)
 
 void vTaskDelay(TickType_t ticks)
 {
-    if (ticks == 0) { cur->state = READY; to_scheduler(); return; }
+    if (ticks == 0 && cur) { cur->state = READY; to_scheduler(); return; }
     block(NULL, ticks);
 }
 
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return cur; }
-char *pcTaskGetName(TaskHandle_t t) { return (t ? t : cur)->name; }
-void vTaskPrioritySet(TaskHandle_t t, UBaseType_t prio) { (t ? t : cur)->prio = (int)prio; }
-UBaseType_t uxTaskPriorityGet(TaskHandle_t t) { return (UBaseType_t)(t ? t : cur)->prio; }
+char *pcTaskGetName(TaskHandle_t t) { return t ? t->name : cur ? cur->name : (char *)"scheduler"; }
+void vTaskPrioritySet(TaskHandle_t t, UBaseType_t prio) { if (t || cur) (t ? t : cur)->prio = (int)prio; }
+UBaseType_t uxTaskPriorityGet(TaskHandle_t t) { return t || cur ? (UBaseType_t)(t ? t : cur)->prio : 0; }
 int xPortGetCoreID(void) { return 0; }
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t t)
 {
     if (!t) t = cur;
+    if (!t) return 0;
     uint32_t n = 0;
     while (n < t->size && t->stack[n] == 0xA5) n++;
     return n;
@@ -369,19 +386,56 @@ void esp_restart(void)
 }
 
 // ----- heap_caps: one heap (the C heap on the bridge's arena, syscalls.c); PSRAM is the only memory an app gets -----
-// (a buffer of RES_MIN or more that doesn't fit there: the stock's heap, wp2_res_alloc. Bigger than an installed app's
-// memory, so heap_caps_realloc never meets one)
-#define RES_MIN (400 * 1024)
-void *heap_caps_malloc(size_t n, uint32_t caps) { (void)caps; void *p = malloc(n); return p || n < RES_MIN ? p : wp2_res_alloc(n); }
+// (a buffer of RES_MIN or more that doesn't fit there: the stock's heap, wp2_res_alloc, which keeps the stock's floor free.
+// It was 400 KB: an installed app's module and memory, 20 to 64 KB each, then found no block once the arena was in pieces,
+// and Orbit said there was no memory with a megabyte of it beside. RES_N as many as the shell's BLOCKS)
+#define RES_MIN (12 * 1024)
+#define RES_N 16
+static struct { void *p; size_t n; } res[RES_N];
+static void *res_alloc(size_t n)
+{
+    void *p = wp2_res_alloc(n);
+    for (int i = 0; p && i < RES_N; i++) if (!res[i].p) { res[i].p = p; res[i].n = n; break; }
+    return p;
+}
+// (nowhere: the pictures a still screen keeps for its next scroll go, gfx.h gfx_sprites_give, and once more)
+void *heap_caps_malloc(size_t n, uint32_t caps)
+{
+    extern bool gfx_sprites_give(void);
+    (void)caps;
+    void *p;
+    do {
+        p = malloc(n);
+        if (!p && n >= RES_MIN) p = res_alloc(n);
+    } while (!p && n && gfx_sprites_give());
+    return p;
+}
 void *heap_caps_calloc(size_t n, size_t size, uint32_t caps)
 {
     (void)caps;
-    void *p = calloc(n, size);
-    if (p || n * size < RES_MIN) return p;
-    return (p = wp2_res_alloc(n * size)) ? memset(p, 0, n * size) : NULL;
+    if (size && n > SIZE_MAX / size) return NULL;
+    void *p = heap_caps_malloc(n * size, caps);
+    return p ? memset(p, 0, n * size) : NULL;
 }
-void heap_caps_free(void *p) { if (!wp2_res_free(p)) free(p); }
-void *heap_caps_realloc(void *p, size_t n, uint32_t caps) { (void)caps; return realloc(p, n); }
+void heap_caps_free(void *p)
+{
+    for (int i = 0; p && i < RES_N; i++) if (res[i].p == p) { res[i].p = NULL; wp2_res_free(p); return; }
+    free(p);
+}
+void *heap_caps_realloc(void *p, size_t n, uint32_t caps)
+{
+    size_t had = 0;
+    for (int i = 0; p && i < RES_N; i++) if (res[i].p == p) had = res[i].n;
+    if (!had) {
+        void *q = realloc(p, n);
+        if (q || n < RES_MIN || !n) return q;
+        if (!p) return res_alloc(n);
+        had = malloc_usable_size(p);
+    } else if (n <= had && n) return p;                 // (one of the stock heap's can't be cut)
+    void *q = heap_caps_malloc(n, caps);
+    if (q) { memcpy(q, p, had < n ? had : n); heap_caps_free(p); }
+    return q;
+}
 size_t heap_caps_get_free_size(uint32_t caps) { (void)caps; return wp2_heap_free(); }
 size_t heap_caps_get_largest_free_block(uint32_t caps) { (void)caps; return wp2_heap_free(); }
 size_t heap_caps_get_minimum_free_size(uint32_t caps) { (void)caps; return wp2_heap_free(); }

@@ -23,6 +23,7 @@
 #include "voice_ui.h"
 #include "companion.h"
 #include "widgets.h"
+#include "phone_ui.h"
 
 #define C 233.0f
 
@@ -34,6 +35,9 @@ typedef struct {
     void *ctx;
     bool hasData;
     bool replyable;
+    uint32_t phone;                      // the companion's id of it, 0: not from it
+    bool paired;                         // the same message came the other way too
+    uint8_t pic; bool sticker;           // a picture the phone has of it (cp_pic CP_PIC_NOTE), 0: none
     uint8_t data[32];
 } rec_t;
 
@@ -41,6 +45,8 @@ static rec_t *recs;                  // FIG_NOTES_MAX, PSRAM; recs[0] the newest
 static int nrecs, unread;
 static uint32_t nextId = 1, version;
 
+void fig__wake_now(void);
+static void card_pic(uint8_t pic);
 static void keep(const fig_app_t *app, const char *title, const char *text, void (*tap)(void *), void *ctx, const void *data, int n)
 {
     if (!recs) recs = heap_caps_calloc(FIG_NOTES_MAX, sizeof(rec_t), MALLOC_CAP_SPIRAM);
@@ -70,15 +76,110 @@ uint32_t fig_notes_version(void) { return version; }
 int fig_notes_unread(void) { return unread; }
 void fig_notes_seen(void) { unread = 0; }
 
-void fig_note_dismiss(int i)
+static void drop(int i)
 {
-    if (i < 0 || i >= nrecs) return;
     memmove(&recs[i], &recs[i + 1], (nrecs - i - 1) * sizeof(rec_t));
     nrecs--; version++;
     if (unread > nrecs) unread = nrecs;
 }
+void fig_note_dismiss(int i)
+{
+    if (i < 0 || i >= nrecs) return;
+    if (recs[i].phone) cp_notes_cleared(&recs[i].phone, 1);
+    drop(i);
+}
 
-void fig_notes_clear(void) { nrecs = 0; unread = 0; version++; }
+void fig_notes_clear(void)
+{
+    uint32_t id[FIG_NOTES_MAX];
+    int n = 0;
+    for (int i = 0; i < nrecs; i++) if (recs[i].phone) id[n++] = recs[i].phone;
+    cp_notes_cleared(id, n);
+    nrecs = 0; unread = 0; version++;
+}
+
+// ----- the companion's -----
+
+#define TWIN_S 90                        // the maker's app and the companion bring the same message this close together
+#define TWIN_N 30
+
+// letters and digits of s, as many as fit; the maker's app cuts a message, and changes its spaces and emoji
+static int letters(char *out, int cap, const char *s)
+{
+    int n = 0;
+    for (; *s && n < cap - 1; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c >= 'A' && c <= 'Z') c += 32;
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c >= 0xC0 && c < 0xF0) || (c >= 0x80 && c < 0xC0 && n && ((uint8_t)out[n - 1] >= 0x80))) out[n++] = (char)c;
+    }
+    out[n] = 0;
+    return n;
+}
+// the message (title, text) among the kept ones that came the other way, −1: none
+static int twin(const char *title, const char *text, bool phone)
+{
+    char w[TWIN_N + 1], all[320], t[24], other[TWIN_N + 1], mine[320];
+    int n = letters(w, sizeof w, text);
+    if (!n) n = letters(w, sizeof w, title);
+    int k = letters(t, sizeof t, title);
+    int m = letters(mine, sizeof mine, title); letters(mine + m, (int)sizeof mine - m, text);
+    for (int i = 0; i < nrecs; i++) {
+        rec_t *r = &recs[i];
+        if (r->paired || r->tap || !r->phone != phone || fig_now() - r->n.t > TWIN_S) continue;
+        int a = letters(all, sizeof all, r->n.title);
+        letters(all + a, (int)sizeof all - a, r->n.text);
+        letters(other, sizeof other, r->n.text);
+        if (!n || !(strstr(all, w) || (other[0] && strstr(mine, other)))) continue;
+        if (n < 12 && k && !strstr(all, t)) continue;    // ("ok" is said in many chats)
+        return i;
+    }
+    return -1;
+}
+bool fig_note_twin(const char *title, const char *text)
+{
+    int i = twin(title, text, false);
+    if (i >= 0) recs[i].paired = true;
+    return i >= 0;
+}
+
+// an app of the phone's the board has no icon for: its name, with the bell
+__attribute__((weak)) const fig_app_t *board_note_app(const char *pkg, const char *name)
+{
+    static const fig_app_t fallback = { .id = "phone", .name = "Phone", .seed = 0x5F6368, .icon = FIG_ICON_NOTIFICATIONS };
+    static struct { fig_app_t app[16]; char names[16][24], ids[16][40]; int next; } *na;
+    if (!na && !(na = heap_caps_calloc(1, sizeof *na, MALLOC_CAP_SPIRAM))) return &fallback;
+    for (int i = 0; i < 16; i++) if (na->app[i].id && !strncmp(na->names[i], name, sizeof na->names[i] - 1)) return &na->app[i];
+    int i = na->next++ % 16;                                 // (a kept notification of the 17th app back takes its name: rare)
+    snprintf(na->names[i], sizeof na->names[i], "%s", name);
+    snprintf(na->ids[i], sizeof na->ids[i], "phone.%.33s", pkg ? pkg : "app");
+    na->app[i] = (fig_app_t){ .id = na->ids[i], .name = na->names[i], .seed = 0x5F6368, .icon = FIG_ICON_NOTIFICATIONS };
+    return &na->app[i];
+}
+
+void fig_note_phone(const cp_note_t *p, bool live)
+{
+    const fig_app_t *app = board_note_app(p->pkg, p->app);
+    const char *title = p->title[0] ? p->title : p->app;
+    int old = twin(title, p->text, true);
+    bool known = old >= 0;
+    if (known) drop(old);                                // the maker's app was first: this copy takes its place, quietly
+    for (int i = 0; i < nrecs; i++) if (recs[i].phone == p->id) { drop(i); break; }
+    bool quiet = !live || p->silent || known || fig__dnd_now() || cp_chat_open() == p->id;
+    if (quiet) {
+        keep(app, title, p->text, NULL, NULL, NULL, 0);
+        if (live && !p->silent && !known && !fig__dnd_now()) fig_sfx(FIG_SFX_NOTIFY);   // (its chat is on screen: no card over it)
+    } else { fig__wake_now(); fig_notify(app, title, p->text, NULL, NULL); }
+    if (!recs || !nrecs) return;
+    recs[0].phone = p->id; recs[0].replyable = p->reply; recs[0].paired = known;
+    recs[0].pic = p->pic; recs[0].sticker = p->sticker;
+    if (!quiet) card_pic(p->pic);
+    if (p->wall > 1700000000) recs[0].n.wall = (time_t)p->wall;
+}
+
+void fig_note_phone_gone(uint32_t id)
+{
+    for (int i = 0; i < nrecs; i++) if (recs[i].phone == id) { drop(i); return; }
+}
 
 // ----- a notification read whole: its app's icon, the title, the app and the time, the text -----
 
@@ -86,7 +187,9 @@ static fig_textview_t *TV;           // ~70 KB of PSRAM, given back once the not
 static const fig_app_t *readApp;
 static char readMeta[64];
 static uint32_t readKey;
-static bool readReplyable;
+static bool readReplyable, readSticker, picHeld;
+static uint8_t readPic;
+#define READ_PIC 200.0f                  // its picture, under the icon
 
 static bool ci_contains(const char *hay, const char *needle)
 {
@@ -494,6 +597,17 @@ static void read_header(fig_textview_t *tv, const fig_xf_t *f, float a, float y)
 {
     fig__set_theme(fig_theme_for_seed(fig_app_seed(readApp)));
     fig_app_icon(f, a * fmaxf(0, fminf(1, (y + 24) / 56)), readApp, C, y, 56);   // fades as it leaves at the top
+    if (readPic && y > -READ_PIC - 40) {
+        int pw = 0, ph = 0;
+        uint32_t v = 0;
+        const uint16_t *px = cp_pic(CP_PIC_NOTE, readPic, &pw, &ph, &v);
+        const float top = y + 28 + FIG_SPACE_M;
+        picHeld = true;
+        if (px) {
+            const float k = READ_PIC / (float)(pw > ph ? pw : ph), w = (float)pw * k, h = (float)ph * k;
+            fig__phone_image(f, a, px, pw, ph, v, C - w / 2, top + (READ_PIC - h) / 2, w, h, readSticker ? 1 : FIG_RADIUS_M);
+        } else if (!readSticker) fig_rrect(f, C - READ_PIC / 2, top, READ_PIC, READ_PIC, FIG_RADIUS_M, fig_theme()->surfaceContainerLow, a);   // (its place, until it's here)
+    }
     fig__set_theme(NULL);
 }
 static void read_enter(void)
@@ -506,21 +620,23 @@ static void read_draw(const fig_xf_t *f, float a) { if (TV) fig_textview_draw(TV
 static const fig_screen_t READ = { .name = "notification", .enter = read_enter, .step = read_step, .draw = read_draw, .raw = read_raw,
                                    .edge_action = read_edge, .edge_tap = read_reply_open };
 
-static void read_note(const fig_note_t *n, bool explicit_replyable)
+static void read_note(const rec_t *r)
 {
+    const fig_note_t *n = &r->n;
     if (!TV) {
         TV = fig_textview_alloc(NULL);
         if (!TV) return;
-        TV->title_first_line = true; TV->meta = readMeta; TV->header_h = 40; TV->draw_header = read_header;
+        TV->title_first_line = true; TV->meta = readMeta; TV->draw_header = read_header;
     }
     char when[16], s[sizeof n->title + sizeof n->text + 1];
     fig_note_when(n, when, sizeof when);
-    readApp = n->app;
-    readReplyable = note_is_replyable(n, explicit_replyable);
+    readApp = n->app; readPic = r->pic; readSticker = r->sticker;
+    TV->header_h = readPic ? 40 + READ_PIC + FIG_SPACE_L : 40;
+    readReplyable = r->phone ? r->replyable : note_is_replyable(n, r->replyable);   // (the companion knows)
     uint32_t h = 2166136261u;
     h = fnv_str(h, n->title);
     h = fnv_str(h, n->text);
-    readKey = h ^ (uint32_t)n->wall;
+    readKey = r->phone ? r->phone : h ^ (uint32_t)n->wall;
     cp_reply_about(readKey, n->title, n->text);
     snprintf(readMeta, sizeof readMeta, "%s \xC2\xB7 %s", n->app ? n->app->name : "System", when);
     int slen = snprintf(s, sizeof s, "%s\n%s", n->title, n->text);
@@ -539,7 +655,7 @@ static void run_tap(const fig_app_t *app, void (*tap)(void *), void *arg)
 void fig_note_open(int i)
 {
     if (i < 0 || i >= nrecs) return;
-    if (!recs[i].tap && !(recs[i].n.app && recs[i].n.app->on_open)) { read_note(&recs[i].n, recs[i].replyable); return; }
+    if (!recs[i].tap && !(recs[i].n.app && recs[i].n.app->on_open)) { read_note(&recs[i]); return; }
     rec_t r = recs[i];                                         // a copy: the tap may notify again
     static uint8_t data[32];                                   // the data the tap is handed lives here meanwhile
     memcpy(data, r.data, sizeof data);
@@ -565,14 +681,21 @@ void fig_note_when(const fig_note_t *n, char *out, int len)
 
 static struct {
     const fig_app_t *app;
-    char title[64], text[184];
+    char title[64], text[400];
     uint32_t id;                     // its kept copy
     bool on;
     double t;
     fig_spring_t y;                      // 0 hidden … 1 down
     bool down, moved;
     float x0, y0, dy;
+    uint8_t pic;                     // its picture, small at its right
+    int way;                         // the finger's: 1 up or down, 2 to a side
+    fig_spring_t x;                  // to a side: it follows the finger, and goes
+    bool gone;
 } N;
+static void card_pic(uint8_t pic) { N.pic = pic; }
+#define CARD_PIC 72.0f
+#define CARD_WORDS (388 - 56 - 64 - (N.pic ? CARD_PIC + FIG_SPACE_S : 0))
 
 void fig_notify_with(const fig_app_t *app, const char *title, const char *text, void (*on_tap)(void *data), const void *data, int n)
 {
@@ -581,9 +704,10 @@ void fig_notify_with(const fig_app_t *app, const char *title, const char *text, 
     N.app = app; N.id = nextId - 1;
     snprintf(N.title, sizeof N.title, "%s", title ? title : "");
     snprintf(N.text, sizeof N.text, "%s", text ? text : "");
-    if (!N.on) fig_spring_init(&N.y, 0, FIG_SPRING_WEAR_EXPRESSIVE_DEFAULT_SPATIAL, 0.001f);
+    fig_spring_init(&N.y, N.on ? fminf(N.y.value, 0.72f) : 0, FIG_SPRING_WEAR_EXPRESSIVE_DEFAULT_SPATIAL, 0.001f);   // (over one that shows: a nod)
     fig_spring_to(&N.y, 1);
-    N.on = true; N.t = 0; N.dy = 0;
+    N.on = true; N.t = 0; N.dy = 0; N.pic = 0; N.gone = false; N.way = 0;
+    fig_spring_init(&N.x, 0, FIG_SPRING_WEAR_EXPRESSIVE_FAST_SPATIAL, 0.3f);
     fig_sfx(FIG_SFX_NOTIFY);
     { extern void fig__leds_notify(const fig_app_t *app); fig__leds_notify(app); }
 }
@@ -594,11 +718,19 @@ void fig_notify(const fig_app_t *app, const char *title, const char *text, void 
     if (recs && nrecs) { recs[0].tap = on_tap; recs[0].ctx = ctx; }
 }
 
-static void hide(void) { fig_spring_to(&N.y, 0); }
+// away: quicker than it came, and with no bounce (Wear's exit: standard, not expressive)
+static void hide(void)
+{
+    float at = N.y.value, v = N.y.velocity;
+    fig_spring_init(&N.y, at, FIG_SPRING_WEAR_STANDARD_FAST_SPATIAL, 0.004f);
+    if (v < 0) N.y.velocity = v;
+    fig_spring_to(&N.y, 0);
+}
 
 /// What a notification read and its reply held, once their screens are gone (called on every frame, the screen off too).
 static void read_release(void)
 {
+    if (picHeld && !N.on && !cp_chat_open() && !fig_nav_moving() && !fig_nav_on_stack(&READ)) { picHeld = false; cp_pic_drop(CP_PIC_NOTE); }
     if ((!TV && !RU) || fig_nav_moving() || fig_nav_on_stack(&READ) || fig_nav_on_stack(&FIG_SCREEN_REPLY)) return;
     fig_textview_free(TV); TV = NULL;
     heap_caps_free(RU); RU = NULL;
@@ -611,13 +743,15 @@ void fig_notify_step(float dt)
     N.t += dt;
     if (N.t > 4 && !N.down) hide();
     fig_spring_step(&N.y, dt);
+    if (!N.down) fig_spring_step(&N.x, dt);
+    if (N.gone && fabsf(N.x.value) > 440) { N.on = false; return; }
     if (N.y.target == 0 && !fig_spring_moving(&N.y)) N.on = false;
 }
 
 // the card: x 39, 388 wide, under the TimeText, its top at 60 when down
 static float card_h(void)
 {
-    const fig_text_layer_t *t = fig_text_layer(&FIG_TYPE_BODY_MEDIUM, N.text, 388 - 56 - 64, 2, FIG_TEXT_LEFT);
+    const fig_text_layer_t *t = fig_text_layer(&FIG_TYPE_BODY_MEDIUM, N.text, CARD_WORDS, 2, fig_arabic_rtl(N.text, NULL) ? FIG_TEXT_RIGHT : FIG_TEXT_LEFT);
     return fmaxf(112, 22 + 32 + (t ? t->box_h : 32) + 22);
 }
 
@@ -626,36 +760,71 @@ static float card_top(void) { return -card_h() - 10 + (60 + card_h() + 10) * N.y
 void fig_notify_draw(void)
 {
     if (!N.on) return;
+    // it grows out of the top edge: 82 % wide and see-through there, whole once it is two thirds of the way down
+    float v = N.y.value, top = card_top(), h = card_h();
+    float in = fmaxf(0, fminf(1, v)), k = 0.82f + 0.18f * in, a = fmaxf(0, fminf(1, v * 1.6f));
+    if (a <= 0.01f) return;
     fig__set_theme(fig_theme_for_seed(N.app ? fig_app_seed(N.app) : fig_system_seed()));
     const fig_theme_t *th = fig_theme();
-    fig_xf_t f = FIG_XF_ID;
-    float top = card_top(), h = card_h();
-    fig_rrect(&f, 39, top, 388, h, 52, th->surfaceContainerHigh, 1);
-    if (N.app && (N.app->icon_image || N.app->draw_icon)) fig_app_icon(&f, 1, N.app, 39 + 28 + 24, top + h / 2, 48);
-    else { fig_circle(&f, 39 + 28 + 24, top + h / 2, 24, th->primaryContainer, 1); fig_icon(&f, N.app ? N.app->icon : FIG_ICON_INFO, 39 + 52, top + h / 2, 28, th->onPrimaryContainer, 1); }
+    const float side = fmaxf(0, fminf(1, fabsf(N.x.value) / 440));          // (to a side: smaller and dimmer, as the list's)
+    k *= 1 - 0.16f * side; a *= 1 - side;
+    if (a <= 0.01f) { fig__set_theme(NULL); return; }
+    fig_xf_t f = { k, C * (1 - k) + N.x.value, top * (1 - k) };
+    fig_rrect(&f, 39, top, 388, h, 52, th->surfaceContainerHigh, a);
+    // the icon lands a little after the card, the words after both
+    float pop = fmaxf(0, fminf(1.12f, (v - 0.35f) / 0.6f)), w = fmaxf(0, fminf(1, (v - 0.45f) / 0.45f));
+    float ix = 39 + 28 + 24, iy = top + h / 2;
+    if (pop > 0.02f) {
+        if (N.app && (N.app->icon_image || N.app->draw_icon)) fig_app_icon(&f, a, N.app, ix, iy, 48 * pop);
+        else { fig_circle(&f, ix, iy, 24 * pop, th->primaryContainer, a); fig_icon(&f, N.app ? N.app->icon : FIG_ICON_INFO, ix, iy, 28 * pop, th->onPrimaryContainer, a); }
+    }
     float tx = 39 + 28 + 48 + 16;
-    fig_layer(fig_text_layer(&FIG_TYPE_TITLE_SMALL, N.title, 388 - 56 - 64, 1, FIG_TEXT_LEFT), &f, tx, top + 22, th->tertiary, 1);
-    fig_layer(fig_text_layer(&FIG_TYPE_BODY_MEDIUM, N.text, 388 - 56 - 64, 2, FIG_TEXT_LEFT), &f, tx, top + 22 + 32, th->onSurface, 1);
+    if (w > 0.02f) {
+        fig_layer(fig_text_layer(&FIG_TYPE_TITLE_SMALL, N.title, CARD_WORDS, 1, FIG_TEXT_LEFT), &f, tx, top + 22, th->tertiary, a * w);
+        fig_layer(fig_text_layer(&FIG_TYPE_BODY_MEDIUM, N.text, CARD_WORDS, 2, fig_arabic_rtl(N.text, NULL) ? FIG_TEXT_RIGHT : FIG_TEXT_LEFT), &f, tx, top + 22 + 32, th->onSurface, a * w);
+    }
+    if (N.pic && v > 0.5f) {
+        int pw = 0, ph = 0;
+        uint32_t pv = 0;
+        const uint16_t *px = cp_pic(CP_PIC_NOTE, N.pic, &pw, &ph, &pv);
+        picHeld = true;
+        if (px) {
+            const float s = CARD_PIC / (float)(pw > ph ? pw : ph), iw = (float)pw * s, ih = (float)ph * s;
+            fig__phone_image(&f, a, px, pw, ph, pv, 39 + 388 - 28 - (CARD_PIC + iw) / 2, top + (h - ih) / 2, iw, ih, FIG_RADIUS_S);
+        }
+    }
     fig__set_theme(NULL);
 }
 
-void fig_notify_touch_cancel(void) { N.down = false; N.dy = 0; }
+void fig_notify_touch_cancel(void) { N.down = false; N.dy = 0; fig_spring_to(&N.x, 0); }
 
 bool fig_notify_touch(bool on, float x, float y)
 {
     if (on && !N.down) {
-        if (!N.on || N.y.target == 0) return false;
+        if (!N.on || N.gone || N.y.target == 0) return false;
         float top = card_top();
         if (y < top || y > top + card_h() || x < 39 || x > 427) return false;
-        N.down = true; N.moved = false; N.x0 = x; N.y0 = y; N.dy = 0;
+        N.down = true; N.moved = false; N.x0 = x; N.y0 = y; N.dy = 0; N.way = 0;
     }
     if (!N.down) return false;
     if (on) {
-        N.dy = y - N.y0;
-        if (fabsf(N.dy) > 16 || fabsf(x - N.x0) > 16) N.moved = true;
+        const float dx = x - N.x0, dy = y - N.y0;
+        if (!N.way && fmaxf(fabsf(dx), fabsf(dy)) > 16) { N.way = fabsf(dx) > fabsf(dy) ? 2 : 1; N.moved = true; }
+        N.dy = N.way == 2 ? 0 : dy;
+        if (N.way == 2) fig_spring_snap(&N.x, dx);
         return true;
     }
     N.down = false;
+    if (N.way == 2) {                                            // to a side: put away for good; not far enough: back
+        const bool go = fabsf(N.x.value) > 92;
+        fig_spring_to(&N.x, go ? (N.x.value > 0 ? 480 : -480) : 0);
+        if (!go) return true;
+        N.x.spec = FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL;
+        N.gone = true;
+        fig_sfx(FIG_SFX_CLICK);
+        fig_note_dismiss(fig_note_find(N.id));
+        return true;
+    }
     if (N.dy < -40) { N.y.value += N.dy / (60 + card_h() + 10); N.dy = 0; hide(); return true; }   // swiped up (kept in the list)
     N.dy = 0;
     if (!N.moved) {

@@ -79,6 +79,32 @@ bool board_lcd_direct(void);
 /// A board that shows the RGB888 frame itself: rectangle [x0, x1) × [y0, y1) of frame f (FIG_W wide), returning
 /// once f may be written again. false: it doesn't (rows go through board_lcd_row or draw_bitmap). Weak default false.
 bool board_lcd_frame(const uint8_t *f, int x0, int y0, int x1, int y1);
+/// A board whose display moves pictures by itself (the CMF Watch Pro 2's composer) shows a screen transition from two
+/// still frames, at its panel's rate, while figOS draws nothing: `top`, a round page, over `under`, which is dimmed while
+/// covered. RIGHT: back, off to the right and smaller; UP: a sheet, over the edge; DOWN: the launcher, down; GROW: into (or
+/// out of) the circle `from`, x, y, radius: an app and its icon; HOME: smaller and gone where it stands; PAGE: a page's way
+/// in, from the right; BLIND: a top bar's blind, a sheet only as deep as its edge (`from`[0], a row); SIDE: two pages side by side, top the right one,
+/// neither dimmed (the face, its tiles and the notifications); DRAWER: out of the middle, growing as it fades in (the app drawer). out: how far top is gone, 0…1; speed: its change a second, for the refreshes before the next call.
+/// Called each pass of the frame loop; the frame given to board_lcd_frame next ends it. Weak default: board_moves false.
+typedef enum { BOARD_MOVE_RIGHT, BOARD_MOVE_UP, BOARD_MOVE_DOWN, BOARD_MOVE_GROW, BOARD_MOVE_HOME, BOARD_MOVE_PAGE = 6, BOARD_MOVE_BLIND, BOARD_MOVE_SIDE, BOARD_MOVE_DRAWER } board_move_t;
+bool board_moves(void);
+void board_move(uint8_t *top, uint8_t *under, board_move_t how, float out, float speed, const float from[3]);
+/// Such a board also takes whole frames one after another without waiting for the display to be done with the last (a
+/// list that moves): returns once the frame before f may be written again; f stays with the display until the next one.
+/// Weak default: false, it doesn't.
+bool board_live_frame(const uint8_t *f);
+/// A board whose hardware scales pictures: sw × sh px to w × h at px (RGB888, pitch bytes a row) over black, at
+/// alpha 0…255; fresh: the CPU wrote src since the last call with it. A moving list's rows go through it (ui/list.c).
+/// Weak default: false, it doesn't.
+bool board_picture(uint8_t *px, int pitch, int w, int h, const uint16_t *src, int spitch, int sw, int sh, int alpha, bool fresh);
+/// Around a frame's board_picture calls, which may then only be queued: begin, with the n bytes of the frame at px that the CPU is done
+/// with; done once they are all in the frame (false: one never came). Between the two the CPU leaves that frame and those
+/// pictures alone. Weak defaults: nothing to do, board_picture did it.
+void board_pictures_begin(uint8_t *px, size_t n);
+bool board_pictures_done(void);
+/// It takes another one now. (Not while a frame is on its way to the panel and one is queued already: the frame would wait behind them all.)
+bool board_pictures_room(void);
+uint32_t fig__picture_back(int alpha);        // the colour (0xRRGGBB) it fades over (gfx.c)
 /// The panel stays lit while the screen is off (an always-on display the board's system keeps): the OS locks while it
 /// holds, draws the ambient face there once a minute, and wakes when it ends. Default (weak in os.c): never.
 bool board_ambient(void);
@@ -106,6 +132,8 @@ void board_power_off(void);
 
 /// One finger, in pixels; false when nothing touches.
 bool board_touch(int *x, int *y);
+/// Seconds since the finger did what board_touch just said, on a board that knows better than "now". Weak default 0.
+float board_touch_age(void);
 
 /// The top button (talk) and the bottom one, held now.
 bool board_top(void);
@@ -176,6 +204,37 @@ bool board_media_cmd(fig_media_cmd_t cmd);
 bool board_weather(fig_weather_t *out);
 /// The motor at strength 0…1 for ms, then off by itself (the board turns it off, even with figOS paused).
 void board_vibrate(float strength, int ms);
+/// Storage / memory / hardware parts info (sys/perf.c `perf parts`).
+typedef struct {
+    const char *soc;
+    const char *cpu;
+    int cpu_mhz;
+    const char *de_state;
+    const char *de_formats;
+    const char *gpu;
+    int te_ms;
+    uint32_t build_code;
+    const char *fw_ver;
+    uint32_t stock_free_kb;
+    uint32_t stock_min_kb;
+} board_hw_parts_t;
+void board_hw_parts(board_hw_parts_t *out);
+/// What such a board's display itself showed of transitions [0] and moving lists [1] (board_move, board_live_frame) since
+/// the last clear: frames, the ms between them (a motion's first frame has none), the longest gap, how many motions.
+/// figOS's own loop can't tell: it draws nothing meanwhile. Weak default: false, it doesn't say.
+bool board_motion_stats(bool clear, uint32_t out[2][4]);
+
+/// A GPU that draws figOS's solid shapes (shapes.h shape_gpu), turned on or off. NULL: done; "": the board has none (the
+/// weak default); else why it stayed off. Turning it on draws into a spare picture first and checks it.
+const char *board_gpu(bool on);
+/// Why the GPU went off by itself since the last call: NULL it didn't. hung: it stopped answering, and was reset.
+const char *board_gpu_failed(bool *hung);
+/// What a moving frame's pictures take it, µs of late (gfx_gpu_pics); it was too long, and they are the Display Engine's again.
+uint32_t board_gpu_pics_us(void);
+bool board_gpu_slow(void);
+/// Why its check didn't let it have them, or which of them it leaves ("": it has them all).
+const char *board_gpu_rows(void);
+
 /// The system's raise to wake (a watch's own: the panel lights when the wrist turns up, and figOS wakes with it): set
 /// < 0 reads it, 0 or 1 sets it; −1 when the board has none. Weak default −1.
 int board_raise_wake(int set);

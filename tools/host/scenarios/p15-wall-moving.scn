@@ -1,0 +1,32 @@
+# a wallpaper that moves (R1J, sys/wall.c): its still picture, four frames, played twice when the face wakes, then still
+companion on
+wait 1
+face mn
+wait 1
+companion wallpaper moving
+wait 8.5
+film moving 8 3
+shot 01-moving
+wait 4
+expect companion wallpaper kept
+expect still
+shot 02-rest
+press bottom
+wait 1
+press bottom
+wait 1
+console lock
+wait 1
+press top
+wait 0.5
+shot 03-woke
+wait 5
+shot 04-rest
+companion face wear 0 an
+wait 1
+companion face style 4 an
+wait 1.5
+shot 05-hands
+companion wallpaper none
+wait 1
+shot 05-none

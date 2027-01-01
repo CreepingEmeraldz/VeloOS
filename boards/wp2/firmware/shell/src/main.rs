@@ -16,6 +16,9 @@ macro_rules! stock {
 mod audio;
 mod bench;
 mod de;
+mod gpu;
+#[path = "../../motion.rs"]
+mod motion;
 mod motor;
 mod notes;
 mod surface;
@@ -45,12 +48,23 @@ const KEY: u32 = 0xD;
 const SUSPEND: u32 = 0x82;
 const WAKE: u32 = 0x83;
 const REFUSE: i32 = -2;
+// the stub's own: data is its entry for the stock's deep-sleep scheduler (stub/src/main.rs, WAKER)
+const WAKER_MSG: u32 = 0xF160;
 // a key this soon after WAKE is the one that woke the panel
 const WAKE_KEY_MS: u32 = 1500;
 // a shell-only event kind (wp2_core::events has 1…13): a palm covered the glass, figOS locks
 const COVER: u8 = 0x40;
 // another: the panel doesn't show figOS's last frame any more, every pixel again
 const REPAINT: u8 = 0x41;
+// another: the crown held about 1.5 s (key 0x0020_0001). Unhandled, the stock's launcher opens its own power view; while
+// figOS runs its power menu comes, and the stock's stays the way out when it doesn't
+const HOLD: u8 = 0x42;
+const KEY_CROWN_HELD: u32 = 0x0020_0001;
+// another: the stock's wrist gestures, x 0 the turn ("handwrist"), 1 the shake ("handshake"). Unhandled, the stock's
+// launcher (0x1005DC78, by ux2sys 0x8F and 0x90) opened one of its own screens over figOS
+const GESTURE: u8 = 0x43;
+const KEY_WRIST_TURN: u32 = 0x2000_0036;
+const KEY_WRIST_SHAKE: u32 = 0x1000_0036;
 // lowest preemptible priority (idle is 15): every stock thread but standby, actlog and shell_uart runs first, so figOS
 // cannot stall BLE, sensors or the UI (cmf-watch-sdk docs/recon.md)
 const PRIO: i32 = 14;
@@ -105,8 +119,12 @@ static LAST_AT: AtomicU32 = AtomicU32::new(0);
 static MOVE_QUEUED: AtomicBool = AtomicBool::new(false);
 // the touch a move belongs to: queued before a lift, it must not read the next touch's point
 static TOUCH_NO: AtomicU32 = AtomicU32::new(0);
+// when the finger was at LAST_AT (ms)
+static LAST_MS: AtomicU32 = AtomicU32::new(0);
 static KEEP_ON: AtomicBool = AtomicBool::new(false);
 static WAKE_HELD: AtomicBool = AtomicBool::new(false);
+// the stub's scheduler entry (WAKER_MSG), 0: a stub without one
+static WAKER: AtomicU32 = AtomicU32::new(0);
 // UI thread: figOS was started (or failed to: once)
 static STARTED: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -118,7 +136,7 @@ static BEAT: AtomicU32 = AtomicU32::new(0);
 static TICK_AT: AtomicU32 = AtomicU32::new(0);
 static ARENA: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 // figOS's blocks of the RES heap beside the arena (wp2_res_alloc)
-static BLOCKS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+static BLOCKS: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16]; // (boards/wp2/rtos.c RES_N)
 // UI thread only
 static mut HIT: Obj = null_mut();
 static mut TIMER: *mut c_void = null_mut();
@@ -211,6 +229,10 @@ pub extern "C" fn figos_view(view_id: u32, msg: u32, data: *mut c_void) -> i32 {
             surface::on_message();
             0
         }
+        WAKER_MSG => {
+            WAKER.store(data as u32, Ordering::Relaxed);
+            0
+        }
         DELETE => {
             delete();
             0
@@ -296,8 +318,9 @@ fn delete() {
     wake(false);
     hold_face(false);
     // the composer done with figOS's last frame (it runs above the UI thread), then the stock's buffers are its own
+    surface::end_move();
     let at = millis();
-    while surface::posting() && millis().wrapping_sub(at) < STOP_MS {
+    while (surface::posting() || surface::held()) && millis().wrapping_sub(at) < STOP_MS {
         sleep(2);
     }
     surface::stop();
@@ -332,7 +355,55 @@ extern "C" fn wp2_keys(out: *mut u32, n: u32) -> u32 {
 // a palm over the glass (the touch controller's big palm event, KEY_TP_COVER): the stock launcher's fast standby
 // (0x1005DB08 → 0x100C1738) refuses while a wake lock it doesn't expect is held, and figOS's is (wake()); so figOS's
 // lock goes first, figOS locks (it wakes on the face) and the panel sleeps now
+// (a fingertip on the rim, the launcher's button at the bottom, reads as a palm too: the panel went dark under a tap and the
+// crown brought it back. So not while the finger works: a touch that began within COVER_REST_MS of another's lift, or one
+// that stays where the rim has buttons, at the bottom and at the top. Only the touch the palm came with counts, on the glass
+// still or lifted COVER_LATE_MS ago at most (the driver lifts it itself, just before the key): judged by the last touch,
+// however old, and by the whole rim, half of the glass, a hand over the watch was a finger more often than not. And a palm
+// said again after COVER_HELD_MS with no new touch is a hand that lies there. A hand comes down as several touches at once: those
+// within COVER_BURST_MS of the first are its, not a finger at work. Where the rim has no button, on the face, a palm that began there counts)
 const KEY_TP_COVER: u32 = 0xFFFF;
+const COVER_REST_MS: u32 = 700;
+const COVER_LATE_MS: u32 = 250;
+const COVER_HELD_MS: u32 = 400;
+const COVER_BURST_MS: u32 = 400;
+const COVER_RIM: i32 = 165; // px from the middle
+const COVER_SIDE: i32 = 130; // px to each side of it
+static TOUCHING: AtomicBool = AtomicBool::new(false);
+static BURST_MS: AtomicU32 = AtomicU32::new(0); // when the glass, left alone for COVER_REST_MS, was first touched
+static RIM_FREE: AtomicBool = AtomicBool::new(false); // nothing to tap at the rim now: the face (figOS says)
+#[unsafe(no_mangle)]
+extern "C" fn wp2_rim_free(free: bool) { RIM_FREE.store(free, Ordering::Relaxed) }
+static PASSED_MS: AtomicU32 = AtomicU32::new(0); // the first palm passed over since the last touch began, 0: none
+static LIFT_MS: AtomicU32 = AtomicU32::new(0);
+static BUSY_TOUCH: AtomicBool = AtomicBool::new(false);
+static DOWN_AT: AtomicU32 = AtomicU32::new(0);
+static COVERS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2]; // taken, passed over
+#[unsafe(no_mangle)]
+extern "C" fn wp2_covers(passed_over: bool) -> u32 { COVERS[passed_over as usize].load(Ordering::Relaxed) }
+fn on_button(at: u32) -> bool {
+    if RIM_FREE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let (x, y) = ((at >> 16) as i16 as i32 - 233, at as i16 as i32 - 233);
+    x.abs() < COVER_SIDE && x * x + y * y > COVER_RIM * COVER_RIM
+}
+fn a_finger() -> bool {
+    let now = millis();
+    if !TOUCHING.load(Ordering::Relaxed) && now.wrapping_sub(LIFT_MS.load(Ordering::Relaxed)) > COVER_LATE_MS {
+        return false;
+    }
+    if !BUSY_TOUCH.load(Ordering::Relaxed) && !(on_button(DOWN_AT.load(Ordering::Relaxed)) && on_button(LAST_AT.load(Ordering::Relaxed))) {
+        return false;
+    }
+    match PASSED_MS.load(Ordering::Relaxed) {
+        0 => {
+            PASSED_MS.store(now | 1, Ordering::Relaxed);
+            true
+        }
+        first => now.wrapping_sub(first) < COVER_HELD_MS,
+    }
+}
 const FAST_STANDBY: u32 = 0x100C_1739;
 
 fn key(data: *mut c_void) {
@@ -345,10 +416,29 @@ fn key(data: *mut c_void) {
     }
     if code & 0xFFFF == KEY_TP_COVER && !ASLEEP.load(Ordering::Relaxed) && RUNNING.load(Ordering::Acquire) {
         handled();
+        if a_finger() {
+            COVERS[1].fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        COVERS[0].fetch_add(1, Ordering::Relaxed);
         KEEP_ON.store(false, Ordering::Relaxed);
         wake(false);
         to_figos(Event { kind: COVER, ..Event::default() });
         stock!(FAST_STANDBY, fn())();
+        return;
+    }
+    if code == KEY_CROWN_HELD {
+        if to_figos(Event { kind: HOLD, ..Event::default() }) {
+            handled();
+            ASLEEP.store(false, Ordering::Relaxed);
+        }
+        return;
+    }
+    if code == KEY_WRIST_TURN || code == KEY_WRIST_SHAKE {
+        handled();
+        if !ASLEEP.load(Ordering::Relaxed) {
+            to_figos(Event { kind: GESTURE, x: (code == KEY_WRIST_SHAKE) as i16, ..Event::default() });
+        }
         return;
     }
     let Some(e) = map_key(code) else { return };
@@ -394,19 +484,34 @@ extern "C" fn input(e: *mut c_void) {
             TOUCH_NO.fetch_add(1, Ordering::Release); // before LAST_AT (wp2_event reads them the other way round)
             MOVE_QUEUED.store(false, Ordering::Release);
             LAST_AT.store(at, Ordering::Release);
-            to_figos(Event { kind: TOUCH_DOWN, x, y, ..Event::default() });
+            DOWN_AT.store(at, Ordering::Relaxed);
+            PASSED_MS.store(0, Ordering::Relaxed);
+            TOUCHING.store(true, Ordering::Relaxed);
+            let now = millis();
+            let again = now.wrapping_sub(LIFT_MS.load(Ordering::Relaxed)) < COVER_REST_MS;
+            if !again {
+                BURST_MS.store(now, Ordering::Relaxed);
+            }
+            BUSY_TOUCH.store(again && now.wrapping_sub(BURST_MS.load(Ordering::Relaxed)) > COVER_BURST_MS, Ordering::Relaxed);
+            to_figos(Event { kind: TOUCH_DOWN, x, y, delta: millis() as i16, ..Event::default() });
         }
         PRESSING => {
             // one move queued at most, its point read when figOS takes it (wp2_event): a slow frame gets where the
             // finger is now, and the queue keeps room for the lift
-            if LAST_AT.swap(at, Ordering::Relaxed) != at && !MOVE_QUEUED.swap(true, Ordering::AcqRel)
+            let moved = LAST_AT.swap(at, Ordering::Relaxed) != at;
+            if moved {
+                LAST_MS.store(millis(), Ordering::Relaxed);
+            }
+            if moved && !MOVE_QUEUED.swap(true, Ordering::AcqRel)
                 && !to_figos(Event { kind: TOUCH_MOVE, x, y, delta: TOUCH_NO.load(Ordering::Relaxed) as i16, ..Event::default() })
             {
                 MOVE_QUEUED.store(false, Ordering::Release);
             }
         }
         _ => {
-            to_figos(Event { kind: TOUCH_UP, x, y, ..Event::default() });
+            LIFT_MS.store(millis(), Ordering::Relaxed);
+            TOUCHING.store(false, Ordering::Relaxed);
+            to_figos(Event { kind: TOUCH_UP, x, y, delta: millis() as i16, ..Event::default() });
         }
     }
 }
@@ -424,7 +529,7 @@ extern "C" fn tick(_timer: *mut c_void) {
 
 /// figOS sends only what changed: after the stock drew over it, or the panel came on (it takes no frame while off), all
 /// of it is due. False: the queue is full, ask again.
-fn repaint() -> bool {
+pub fn repaint() -> bool {
     event_paused() || !RUNNING.load(Ordering::Acquire) || QUEUE.push(Event { kind: REPAINT, ..Event::default() })
 }
 
@@ -564,6 +669,30 @@ extern "C" fn wp2_millis() -> u32 {
     millis()
 }
 
+// The stock's PMU clock, ms in 125 ms steps: it runs in deep sleep (0x100E5B58, cmf-watch-sdk docs/recon.md, "Period
+// tasks"). It keeps its sum in RAM without a lock, and the stock's scheduler calls it too: no interrupt in between
+#[unsafe(no_mangle)]
+extern "C" fn wp2_clock() -> u64 {
+    let primask: u32;
+    unsafe { core::arch::asm!("mrs {}, PRIMASK", "cpsid i", out(reg) primask) };
+    let ms = stock!(0x100E_5B59, fn() -> u64)();
+    unsafe { core::arch::asm!("msr PRIMASK, {}", in(reg) primask) };
+    ms
+}
+
+// The watch awake with its panel lit in ms, through deep sleep and figOS's own end (the stub's WAKER); 0: not any more,
+// and what a wake lit is let go
+#[unsafe(no_mangle)]
+extern "C" fn wp2_wake_in(ms: u32) {
+    let ops = WAKER.load(Ordering::Relaxed);
+    if ops == 0 {
+        return;
+    }
+    let at = if ms == 0 { 0 } else { ((wp2_clock() as u32).wrapping_add(ms) & !1).max(2) };
+    stock!(0x101B_9F09, fn(u32, u32, u32) -> i32)(ops, at, 0);
+    stock!(WAKE_UNLOCK, fn(u32))(0xF3);
+}
+
 // figOS's thread asleep for ms (the stock's threads run meanwhile); from any context of figOS's, its scheduler's too
 #[unsafe(no_mangle)]
 extern "C" fn wp2_sleep(ms: u32) {
@@ -590,6 +719,7 @@ extern "C" fn wp2_event(timeout_ms: u32, out: &mut Event) -> bool {
                 if mine() {
                     (e.x, e.y) = ((at >> 16) as i16, at as i16);
                 }
+                e.delta = LAST_MS.load(Ordering::Relaxed) as i16; // (mine only told whose it is)
             }
             *out = e;
             return true;
@@ -598,7 +728,9 @@ extern "C" fn wp2_event(timeout_ms: u32, out: &mut Event) -> bool {
         if spent >= timeout_ms {
             return false;
         }
-        sleep((timeout_ms - spent).min(5)); // (5 ms for 1 asked made every frame's wait longer)
+        // (5 ms for 1 asked made every frame's wait longer). Paused, nothing but the RESUME is waited for: fewer wake-ups
+        // with the screen off. ponytail: the panel's first frame up to 15 ms later; a k_wakeup from pause_tick has none
+        sleep((timeout_ms - spent).min(if event_paused() { 20 } else { 5 }));
     }
 }
 

@@ -7,6 +7,7 @@
 // coordinates (0, 0)…(w, h) through the transform fig_list_draw hands it.
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #include "fig_nav.h"
 #include "fig_list_detail.h"
 #include "fig_spring.h"
@@ -41,6 +42,12 @@ struct fig_list {
     float view_bottom;            // > 0: the list's viewport ends here (y px; its top is the glass's): items shrink and
                                   //   fade toward it as toward the screen's bottom; no ScrollAway (it isn't the screen's)
     float clip_bottom;            // > 0: rows are cut below this y (the layer's own edge, as it moves)
+    uint64_t live;                // a bit a row: never moved as a picture (a row that says where its screen's moving part
+                                  //   goes, a slider, an indicator: it must be drawn in every frame)
+    float gap;                    // px between the rows (0: Wear's 8); before fig_list_reset
+    /// A row of its own way (a card swiped away): moved x px to the side, k its size about its middle, a its alpha
+    /// (0, 1, 1 as it comes in). NULL: none. Called as the list is drawn.
+    void (*place)(fig_list_t *L, int i, float *x, float *k, float *a);
 };
 
 /// fig_list_hit / L->pressed for the footer action.

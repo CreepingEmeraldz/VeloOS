@@ -3,6 +3,8 @@
 #pragma once
 
 #define FIG_OS_VERSION "0.1.0"
+// what people see: this system is VeloOS, based on figOS (whose version that is); ids, protocols and code keep figOS's name
+#define FIG_OS_NAME "VeloOS"
 
 #ifndef HOST
 #include <string.h>

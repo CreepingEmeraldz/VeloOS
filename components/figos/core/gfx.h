@@ -18,6 +18,8 @@
 static inline float gfx_px(float v) { return v * FIG_REF_K; }       // reference px → panel px
 static inline float gfx_ref(float v) { return v / FIG_REF_K; }      // panel px → reference px
 /// The frame clip (gfx_frame_clip) and the text rows' clip (gfx_cov_clip) in panel pixels, for writers in panel pixels.
+uint8_t *gfx__frame(int i);                // one of the two frames
+bool gfx__on_frame(void);                 // what is drawn into now is one of them (no strip, no picture)
 bool gfx__frame_clip_px(int *x0, int *y0, int *x1, int *y1);
 void gfx__frame_clip_set_px(int x0, int y0, int x1, int y1);   // (what gfx_frame_clip_get gives back stays what was asked)
 void gfx__cov_clip_px(int *y0, int *y1);
@@ -43,6 +45,104 @@ void gfx_begin(void);
 void gfx_touch(int x0, int y0, int x1, int y1);
 /// Send what changed to the panel.
 void gfx_end(void);
+/// A transition the board shows (board.h board_move). gfx_move_next, then a frame drawn as ever: the destination at rest,
+/// kept back by gfx_end. Until gfx_move_end nothing else is drawn (a gfx_begin ends it): gfx_move says where the two
+/// pictures are, `fresh_top`: the kept one is on top, not the panel's. gfx_move_end sends the kept frame (landed), or the
+/// one before it again.
+void gfx_move_next(void);
+bool gfx_moving(void);
+void gfx_move(int how, bool fresh_top, float out, float speed, const float from[3]);
+void gfx_move_end(bool landed);
+/// While a list moves on a board that takes frames one after another (board.h board_live_frame): the frame gfx_end sends
+/// next is one of those, whole and without its dither; the first after them is drawn whole (gfx_invalidate). gfx_live_end:
+/// the last one again, as any frame.
+void gfx_live_next(bool on);
+/// What those frames cost since `perf start`: pictures put (and us), the frame blackened first (and us).
+/// part: what else they draw, from gfx_live_part's t0 to its call (the clock turns once a ms on the watch: a sum, no single one).
+enum { GFX_PART_LOOKS, GFX_PART_SCREEN, GFX_PART_BARS, GFX_PART_OVER, GFX_PART_END, GFX_PART_WAIT, GFX_PARTS };   // pictures looked at again; the screen with its rows; of it the scroll indicator and the bottom button; what is over the screen; the frame handed over; the board's pictures waited for
+typedef struct { uint32_t pics, clears; uint64_t pics_us, clears_us; struct { uint32_t n; uint64_t us; } part[GFX_PARTS]; } gfx_live_cost_t;
+void gfx_live_part(int part, int64_t t0);
+extern gfx_live_cost_t gfx_live_cost;
+bool gfx_live(void);
+void gfx_live_end(void);
+/// A part of such a frame that only moves, shrinks and fades (a list's row, an icon): draw puts it once, sw × sh px at
+/// (x, y) of the frame, on black, and from then on its picture is scaled to w × h at (x, y) by the board (board.h
+/// board_picture), cut at the rows [y0, y1). Opaque: it blackens its box's corners. of, id: whose, which. false: draw it
+/// (another frame, a board without, no memory). The clips (shapes.h) are reset. gfx_sprites_drop: they are as good as
+/// gone (another screen, or no memory). They stay while the screen is still, and are looked at again after it changed
+/// (gfx_sprites_recheck: whenever it may have, a finger down or a motion with none): one that would look otherwise is drawn again.
+bool gfx_sprite(const void *of, uint32_t id, int sw, int sh, void (*draw)(void *ctx, int x, int y), void *ctx,
+                float x, float y, float w, float h, int y0, int y1, float a);
+void gfx_sprites_drop(void);
+/// A step of a picture gfx_sprite will want soon, before it is in sight: in a moving frame that drew no late one, best before
+/// anything else of it (else what it lies on is put by, and comes back to 5 bits a colour), or in a probe (a finger rests on what may move next). Its pixels don't show. False: nothing to do, or not now.
+bool gfx_sprite_ahead(const void *of, uint32_t id, int sw, int sh, void (*draw)(void *ctx, int x, int y), void *ctx);
+/// Before anything of a moving frame is drawn: a picture it will put, drawn now if it isn't ready (on a black frame it costs half).
+void gfx_sprite_ready(const void *of, uint32_t id, int sw, int sh, void (*draw)(void *ctx, int x, int y), void *ctx);
+/// The pictures put so far go to the board now, all at once; the frame loop goes on beside it (gfx_sprite_ahead, where
+/// gfx_sprites_apart). Whatever draws on the frame next waits for them by itself.
+void gfx_sprites_go(void);
+/// Pictures are drawn in memory of their own, not on the frame: gfx_sprite_ahead is best right after gfx_sprites_go.
+bool gfx_sprites_apart(void);
+/// The board's GPU puts a moving frame's pictures down (sys/gpu_draw.c: an option), each where it really is, between pixels too: the
+/// n of q on the frame at fb. Starts, and says which it took, a bit each; the rest are board_picture's. gfx_gpu_pics_end waits until
+/// they are there (false: they aren't). NULL: all are board_picture's. src is the picture's first
+/// pixel: it has GFX_PIC_L black ones before each row, GFX_PIC_T such rows over it, and at least three after and under it.
+#define GFX_PIC_L 4
+#define GFX_PIC_T 1
+typedef struct {
+    const uint16_t *px;                     // from its row cut at the glass's end or the bar, for board_picture: w × h at (x, y)
+    int pitch, sw, sh, x, y, w, h, alpha;
+    bool fresh;
+    const uint16_t *src;                    // all of it, srcw × srch: its corner at (fx, fy), a pixel of it sx × sy, seen in the box above
+    int srcw, srch;
+    float fx, fy, sx, sy;
+} gfx_pic_t;
+extern uint32_t (*gfx_gpu_pics)(uint8_t *fb, const gfx_pic_t *q, int n);
+extern bool (*gfx_gpu_pics_end)(void);
+extern uint32_t gfx_gpu_pics_done;          // pictures, since it was turned on
+/// The GPU and the board's other engine with a moving list's pictures, a motion each in turn, till it is known which is quicker:
+/// [0] the other's frames and their us in all, [1] the GPU's. done: gpu says who keeps them. All 0 begins again.
+bool gfx_pics_padded(void);                 // pictures are made with the GPU's border
+typedef struct { float us[2]; uint16_t n[2]; bool done, gpu; } gfx_race_t;
+extern gfx_race_t gfx_race;
+void gfx_race_frame(float us);              // a moving list's frame took the loop that long, all but waiting to begin
+/// The moving frames come at every refresh: less of the next pictures in each (gfx_sprite_ahead).
+void gfx_sprites_quick(bool on);
+/// The rows above y1 of a moving frame are its screen's top bar and nothing of what scrolls: what is there stays as it is from one
+/// such frame to the next. gfx_band, before the screen draws: pictures keep off them (false: draw the screen as ever). gfx_band_kept,
+/// after it: they are as this key's were drawn already; else they are black now, and the caller draws them whole.
+bool gfx_band(int y1);
+bool gfx_band_kept(uint32_t key);
+bool gfx_board_busy(void);               // pictures are with it: what it would be asked now comes after them all
+void gfx_sprites_recheck(void);
+/// What they lie on in place of black (a blind's colour, 0: black again), as the panel shows it (gfx_panel_rgb): the frame's
+/// own ground there must be that colour too. gfx_live_now: the frame being drawn is one of a moving list's.
+void gfx_sprites_on(uint32_t rgb);
+bool gfx_sprites_backed(void);
+uint32_t gfx_panel_rgb(uint32_t rgb);
+bool gfx_live_now(void);
+/// At most n of them drawn in one frame, for a caller with a quick way to draw the rest (0: as many as it needs).
+void gfx_sprites_most(int n);
+int gfx_sprites_kb(void);                // what they hold
+/// A still screen's probe that also gets the next motion's pictures ready, a step or two a round, while memory is plenty.
+/// gfx_sprites_due: something on the screen has some to make. gfx_ahead_ok: gfx_sprite_ahead may be asked in this pass.
+void gfx_sprites_rest(bool on);
+bool gfx_sprites_due(void);
+bool gfx_ahead_ok(void);
+/// Memory: down to what a still screen may hold; all of them, for an allocation that failed (false: none to give, or in use).
+void gfx_sprites_spare(void);
+bool gfx_sprites_give(void);
+/// Once a motion: a picture found no memory, so what isn't on the glass should go (os.c: the text's).
+bool gfx_sprites_short(void);
+/// The frame rate of a board that sets its own (os.c): twice the base now, rounds in a row that say otherwise, slowed once.
+typedef struct { bool fast, slowed; int n; } fig__pace_t;
+double fig__frame_period(int hz, double work, double send, fig__pace_t *p);
+/// A moving list's, by what its frames take of late (mine: this thread's share, whole: with the board's pictures waited for): one that runs
+/// over is shown a refresh later and changes nothing.
+typedef struct { double mine, whole; int n; bool fast; } fig__live_pace_t;
+double fig__live_period(int hz, double mine, double whole, fig__live_pace_t *p);
+bool gfx_blank(void);                    // nothing drawn in this pass yet: black
 /// The whole frame again on the next gfx_end (after the screen woke).
 void gfx_invalidate(void);
 /// The panel's timing split and present-interval stats since the last call, to the log.
@@ -67,7 +167,26 @@ void gfx_cov_rect(int x, int y, const uint8_t *cov, int w, int h, uint32_t rgb, 
 /// a row, under cov (w bytes a row) in rgb at alpha 1…256. true: done; false: nothing was drawn, the rows' loop does it.
 /// Its pixels may differ from the loop's by a rounding step, so the host never has one outside its self-test.
 extern bool (*gfx_hw_cov)(uint8_t *px, int w, int h, const uint8_t *cov, uint32_t rgb, int alpha);
-#define GFX_HW_COV_MIN 3000   // px: under it the call costs more than the loop (design/os/performance.md, the engine's blend)
+/// A board's rectangle alpha blend (NULL: none; WP2 Display Engine de_acts): blends argb (0xAARRGGBB) over w × h px at px.
+extern bool (*gfx_hw_blend)(uint8_t *px, int w, int h, uint32_t argb);
+/// A board's RGB565 picture scaler/blender (NULL: none; WP2 Display Engine de_acts): scales sw × sh px from src
+/// (spitch_px pixels a row) into dw × dh px at dst (RGB888, FIG_W * 3 bytes a row), plane alpha 1..255.
+/// over_bg: blend over dst instead of black. base/ver identify the source image for cache-sync deduplication.
+extern bool (*gfx_hw_img565)(uint8_t *dst, int dw, int dh, const uint16_t *src, int spitch_px, int sw, int sh, int alpha, bool over_bg, const void *base, uint32_t ver);
+/// A board's whole frame at src (RGB888, FIG_W × FIG_H) into an RGB565 picture of dw × dh px (NULL: none, the CPU's loop).
+extern bool (*gfx_hw_to565)(uint16_t *dst, int dw, int dh, const uint8_t *src);
+/// Two still pictures a transition moves through gfx_hw_img565 (sys/nav.c): 0 the screen under, 1 the one on top. alloc: both,
+/// as big as there is room for (false: no such board, or none). Drawing between begin (false: a probe, or the frame isn't
+/// empty) and end(i) becomes picture i. blit: it scaled k about the middle, moved (tx, ty), at alpha a on black or `over` what
+/// is drawn, inside a disc of radius r (0: whole), rows [y0, y1); false: refused, nothing drawn.
+bool gfx_pics_alloc(void);
+void gfx_pics_release(void);
+void gfx_pics_swap(void);
+bool gfx_pic_begin(void);
+void gfx_pic_end(int i);
+bool gfx_pic_blit(int i, float k, float tx, float ty, float a, bool over, float r, int y0, int y1);
+void gfx_pics_sizes(int *under, int *top);
+#define GFX_HW_COV_MIN 1024   // px: under it the call costs more than the loop (design/os/performance.md, the engine's blend)
 /// gfx_cov_row's loop: n px at p under cov in rgb at alpha 0…256, no clip (boards/wp2: its console times the stock's
 /// blitter against it).
 void gfx__cov_px(uint8_t *p, const uint8_t *cov, int n, uint32_t rgb, int alpha);
@@ -76,6 +195,8 @@ void gfx__cov_px(uint8_t *p, const uint8_t *cov, int n, uint32_t rgb, int alpha)
 void gfx_rgba_row(int x, int y, const uint8_t *px, int n, int alpha);
 /// Where the n opaque pixels (RGB) from x of row y go, for a picture that covers what is under it; NULL: not all of them may be
 /// drawn (a clip, a probe): gfx_rgba_row. The caller calls gfx_touch, as for that.
+/// This frame goes out without its dither (a screen that scrolls in colours the panel has: launcher.c): a third of its work.
+void gfx_coarse(void);
 uint8_t *gfx_solid_row(int x, int y, int n);
 /// Rows outside [y0, y1) are skipped by gfx_cov_row (so text can be clipped to a scrolling window); (0, FIG_REF_H) resets.
 /// Reference pixels (gfx_cov_clip_get gives back what was asked for).

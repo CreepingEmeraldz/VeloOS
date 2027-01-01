@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "companion.h"
+
 struct fig_app;
 
 void fig_notify_step(float dt);
@@ -18,7 +20,7 @@ void fig_notify_touch_cancel(void);
 #define FIG_NOTES_MAX 20
 typedef struct {
     const struct fig_app *app;
-    char title[64], text[184];        // (all the CMF watch keeps of a phone's message: 59 and 181 bytes)
+    char title[64], text[400];        // (the CMF watch's stock keeps 59 and 181 bytes of a phone's message, the companion's have more)
     uint32_t id;                     // unique for the run
     double t;                        // fig_now() when it came
     time_t wall;                     // the wall clock then (≤ 1700000000: not set)
@@ -26,6 +28,13 @@ typedef struct {
 int fig_notes_count(void);
 /// Kept in the list only, no card or sound (a board's notifications from before figOS started); wall: when it came.
 void fig_note_keep(const struct fig_app *app, const char *title, const char *text, time_t wall);
+/// One from the companion (core/companion.h cp_note_t). live: with its card and buzz, unless it's silent. The same id again
+/// is the same notification with new words: it takes the old one's place.
+void fig_note_phone(const cp_note_t *n, bool live);
+/// Cleared on the phone.
+void fig_note_phone_gone(uint32_t id);
+/// The board's own copy of a message the companion has brought already (or the other way round: fig_note_phone does that).
+bool fig_note_twin(const char *title, const char *text);
 /// Newest first.
 const fig_note_t *fig_note_at(int i);
 /// Its index now, −1 when it's gone.

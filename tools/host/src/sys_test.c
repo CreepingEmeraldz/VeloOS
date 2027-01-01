@@ -14,6 +14,7 @@
 #include "recovery.h"
 #include "recstore.h"
 #include "store.h"
+#include "text.h"
 
 static int fails, checks;
 // the board's flash reads (flashbench's `read` rows, 2026-10-25), for the open-time estimate
@@ -809,14 +810,40 @@ static void test_watch(void)
 // the watch's frame rate (os.c fig__frame_period): 60 only for small frames the display takes in time, else 30
 static void test_frame_period(void)
 {
-    extern double fig__frame_period(int hz, double work, double send, int *fit);
-    int fit = 0;
-    double p1 = fig__frame_period(30, 0.003, 0.005, &fit), p2 = fig__frame_period(30, 0.003, 0.005, &fit);
+    fig__pace_t p = { 0 };
+    double p1 = fig__frame_period(30, 0.003, 0.005, &p), p2 = fig__frame_period(30, 0.003, 0.005, &p);
     CHECK(p1 > 0.033 && p2 < 0.017, "two small frames double the rate (%.4f, %.4f)", p1, p2);
-    CHECK(fig__frame_period(30, 0.020, 0.005, &fit) > 0.033 && !fit, "a frame that takes the CPU ends it");
-    fit = 5;
-    CHECK(fig__frame_period(30, 0.003, 0.030, &fit) > 0.033 && !fit, "a frame the display is slow with ends it");
-    CHECK(fig__frame_period(30, 0.003, 0.005, &fit) > 0.033, "one small frame among big ones doesn't start it");
+    CHECK(fig__frame_period(30, 0.020, 0.005, &p) < 0.017 && fig__frame_period(30, 0.003, 0.005, &p) < 0.017, "one slow frame doesn't end it");
+    for (int i = 0; i < 2; i++) p1 = fig__frame_period(30, 0.020, 0.005, &p);
+    CHECK(p1 > 0.033, "two in a row that take the CPU do");
+    int n = 0;
+    while (n < 40 && fig__frame_period(30, 0.003, 0.005, &p) > 0.017) n++;
+    CHECK(n == 11, "slowed once, it takes twelve to be fast again (%d)", n + 1);
+    for (int i = 0; i < 2; i++) p1 = fig__frame_period(30, 0.003, 0.018, &p);
+    CHECK(p1 > 0.033, "frames the display is slow with end it");
+    int flips = 0;                                       // sizes about the limit: one rate, not both in turn
+    p = (fig__pace_t){ 0 };
+    for (int i = 0; i < 120; i++) { double q = fig__frame_period(30, i % 3 ? 0.009 : 0.011, 0.005, &p); flips += i > 2 && q != p1; p1 = q; }
+    CHECK(flips <= 1, "work about the limit doesn't flip it (%d)", flips);
+}
+
+// a moving list's (os.c fig__live_period): every refresh while its frames fit on the whole
+static void test_live_period(void)
+{
+    fig__live_pace_t p = { 0 };
+    double q = 0;
+    int flips = 0;
+    for (int i = 0; i < 3; i++) q = fig__live_period(30, 0.007, 0.012, &p);
+    CHECK(q < 0.017, "small frames come at every refresh (%.4f)", q);
+    q = fig__live_period(30, 0.018, 0.022, &p);
+    CHECK(q < 0.017, "one that runs over changes nothing (%.4f)", q);
+    for (int i = 0; i < 12; i++) q = fig__live_period(30, 0.018, 0.022, &p);
+    CHECK(q > 0.033, "a run of them does (%.4f)", q);
+    for (int i = 0; i < 20; i++) q = fig__live_period(30, 0.007, 0.012, &p);
+    CHECK(q < 0.017, "and small ones bring it back (%.4f)", q);
+    p = (fig__live_pace_t){ 0 };
+    for (int i = 0; i < 200; i++) { double was = q; q = fig__live_period(30, i % 4 ? 0.008 : 0.016, i % 4 ? 0.012 : 0.019, &p); flips += i > 8 && q != was; }
+    CHECK(flips <= 2, "every fourth one heavy: one rate (%d)", flips);
 }
 
 // the watch's dither (gfx.h, gfx_trunc), as its LCDC shows it: greys stay greys, their mean moves with every step of a
@@ -847,34 +874,167 @@ static void test_dither(void)
     CHECK(!tint && !twice && !back && !far, "dither: %d px tinted, %d greys changed by a second pass, %d darker than the one before, %d off", tint, twice, back, far);
 }
 
-// ----- curved text (ui/curved_text.c): a glyph that got no memory isn't kept blank -----
-static void test_curved_no_memory(void)
+// ----- icons and curved text with a full heap (the watch's, shared with the installed apps): drawn all the same -----
+static int lit(int x0, int y0, int x1, int y1)          // in reference px, on any panel
 {
-    extern int ct__alloc_fail;
-    bool ct__glyph(int f, int size4, uint32_t cp);
-    void ct_stats(int *hits, int *misses, int *kept), ct_flush(void);
-    int kept;
-    ct__glyph(0, 96, 'x'); ct_flush();
-    ct__alloc_fail = 1000;
-    bool none = ct__glyph(0, 96, 'A');
-    ct_stats(NULL, NULL, &kept);
-    CHECK(!none && kept == 0, "curved: a glyph with no memory: picture %d, kept %d (want 0, 0)", none, kept);
-    ct__alloc_fail = 0;
-    bool got = ct__glyph(0, 96, 'A') && ct__glyph(0, 96, 'B');
-    ct_stats(NULL, NULL, &kept);
-    CHECK(got && kept == 2, "curved: the same glyph with memory: picture %d, kept %d (want 1, 2)", got, kept);
-    ct__alloc_fail = 1;                                  // one block short: the others go, and it is drawn
-    got = ct__glyph(0, 96, 'C');
-    ct_stats(NULL, NULL, &kept);
-    CHECK(got && kept == 1, "curved: a glyph one block short: picture %d, kept %d (want 1, 1)", got, kept);
-    ct__alloc_fail = 0; ct_flush();
+    int n = 0;
+    for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++)
+        n += gfx_rgb()[(y * FIG_H / FIG_REF_H * FIG_W + x * FIG_W / FIG_REF_W) * 3 + 1] > 128;
+    return n;
+}
+static void test_pictures_no_memory(void)
+{
+    extern void host_alloc_fail(int pool, int n);
+    const fig_color_t white = { 1, 1, 1 };
+    const fig_curved_style_t top = fig_curved_top(&FIG_TYPE_LABEL_MEDIUM);
+    if (!gfx_rgb()) gfx_init();
+    gfx_begin();
+    fig_text_layer(&FIG_TYPE_LABEL_MEDIUM, "x", 0, 1, FIG_TEXT_LEFT);     // (the caches are taken at the first text)
+    text_flush();
+    int bad = 0;
+    host_alloc_fail(-1, 1 << 20);
+    // every icon at two sizes, twice over: more than a half of the cache holds, so its older half goes meanwhile
+    for (int k = 0; k < 2; k++)
+        for (int size = 48; size <= 96; size += 48)
+            for (int id = 1; id < FIG_ICON_COUNT; id++) {
+                memset(gfx_rgb(), 0, FIG_W * FIG_H * 3);
+                fig_icon(&FIG_XF_ID, id, 233, 233, size, white, 1);
+                bad += lit(233 - size / 2, 233 - size / 2, 233 + size / 2, 233 + size / 2) < size;
+            }
+    memset(gfx_rgb(), 0, FIG_W * FIG_H * 3);
+    fig_curved_draw(&top, "San Francisco", white, 1);
+    int arc = lit(100, 0, 366, 60);
+    host_alloc_fail(-1, 0);
+    text_stats_t t;
+    text_stats(&t);
+    CHECK(!bad && arc > 200, "a full heap: %d icons missing, %d px of curved text (want 0, > 200)", bad, arc);
+    CHECK(t.glyph_flips > 0, "a full heap: the glyph cache never dropped its older half (%d icons)", FIG_ICON_COUNT - 1);
+    memset(gfx_rgb(), 0, FIG_W * FIG_H * 3);
+}
+
+// a motion set off by what woke a sleeping loop: its first step is a frame's, not the sleep's; the next ones are dt's
+static void test_spring_first_step(void)
+{
+    fig_spring_t a, b;
+    fig_spring_init(&a, 0, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.0005f); b = a;
+    fig_spring_to(&a, 1); fig_spring_to(&b, 1);
+    fig_spring_step(&a, 1); fig_spring_step(&b, 1 / 30.0f);
+    CHECK(a.value == b.value && a.value < 0.5f, "spring: first step of 1 s went to %.3f (want %.3f)", a.value, b.value);
+    CHECK(!fig_spring_step(&a, 1) && a.value == 1, "spring: a later step of 1 s went to %.3f (want 1)", a.value);
+}
+
+// a list's frame takes the watch 40 to 60 ms, and there is a sample a frame: a flick keeps its speed, a stop has none
+static void test_slow_flick(void)
+{
+    vtrack_t v;
+    vtrack_reset(&v);
+    for (int i = 0; i < 4; i++) vtrack_add(&v, 100 + i * 0.06, i * 60);
+    CHECK(fabsf(vtrack_velocity(&v) - 1000) < 5, "flick at 60 ms a frame: %.0f px/s (want 1000)", vtrack_velocity(&v));
+    for (int i = 4; i < 9; i++) vtrack_add(&v, 100 + i * 0.033, 180);
+    CHECK(vtrack_velocity(&v) == 0, "flick that stopped: %.0f px/s (want 0)", vtrack_velocity(&v));
+}
+
+static void test_perf(void)
+{
+    extern volatile bool fig__perf_on;
+    extern void host_console(const char *cmd, const char *a);
+    extern void fig__perf_init(void);
+    extern void fig__perf_record(int kind, bool drawn, const char *screen, int64_t start_us, int64_t now_us, uint32_t step_us,
+                                 uint32_t probe_us, uint32_t draw_us, uint32_t pic_us, uint32_t dither_us,
+                                 uint32_t wait_us, uint32_t send_us, bool gap_exempt);
+    fig__perf_init();
+    CHECK(!fig__perf_on, "perf off by default");
+    fig__perf_on = false;
+    host_console("perf", "start");
+    CHECK(fig__perf_on, "perf start turns recording on");
+    fig__perf_record(1, true, "settings", 985000, 1000000, 1000, 500, 8000, 1000, 500, 1000, 4000, true);
+    fig__perf_record(1, true, "settings", 990000, 1025000, 2000, 500, 28000, 2000, 500, 2000, 6000, false);
+    fig__perf_record(2, true, "launcher", 1036000, 1042000, 1000, 0, 4000, 0, 0, 1000, 2000, false);
+    // a still screen's loop sleeps till something comes: that is no stall, and a frame that takes long after it is one
+    fig__perf_record(0, false, "launcher", 1058000, 1059000, 1000, 0, 0, 0, 0, 0, 0, false);
+    fig__perf_record(0, false, "launcher", 2060000, 2061000, 1000, 0, 0, 0, 0, 0, 0, false);
+    fig__perf_record(1, true, "launcher", 3061000, 3211000, 1000, 0, 149000, 0, 0, 0, 0, false);
+    fig__perf_record(1, true, "launcher", 3230000, 3331000, 1000, 0, 100000, 0, 0, 0, 0, false);
+    host_console("perf", "stop");
+    CHECK(!fig__perf_on, "perf stop turns recording off");
+    host_console("perf", "0");
+    extern const char *fig__perf_line(int i);
+    const char *head = fig__perf_line(0);
+    CHECK(head && strstr(head, " stl=2 smax=150 "), "perf counts a sleep as a stall: %s", head ? head : "-");
+    extern bool host_moves;
+    extern uint32_t host_motion[2][4];
+    const char *no = fig__perf_line(7);
+    CHECK(!no || !strstr(no, " m="), "perf says nothing of a display that doesn't: %s", no ? no : "-");
+    // a board whose display moves the transitions: its own frames, a motion's first one without a gap before it
+    host_moves = true;
+    host_motion[0][0] = 99;
+    host_console("perf", "start");
+    CHECK(!host_motion[0][0], "perf start clears the display's counts");
+    memcpy(host_motion, (uint32_t[2][4]){ { 62, 1000, 34, 2 }, { 4000000, 1, 4294967295u, 0 } }, sizeof host_motion);
+    host_console("perf", "stop");
+    host_motion[0][0] = 7;                       // after the stop: not in the report
+    host_console("perf", "0");
+    const char *mt = fig__perf_line(7), *ml = fig__perf_line(8);
+    CHECK(mt && !strcmp(mt, "@OK perf 7/17 m=trans n=62 run=2 ms=1000 gap=34 fps=60.0"), "perf's transitions: %s", mt ? mt : "-");
+    CHECK(ml && strstr(ml, " m=list ") && strlen(ml) < 120, "perf's lists: %s", ml ? ml : "-");
+    const char *mp = fig__perf_line(9);
+    CHECK(mp && strstr(mp, " m=pics(motions:late,gap:nomem) n=0 run=0 ms=0 gap=0 "), "a list's pictures: %s", mp ? mp : "-");
+    const char *me = fig__perf_line(15);
+    CHECK(me && strstr(me, " m=end n=0 ") && (me = fig__perf_line(16)) && strstr(me, " m=wait n=0 ") && !fig__perf_line(17), "a list's frame by its parts: %s", me ? me : "-");
+    host_moves = false;
+    memset(host_motion, 0, sizeof host_motion);
+    host_console("perf", "parts 0");
+    host_console("perf", "reset");
+    CHECK(!fig__perf_on, "perf reset leaves recording off");
+}
+
+/// A picture's two loops, four pixels at a time, against one pixel at a time.
+static void test_picture_loops(void)
+{
+    extern void gfx__px_save(const uint8_t *p, uint16_t *q, int n), gfx__px_swap(uint8_t *p, uint16_t *q, int n), gfx__px_lift(uint8_t *p, uint16_t *q, int n);
+    enum { N = 417 };
+    static uint8_t f[N * 3 + 1], f2[N * 3 + 1];
+    static uint16_t q[N], q2[N];
+    uint32_t s = 7;
+    int bad = 0;
+    for (int t = 0; t < 600; t++) {
+        const int n = 400 + t % 18;
+        uint8_t c[3] = { 0 };
+        uint16_t k = 0;
+        for (int i = 0; i < n; i++) {                        // runs, as a row is, and noise
+            s = s * 1664525u + 1013904223u;
+            if ((s >> 24) < (t & 1 ? 20u : 250u)) { c[0] = s >> 8 & 15 ? (uint8_t)(s >> 3) : 0; c[1] = (uint8_t)(s >> 9); c[2] = (uint8_t)(s >> 15); k = s >> 20 & 1 ? (uint16_t)(s >> 7) : 0; if (s >> 21 & 1) c[1] = c[2] = 0; }
+            memcpy(f + 1 + i * 3, c, 3); q[i] = k;
+        }
+        memcpy(f2, f, sizeof f); memcpy(q2, q, sizeof q);
+        static uint16_t sv[N], sv2[N], li[N];
+        static uint8_t f3[N * 3 + 1], none[N * 3 + 1];
+        memcpy(f3, f, sizeof f); memset(li, 0, sizeof li);
+        gfx__px_lift(f3 + 1, li, n);
+        gfx__px_save(f + 1, sv, n);
+        gfx__px_swap(f + 1, q, n);
+        for (int i = 0; i < n; i++) {
+            uint8_t *p = f2 + 1 + i * 3;
+            sv2[i] = (uint16_t)(p[0] >> 3 << 11 | p[1] >> 2 << 5 | p[2] >> 3);
+            const uint32_t w = q2[i], r = p[0], g = p[1], b = p[2], g5 = (g * 249 + 1014) >> 11, cr = w >> 11, cg = w >> 6 & 31, cb = w & 31;
+            q2[i] = r | g | b ? (uint16_t)(((r * 249 + 1014) >> 11) << 11 | g5 << 6 | g5 >> 4 << 5 | (b * 249 + 1014) >> 11) : 0;
+            p[0] = (uint8_t)(cr << 3 | cr >> 2); p[1] = (uint8_t)(cg << 3 | cg >> 2); p[2] = (uint8_t)(cb << 3 | cb >> 2);
+        }
+        bad += memcmp(li, q2, (size_t)n * 2) || memcmp(f3 + 1, none, (size_t)n * 3);   // (the same picture, and black)
+        bad += memcmp(f, f2, (size_t)n * 3 + 1) || memcmp(q, q2, (size_t)n * 2) || memcmp(sv, sv2, (size_t)n * 2);
+    }
+    CHECK(!bad, "a picture's loops give other pixels in %d of 600 rows", bad);
 }
 
 int sys_test(void)
 {
-    test_curved_no_memory();
+    test_picture_loops();
+    test_spring_first_step();
+    test_slow_flick();
+    test_pictures_no_memory();
     test_dither();
     test_frame_period();
+    test_live_period();
     test_watch();
     test_leds();
     test_policy();
@@ -889,6 +1049,7 @@ int sys_test(void)
     test_redact();
     test_pill_shapes();
     test_zones();
+    test_perf();
     printf("sys-test: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

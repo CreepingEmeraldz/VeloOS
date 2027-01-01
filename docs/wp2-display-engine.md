@@ -27,8 +27,14 @@ Confidence: **watch** = run on a watch, **code** = read in the firmware or the v
   measurements (watch).
 - Display Engine `de_acts`: fill, blit, blend of an A8 mask with a colour, compose of up to three layers, scaling and
   rotation, a colour table. The stock's composer and its LVGL both use it, each with its own instance (code).
-- VG-Lite GPU, registers at `0x40070000`. Not tried. The vendor's `libvg_lite.a` is hard-float and a different version
+- VG-Lite GPU, registers at `0x40070000`. An option since 0x10039, off at first and not run on a watch yet ("The GPU", at the end); not in the original figOS (upstream/main 2fc73cf, read 2027-01-01); the stock's own LVGL draws with it (its strings name `lv_draw_vglite`), so
+  figOS would share it and its state with the stock's display threads. The vendor's `libvg_lite.a` is hard-float and a different version
   from the stock's build of it (code).
+  Read in the stock's image (1.0.0.73, 2027-01-01; nothing run): it holds a whole copy of the library, so figOS could call that one by
+  address and needs none of the vendor's. `vg_lite_finish` 0x101915AC, draw a path 0x10192CF8, make a path 0x10192BF8 (names from how the stock's
+  `lv_draw_vglite_rect` uses them). It has one global state and two command buffers, and `finish` takes no lock: a call from
+  figOS's thread while the stock's UI thread draws would mix the two. Somebody's test on this watch, as told to the owner: 0.3 ms by the
+  GPU, 1.3 by the CPU; what was drawn isn't known, nor the Display Engine's time for it.
 - Hardware JPEG. Not tried.
 - The vendor's SDK is public: `github.com/lvgl/lv_port_actions_technology`, commit
   `26f51e584940d5b141cd1d09d2629d69b595f579` (the one `cmf-watch-utils/emulator/build.py` pins). Under
@@ -131,6 +137,101 @@ Two things keep this from being a frame's speed-up as it stands:
   the watch shares with the installed apps, and a glyph that got no memory was kept blank (code). Now the scratch is
   emptied before each glyph, and a glyph without a picture is tried again after the other glyphs go, and not kept
   (`ui/curved_text.c`; `sys-test`). Not confirmed on a watch.
+- **Transitions placed by the composer** (upstream's 2fc73cf, ported here 2026-12-31; `boards/wp2/firmware/shell/src/motion.rs`,
+  `surface.rs`, `de.rs`, the stub's hooks, `sys/nav.c`): figOS draws the screen a transition goes to once, at rest, and hands the
+  composer both screens as layers with the motion; the stub's hook sets each layer's place, size and alpha at every refresh of the
+  panel (18 ms), so the CPU draws nothing on the way. It replaces the earlier `gfx_hw_pic`, which blended one picture a frame.
+  From 0x1002C on the top screen is also scaled there (`boards/wp2/firmware/motion.rs`, `look`): an app grows out of its icon, a page
+  and the launcher come in a little smaller. The composer cuts a frame into up to 7 bands and the engine scales one layer in
+  each, so the screen's disc is cut in steps: what lies under it goes dark in the motion's first fifth, before the steps show.
+- **Lists and grids as sprites** (`gfx_sprite`, core/gfx.c; `board_picture`, board.c; `wp2_de_copy`): a row, a launcher icon or a
+  recent app's picture is drawn once when a motion begins and then copied to its place each frame by the engine. Only while
+  something moves (`fig__list_moves`), for boxes wholly inside the glass across, opaque; else the CPU's loop. The pictures are
+  RGB565, the nearest 5 bits a colour. A faded one is blended over `fig__picture_back`'s colour, not black: that adds half a level
+  before the panel drops the low bits (without it a navy row at 95 % was green while it moved, and navy again at rest).
+  From 0x1002D on they are drawn ahead (`gfx_sprite_ahead`): under a resting finger the rows in sight, two steps a round, and in a
+  motion the row about to come in, half a row a frame. In the simulator a Settings scroll that drew 5 rows in its first frame, and
+  one whole row every second frame after, drew none inside a moving frame but those half rows.
+  A watch's report of 0x1002F said it wasn't enough: transitions 54.9 fps, but scrolling 23.5 with a gap of 237 ms, and 110 to 156 ms
+  of pictures in the first frames of a scroll of the grid or Settings. They were thrown away 1.2 s after a scroll and at a finger's
+  lift, and a drag gave no time to make them again. From 0x10030 on a still screen gets them ready itself (`gfx_sprites_rest`,
+  0.12 s after it last changed, `fig__rest_ms` keeps the loop awake for it) and keeps them till the screen goes. What a picture shows
+  is hashed, and looked at again when a finger comes down, a motion starts without one, or the screen drew something
+  (`gfx_sprites_recheck`): one that would look otherwise is drawn again. (0x1002F could show an old one: Battery 63 % on a moving row
+  at 17 %, handoff/tools/scn/stale.scn.) At rest 320 KB stay free of them (128 from 0x10031 on), and an allocation that finds no memory gets theirs
+  (`gfx_sprites_give`, boards/wp2/rtos.c). In a motion paced at 30 the step ahead may start up to 18 ms into the frame, not 8.5.
+  Simulator: no picture drawn in a moving frame, grid and Settings (handoff/tools/scn/scroll.scn).
+  A watch's report of 0x10030: scrolling 27.2 fps, the longest gap 73 ms (was 237), but the grid still drew 111 to 133 ms of
+  icons in a scroll's first frame. The lowest free memory was 147 KB, so 320 KB kept free of the pictures is the likely reason:
+  there was no room for them at rest. From 0x10031 on 128 KB stay free, the recent apps count the pictures' memory as free, and
+  a frame of the grid draws two icons' pictures at most, the others the quick way till their turn. Not measured on a watch.
+  A watch's report of 0x10033: lists 23.4 fps on the screen, 210 pictures drawn late in 24 motions at about 22 ms each, and the
+  eight slowest frames (115 to 157 ms) all a motion's with 96 to 127 ms of them. The step ahead waited for a frame with time to
+  spare, which the watch's frames (23 ms of other drawing) never had. In 0x10034 the loops that save the frame and read a
+  picture go four pixels at a time (`gfx__px_save`, `gfx__px_swap`: the same pixels, 2.7 times as fast on a PC), a late picture is
+  drawn before the rest of the frame, where there is nothing to save (`gfx_sprite_ready`), each moving frame may draw one
+  step ahead whatever the time is, and a still screen's round draws up to six steps in place of two. Of the 23 ms, clearing and
+  the engine's copies are 7; what the rest is isn't known, so `perf` has five more lines (`looks`, `screen(whole)`, `bars`,
+  `over`, `end`: gfx.h `GFX_PART_*`; `screen(whole)` includes the pictures, `looks` and `bars`). Not measured on a watch.
+  A watch's report of 0x10034: lists 27.8 fps (23.4 before), p95 43 ms (89), the worst list frame 96 ms (157), and the owner saw it
+  steadier. Left: 218 late pictures in 26 motions at about 13 ms (63 ms in the worst first frame), 42 rows with no room for
+  theirs while 319 KB was free, and now and then a glitch in a moving picture. In 0x10035 all of a moving frame's pictures, the
+  late ones and the share drawn ahead (`SPR_STEP_PX`), are drawn before anything else of it, on a black frame: nothing is put by, and
+  only what the row drew is read back (`gfx__px_lift`). Drawn after the rows, the middle of a frame came back at 5 bits a colour;
+  that is the likely glitch, not a proven one. A row in sight now takes the place of one only drawn ahead (`shown`), and a still screen
+  starts after 0.03 s in place of 0.12. Where a moving frame's 24 ms goes, by that report: the engine's copies 5.9, pictures 7.4,
+  clearing 3.4, the indicator and bottom button 1.7, the rest of the screen 3.7, the hand-over 0.6. 60 fps needs under 10.
+  A watch's report of 0x10035: lists 27.0 fps, the longest gap 91 ms, 118 late pictures in 19 motions, none without memory (66 KB of
+  PSRAM free at the least), transitions 54.7 fps. In 0x10036 (it and 0x10037 never started on a watch: a simulator-only static made the image 2.6 MiB, fixed in 0x10038; not measured on a watch; the simulator can't show its speed):
+  - the engine's copies are noted and handed over together (`board_pictures_begin`, `_done`, `_room`; `wp2_de_put`), and the
+    pictures drawn ahead are drawn in a strip of their own (`strip`, about 73 KB) while it works;
+  - there is one command queue, and a frame for the panel stands behind what is in it. So while one may still be on its way
+    (`live_settled`) pictures go one at a time, and more only once the panel has the last frame. The engine's count of open
+    commands is the one its own poll reads (0x3801F29C + 0x34 an instance, +8; stock 1.0.0.73);
+  - only what no picture will cover is blackened (`clear_round_pics`), and a still screen whose look changed (Music's covers)
+    makes its pictures again before the next scroll (`gfx_sprites_recheck`);
+  - `perf` has a line `wait`: the time figOS waited for the engine.
+  The simulator puts pictures down late too (tools/host/src/board_host.c), so drawing on them too soon shows in the tests.
+  A watch's report of 0x10038, the first with the changes of 0x10036 and 0x10037 running: lists 27.5 fps (longest gap 92 ms), 20.4 ms of
+  drawing a frame against 24.6 in 0x10035's report (another use of the watch, so roughly), transitions 54.7 fps, 2 stalls over 100 ms.
+  The engine's copies cost 2.5 ms of waiting in place of 6.6, but 8.8 ms of `screen(whole)` are in none of its parts (2.6 before). Not
+  known why: `board_pictures_begin`'s cache sync of all the pictures' rows is timed by nothing, and the CPU shares the PSRAM with
+  the engine now. A list goes past 30 fps only when its frame is done in 15.5 ms with the CPU's share under 10 (`fig__frame_period`).
+- **Carrying a moving list on between figOS's frames: tried in 0x10032, taken out in 0x10033.** The stub showed the last picture again
+  at each refresh with its rows moved on by their speed, as a second layer over the same picture. The simulator only checked the
+  speeds. On the watch (owner's word, no report) it tore, stuttered and showed a doubled picture. The doubled part is
+  the lower layer, seen for as many rows as the upper one moved. The tearing's cause is not proven; the likely one: twice the posts and two layers to
+  read while figOS and its engine calls use the same PSRAM. A transition has 55 fps because figOS draws nothing meanwhile: a list would need
+  that too (rows drawn once into a tall picture that the composer moves, one layer at any row), not a faster hook.
+- **Sliders** (0x10032): a moving pill slider goes out as a list's whole frames, not as regions; a list's row that says where its
+  screen's moving part goes (`fig_list_t.live`: Display's brightness, a health page's loading indicator) is never a picture, or
+  the part was missing while the list moved. `busy()` in surface.rs waits for either pair of descriptions of a picture.
+- **A top bar's blind** (0x10031; `BLIND` in motion.rs, `fig__menu_move` in ui/menu.c): each frame drew the dimmed screen, the
+  blind's shape and all of its rows by the CPU. It is a transition now, the open blind and the bare screen as two still pictures
+  moved by the composer, by a tap, a finger or a swipe back. Its look changed for it: it comes down as a sheet, as quick settings,
+  not out of its capsule. A board without `board_moves` keeps the old one, and so does one with a dialog or a card over it. Its
+  rows scroll as pictures too, on its colour in place of black (`gfx_sprites_on`). Simulator: handoff/tools/scn/blind.scn. Not
+  measured on a watch.
+- **The home's pages and the dialogs** (0x10037; `SIDE` in motion.rs, `fig__home_move` in sys/home.c, `fig__dialog_move` in
+  ui/dialog.c): the face, its tiles and the notifications were drawn whole at each frame of a swipe, and so was a dialog with the
+  screen behind it. Now the page that comes is drawn once and the composer puts the two side by side, no pixel of both; a
+  dialog comes and goes as HOME does, over the screen or over the alert it answers. Changed looks: the page indicator comes in
+  with its page, and a dialog grows from 0.7 in place of shrinking from 1.25. The crown over several pages moves them one
+  pair after another, with a page's drawing between two. With a card, the charging screen or a blind on its way over them they are
+  drawn as before, and so is an answer that pushes a page. Still drawn frame by frame: lists and the grid, the recent apps, the
+  face picker, a notification card, a blind's submenus. Simulator: handoff/tools/scn/pages.scn. Not measured on a watch.
+- **The stock's own buffers never show** (0x1002D; `Motion::still`, `surface`): the stub puts figOS's last frame in place of the
+  view's surface in every post, whoever asked for it. Before, a frame was put into the stock's surface and its old buffer given
+  back after, so any later post (the charger, the brightness, the volume) showed an older or an empty picture: frames that came
+  twice, a charging screen that went away (code; not confirmed on a watch).
+- **An installed app's drawing is run once a frame** (`draw_call`, sys/wasm_apps.c): the loop asks for it to find what changed and
+  again for each part it sends, and the interpreter ran the app each time. Now the calls are written down and read back. Orbit's
+  5 s: 325 runs of `draw` before, 151 after, one a frame; 121 pictures of the games and faces are the same to the byte
+  (simulator). Solid shapes stay the CPU's: the engine is no faster at them (Fills, above).
+- **Pictures** (`img565`, board.c): the phone's pictures and the camera's frames are scaled and turned to RGB565 by the engine.
+- **A frame the composer refused is sent again**, and the picture is drawn once more, whole, when a motion settles, so a lost last
+  frame can't leave the glass black until a button. The launcher's list, grid, list going black was a person's report on the watch;
+  the simulator never showed it. **None of this section's 2026-12-31 work is confirmed on a watch yet.**
 - **Its guard.** It is on at boot without having been measured in real frames. The setting `de.try` counts the boots
   that used the engine and did not stay up 5 minutes; after two it stays off until the console's `de on`. Off in safe
   mode. What the guard doesn't catch: text drawn wrong without a crash.
@@ -138,7 +239,9 @@ Two things keep this from being a frame's speed-up as it stands:
   the loops'. `-DGFX_HW_COV_SELFTEST` plays the hook with the loop: the bench's 49,607 frames keep their hashes, the
   hook called over 25,000 times, about 5,900 px a call.
 - **Small frames at 60** (`fig__frame_period`, sys/os.c): the watch's loop runs at 30 a second and doubles while frames
-  are small (under 8 ms of figOS's thread, the display done with the one before inside 15 ms, twice in a row). On the
+  are small (under 10 ms of figOS's thread, a moving list's too, its pixels sent inside 14 ms, twice in a row); two that aren't end it, and then it
+  takes twelve (0x1002D: it flipped between the two before). Rounds wait on the panel's refreshes,
+  one or two (`board_te_wait`, the composer's own count). On the
   watch 282 loop rounds ran at 60 during a run of app opens and closes (watch); how it looks was not judged.
 - **Solid fills through the engine** were written, measured and taken out.
 
@@ -151,6 +254,7 @@ The watch's console, for this work:
 | `de`, `de on`, `de off` | the layers, pixels and refusals since the last `de`; the switch |
 | `spans on`, a motion, `spans` | the time in the fill, blend, mask and image loops by span length (≤ 8, ≤ 32, ≤ 128, ≤ 300, more), against the frame loop's work. Temporary, `-DFIG_SPAN_PROF` in boards/wp2/Makefile; turns the core's cycle counter on |
 | `fps` twice | the frames sent between the two, the loop rounds at 60, `@SEND` (the composer's times), `@WORK` (ms of figOS's work a frame sent) |
+| `perf start\|stop\|reset\|N`, `perf parts [N]` | PSRAM frame-loop recorder (`sys/perf_rec.c`, `<= 128 B` lines over BLE): per-kind fps/p95/gaps, phase breakdown (`step`, `probe`, `draw`, `pic`, `dither`, `wait`, `send`), 16 worst frames, input latency, stalls > 100 ms, hardware parts (`VG-Lite(present,unused)`), and from 0x1002F what the composer showed of transitions and moving lists (`m=trans`, `m=list`: frames, motions, longest gap, fps). Judge a transition by `m=trans` only: the loop is idle during one. A gap of 500 ms or more isn't counted. From 0x10032 `m=pics(motions:late,gap:nomem)` (a moving list's pictures put, `ms` in them; `run`: rows drawn on the way, `gap`: rows with no memory for one) and `m=clears` (`ms` blackening the frame): their fps means nothing. Before 0x10030 `step` was wrong for a frame whose step took under a ms (the watch's clock turns once a ms): the whole frame was counted as `step`, and `pic` again beside it |
 | `awake S` | the panel kept on for S seconds (900 at most), for a measurement with nobody at the watch |
 | `diag` | how the last run ended, the CPU's clock, the stock's free memory |
 
@@ -212,9 +316,8 @@ needs a watch.
 
 ## Not tried, in the order worth trying
 
-1. **Transitions as one engine call.** The renderer already keeps a screen's picture and draws it scaled and faded
-   (`gfx_snap_blit`), in software. The engine scales and composes layers. A transition's frame would be a call, not a
-   redraw.
+1. **The screen on top of a transition as a picture too.** The one under it is (above). It takes a second whole frame of memory
+   (651 KB), and its round edge needs an alpha the RGB888 picture hasn't.
 2. **A list's scroll as a blit.** Move what is drawn and draw only the strip that came in. With the lists' look as it
    is almost no row keeps its shape (the section above): it needs the decision there.
 3. **Translucent shapes**: merge equal spans of following rows into a rectangle and blend it once. Worth it only where
@@ -229,9 +332,46 @@ Nothing here was measured apart from the first line; the console's `mem` gives t
 - figOS takes one arena of 2,560 to 2,944 KB from the heap it shares with the stock (`take_arena`, shell/src/main.rs).
   The stock then had 1,598 KB free, 1,089 at its lowest since boot (`diag`, watch). At 0 the watch resets.
 - The largest users, by the code: two whole RGB888 frames, 651 KB each (core/gfx.c, `fbs`); a screen's picture for
-  transitions, 434 KB, allocated at the first one; the text layers' cache, up to 256 KB (`TEXT_LAYER_BUDGET`); an
+  transitions, 434 KB, allocated at the first one; the text layers' cache, up to 192 KB (`TEXT_LAYER_BUDGET`); an
   installed app's memory, up to 256 KB each; the glyph cache (its size wasn't looked up).
 - The first thing to check: the stock's surface has two buffers of its own. If figOS draws into its own frames and
   copies, one or both of them (0.65 to 1.3 MB) could go.
 - Smaller: free the transition's picture after the transition (an allocation of 434 KB a transition); smaller text
   caches (text rasterised again more often).
+
+## The GPU (VG-Lite), an option
+
+Since 0x1003A (0x10039 had the switch, but the linker left `gpudraw.c` out of the image: "no GPU"): Settings › System › VG-Lite drawing, VeloOS Companion, or the console's `gpu on|off` (`gpu`: its state, `gpu log N`).
+Code: `sys/gpu_draw.c` (when it is on, what happens after a failure), `boards/wp2/gpudraw.c` (its check, paths, pictures),
+`firmware/shell/src/gpu.rs` (the calls). 0x1003A ran on the watch with it on: the GPU drew shapes, but its check didn't let it have the lists'
+pictures, so those stayed with the Display Engine (lists 35.6 fps, longest gap 365 ms, 68 rows without memory). Why isn't known: 0x1003B puts
+the reason in the GPU's log ("Rows: …") and the report says `VG-Lite(on, rows)` or `(on, no rows)`. The rest here is **code**.
+
+- It fills figOS's solid shapes, and puts a moving list's pictures (`gfx_gpu_pics`) where they really are, between pixels too, with its
+  bilinear filter; the Display Engine puts them on whole pixels. Each picture has a black border for that, so the pictures take about 8 % more memory.
+- Stock 1.0.0.73 (Thumb addresses): map `0x101DA029`, unmap `0x101DA09F`, draw `0x10192CF9`, clear `0x10191B29`, blit `0x10191E3D`
+  `(target, source, matrix, blend, color, filter)`, flush `0x10192749`, `vg_lite_kernel` `0x100FA715` (5: wait, 6: reset). Blit and clear only
+  queue; flush starts the GPU. Context `0x38043BAC`: +0x724 scissor on, +0x730 its left, top, right, bottom (both calls cut to it).
+  A picture's mode is at +0x50 of its buffer (0x1F00 as it is, 0x1F01 times a colour). RGB565 is 0x0404 or 0x0405: the check finds which.
+- A target starts on 64 bytes: `gfx_init` rounds the frames up (newlib's malloc gives 8 bytes past 16). `vg_lite_flush` leaves its job marked as out
+  (`0x38044374`) until somebody waits for it, so the stock's last one is put away first (`busy` in gpu.rs).
+- One state for everybody and no lock: the scheduler is locked while a job is queued, not while it runs: a list's pictures go in one job (30 at most)
+  and figOS draws on meanwhile (`gfx_gpu_pics`, `gfx_gpu_pics_end`). The wait ends after 120 ms.
+- +0x72C of the context says the scissor is new: the next target set up then gets the scissor's right and bottom as its size (register 0xA13), and
+  what is drawn after it is cut there. +0x718 points to the driver's copy of the last target: while that has memory (+0x14), setting a target
+  first sends what is queued and waits. Both are cleared before each operation (`target_anew`).
+- The check's tolerance: 9 levels inside, 32 at the picture's rim, 0 outside its box; it tries both RGB565 orders and a pixel's middle at 0, +½, −½.
+- A failed check: off, or the lists' pictures alone stay with the Display Engine. Slow (over 9 ms a frame, 30 frames more than not): the same. A hang: reset,
+  restart without it, a notification and a line in the log. Down twice within 20 s of turning it on: off at the next start.
+
+## A list's frame (0x10038's report, and what changed)
+
+434 frames: 21 ms of work each (95 %: 43), 19.5 in the screen's draw, of which 3.2 pictures, 2.6 clearing, 2.3 indicator and the rest, 8.5 ms, unnamed:
+the top bar with the fade under it, drawn in every frame over the pictures (read and written again, and the engine waited for). 0x10039 keeps those rows between frames
+(`gfx_band`), blackens only what was drawn two frames before, draws the indicator every second frame, and paces a list by the average of its frames
+(`fig__live_period`), so one late frame doesn't halve the rate for the next twelve. On the watch (0x1003A): 35.6 fps, 20 ms of work a frame, 95 %: 45.
+
+0x1003B (not measured yet): a text of several lines over 24 KB isn't one picture any more but a layer a line (`para_draw`, text.c): a store page's words or
+Diagnostics needed a block of 160 to 230 KB, which the heap didn't have while a list moved, and weren't drawn. A row taller than 160 px is pictures of
+128 px one under the other (list.c). Pictures out of sight give way to a text in a moving frame too (`gfx_sprites_give`), and a picture that
+lost a text is drawn again six frames later. The indicator is drawn only when it moved half a pixel.

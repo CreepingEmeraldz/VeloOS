@@ -229,7 +229,7 @@ static void rebuild(void)
         app_rows++;
     }
     if (app_rows == 0) add_row(U, K_NOTE, "No app data stored", NULL, 0, A_NONE, NULL);
-    add_row(U, K_NOTE, "CMF Watch Pro 2 \xC2\xB7 Made By IDK", NULL, 0, A_NONE, NULL);
+    add_row(U, K_NOTE, "CMF Watch Pro 2 \xC2\xB7 Ported by IDK", NULL, 0, A_NONE, NULL);
 }
 
 static void refresh_list(void)

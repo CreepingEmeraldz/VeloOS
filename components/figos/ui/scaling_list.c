@@ -145,7 +145,9 @@ static float end_bottom(const scaling_list_t *l)
 
 static void pin_bottom(scaling_list_t *l) { l->anchor = l->count - 1; l->anchor_up = true; l->anchor_edge = end_bottom(l); }
 
-float sl_scroll_by(scaling_list_t *l, float dy)
+/// One move of a screen at most: measure() lays out some 23 items a side, and a longer one ended past the last of them (a list of
+/// more, opened at its end, was all black).
+static float scroll_one(scaling_list_t *l, float dy)
 {
     if (l->count <= 0) return 0;
     placed_t p[MAXPLACED];
@@ -170,6 +172,17 @@ float sl_scroll_by(scaling_list_t *l, float dy)
     }
     reanchor(l, p, n);
     return dy - excess;
+}
+
+float sl_scroll_by(scaling_list_t *l, float dy)
+{
+    float took = 0;
+    while (fabsf(dy) > l->H) {
+        const float step = dy > 0 ? l->H : -l->H, t = scroll_one(l, step);
+        took += t; dy -= step;
+        if (t != step) return took;                          // an end
+    }
+    return took + scroll_one(l, dy);
 }
 
 void sl_init(scaling_list_t *l, int count, sl_height_fn height, void *ctx, float item_w, float spacing, float pad_top,
@@ -226,7 +239,13 @@ void sl_touch_up(scaling_list_t *l, double t)
 {
     if (!l->dragging) return;
     l->dragging = false;
+#ifdef FIG_FRAME_HZ
+    // a list's frame takes the watch 40 to 60 ms: too few samples here, the first of them short of the slop. nav.c's
+    // ponytail: the other boards keep this one, a little slower at the lift: their scenarios' scrolls are tuned to it
+    float v = fig__drag_v;
+#else
     float v = vtrack_velocity(&l->vt);
+#endif
     if (l->over.value != 0) { l->over.resting = false; l->over.target = 0; return; }
     fling_start(&l->fling, v, l->density);
 }
@@ -239,19 +258,31 @@ void sl_step_items(scaling_list_t *l, int items)
     int best = 0;
     for (int k = 1; k < l->nvis; k++)
         if (fabsf(l->vis[k].y + l->vis[k].h / 2 - l->H / 2) < fabsf(l->vis[best].y + l->vis[best].h / 2 - l->H / 2)) best = k;
-    int want = l->vis[best].index + items;
+    // (from where the last one still goes, not from what it passes: a quick turn went too far)
+    sl_step_to(l, (fig_spring_moving(&l->nudge) && l->nudge_at ? l->nudge_at - 1 : l->vis[best].index) + items);
+}
+
+/// How far item i's middle is below the glass's; measured when it's laid out, else added up.
+static float sl_off(const scaling_list_t *l, int i)
+{
+    const sl_frame_t *last = &l->vis[i < l->vis[0].index ? 0 : l->nvis - 1];
+    for (int k = 0; k < l->nvis; k++) if (l->vis[k].index == i) return l->vis[k].y + l->vis[k].h / 2 - l->H / 2;
+    float d = last->y + last->h / 2 - l->H / 2;
+    const int way = i > last->index ? 1 : -1;
+    for (int k = last->index; k != i; k += way) d += way * ((l->height(l->ctx, k) + l->height(l->ctx, k + way)) / 2 + l->spacing);
+    return d;
+}
+
+void sl_step_to(scaling_list_t *l, int want)
+{
+    sl_layout(l);
+    if (!l->nvis) return;
     if (want < 0) want = 0;
     if (want >= l->count) want = l->count - 1;
-    float d = 0;
-    bool found = false;
-    for (int k = 0; k < l->nvis; k++)
-        if (l->vis[k].index == want) { d = l->vis[k].y + l->vis[k].h / 2 - l->H / 2; found = true; }
-    if (!found) d = (want - l->vis[best].index) * (l->height(l->ctx, want) + l->spacing);
-    // the distance still to go plus this: the content moves up by d
-    float left = l->nudge.target - l->nudge.value;
     l->nudge.value = 0; l->nudged = 0;
-    l->nudge.target = left - d;
+    l->nudge.target = -sl_off(l, want);                    // (the content moves up by it)
     l->nudge.resting = false;
+    l->nudge_at = want + 1;
     l->fling.on = false;
 }
 
@@ -259,6 +290,8 @@ bool sl_step(scaling_list_t *l, float dt)
 {
     l->t += dt;
     if (fig_spring_moving(&l->nudge)) {
+        sl_layout(l);                                      // (items grow toward the middle: the way there is measured again)
+        if (l->nudge_at > 0 && l->nudge_at <= l->count && l->nvis) l->nudge.target = l->nudge.value - sl_off(l, l->nudge_at - 1);
         fig_spring_step(&l->nudge, dt);
         float d = l->nudge.value - l->nudged;
         l->nudged = l->nudge.value;

@@ -29,6 +29,8 @@ static const tile_t TILES[] = {
 #define NTILES (int)(sizeof TILES / sizeof TILES[0])
 static fig_spring_t tileR[NTILES];
 static int tilePressed = -1;
+extern int fig__bright_least(void), fig__bright_step(void);      // settings_app.c: 1…8, and 0 (Auto) with a light sensor
+extern void fig__bright_step_set(int b, bool done);
 static bool batPressed;
 
 static void tile_box(int i, float *x, float *y) { *x = 47 + (i % 3) * 128; *y = 128 + (i / 3) * 100; }
@@ -92,13 +94,15 @@ static void qs_draw(const fig_xf_t *f, float a)
         fig_rrect(f, x, y, 116, 88, tileR[i].value, on ? th->primary : th->surfaceContainer, a);
         if (i == 1 && quiet()) fig_pill_level(f, a, x, y, 116, 88, tileR[i].value, fig__leds_strength() / 3.0f, th->surfaceContainerHigh);
         else if (i == 1) fig_pill_level(f, a, x, y, 116, 88, tileR[i].value, fig_volume() / 10.0f, th->surfaceContainerHigh);       // the level behind its icon
-        if (i == 2) fig_pill_level(f, a, x, y, 116, 88, tileR[i].value, fig_brightness() / 8.0f, th->surfaceContainerHigh);
+        if (i == 2) fig_pill_level(f, a, x, y, 116, 88, tileR[i].value, fig__bright_step() / 8.0f, th->surfaceContainerHigh);
         if (tilePressed == i) fig_rrect(f, x, y, 116, 88, tileR[i].value, on ? th->onPrimary : th->onSurface, a * FIG_STATE_PRESSED);
         int ic = TILES[i].icon;
         float ka = i == 0 && !board_phone_link() ? FIG_STATE_DISABLED : 1;   // no phone to ring
         if (quiet() && i == 1) ic = FIG_ICON_LIGHTBULB;
         if (quiet() && i == 3) ic = FIG_ICON_LOCK;
-        fig_icon(f, ic, x + 58, y + 44, 44, on ? th->onPrimary : th->onSurface, a * ka);
+        const bool autoB = i == 2 && !fig__bright_step();
+        fig_icon(f, ic, x + 58, y + (autoB ? 34 : 44), autoB ? 36 : 44, on ? th->onPrimary : th->onSurface, a * ka);
+        if (autoB) { fig_text_style_t as = fig_text_scaled(&FIG_TYPE_BODY_SMALL, 0.8f); fig_text_mid(&as, "Auto", f, x + 58, y + 67, th->onSurfaceVariant, a); }
     }
     const char *line = board_phone_link() ? "Phone connected" : "Phone not connected";
     fig_text_style_t lst = fig_text_scaled(&FIG_TYPE_BODY_SMALL, 0.8f);
@@ -169,11 +173,12 @@ static bool qs_drag(int phase, int axis, float dx, float dy, float v)
 // the knob over quick settings: the screen's brightness, one step a detent (the gauge on the lights shows it)
 static bool qs_rotary(int d)
 {
-    int b = fig_brightness() + fig_rotary_for(d, 8);
-    b = b < 1 ? 1 : b > 8 ? 8 : b;                       // (a fast turn's steps stop at the end)
-    if (b == fig_brightness()) return false;
-    fig_brightness_set(b);
-    fig_rotary_level((b - 1) / 7.0f);
+    const int was = fig__bright_step(), lo = fig__bright_least();       // (0: Auto, under the least)
+    int b = was + fig_rotary_for(d, 8);
+    b = b < lo ? lo : b > 8 ? 8 : b;                     // (a fast turn's steps stop at the end)
+    if (b == was) return false;
+    fig__bright_step_set(b, true);
+    fig_rotary_level(b ? (b - 1) / 7.0f : 0);
     { extern void fig__leds_tint(uint32_t rgb); fig__leds_tint(0xFFFFFF); }   // brightness: white
     return true;
 }

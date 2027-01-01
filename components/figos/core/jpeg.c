@@ -87,6 +87,10 @@ static void idct(const int16_t *c, uint8_t *out)
     int in[64], m[64], o[8];
     for (int i = 0; i < 64; i++) in[i] = c[i];
     for (int x = 0; x < 8; x++) {
+        if (!(in[x + 8] | in[x + 16] | in[x + 24] | in[x + 32] | in[x + 40] | in[x + 48] | in[x + 56])) {   // (most: the same, without the sums)
+            for (int y = 0; y < 8; y++) m[y * 8 + x] = in[x] * 4 < -16383 ? -16383 : in[x] * 4 > 16383 ? 16383 : in[x] * 4;
+            continue;
+        }
         idct1(in + x, 8, o);
         for (int y = 0; y < 8; y++) { int v = (o[y] + 512) >> 10; m[y * 8 + x] = v < -16383 ? -16383 : v > 16383 ? 16383 : v; }
     }

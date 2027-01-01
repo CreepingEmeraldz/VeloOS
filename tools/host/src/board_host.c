@@ -1,6 +1,7 @@
 // The board, Wi-Fi, audio, settings and console as the host harness plays them: the panel is a buffer the firmware's
 // own RGB565 bands land in; touch, buttons and motion come from the scenario (host.c). An app's own services (its own
 // network client) are played by its host extension (host_ext.h).
+#include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "logring.h"
 #include <stdlib.h>
@@ -11,6 +12,7 @@
 
 #include "audio.h"
 #include "board.h"
+#include "fig_hw.h"
 #include "console.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
@@ -106,6 +108,12 @@ int board_nand_clean_legacy(uint32_t *freed_kb)
     return 3;
 }
 
+void host_text_line(void)            // (the console's `heap`)
+{
+    text_stats_t ts = { 0 };
+    text_stats(&ts);
+    printf("heap: %d glyphs, %zu KB of them in the newer half, %lu flips, %d layers of %zu KB\n", ts.glyphs, ts.glyph_arena_used / 1024, (unsigned long)ts.glyph_flips, ts.layers, ts.layer_bytes / 1024);
+}
 bool board_mem_stats(board_mem_stats_t *out)
 {
     if (!out) return false;
@@ -125,6 +133,7 @@ bool board_mem_stats(board_mem_stats_t *out)
 // the area it was given: every frame's buffer must then be the whole picture. A pixel that changed outside the area is an
 // error too: a board that takes only the area would miss it. Its LCDC cuts each channel to the panel's bits, no dither.
 bool host_whole;
+static bool host_moved;                          // the panel shows a transition: the next frame is all new
 bool board_lcd_frame(const uint8_t *f, int x0, int y0, int x1, int y1)
 {
     if (!host_whole) return false;
@@ -133,15 +142,152 @@ bool board_lcd_frame(const uint8_t *f, int x0, int y0, int x1, int y1)
         const uint8_t *p = f + y * FIG_W * 3;
         for (int x = 0; x < FIG_W; x++, p += 3) {
             uint16_t v = (uint16_t)(p[0] >> 3 << 11 | p[1] >> 2 << 5 | p[2] >> 3);
-            if (v != host_panel[y * FIG_W + x] && (x < x0 || x >= x1 || y < y0 || y >= y1)) bad++;
+            if (!host_moved && v != host_panel[y * FIG_W + x] && (x < x0 || x >= x1 || y < y0 || y >= y1)) bad++;
             host_panel[y * FIG_W + x] = v;
         }
     }
+    if (host_moved && (x0 | y0 || x1 < FIG_W || y1 < FIG_H)) ESP_LOGE("host", "a part of a frame after a transition the board showed");
+    host_moved = false;
     if (bad) ESP_LOGE("host", "%d px changed outside the area sent (%d,%d %d,%d)", bad, x0, y0, x1, y1);
     host_sent(0, 0, FIG_W, FIG_H);
     host_panel_bands++;
     host_panel_px += (x1 - x0) * (y1 - y0);
     return true;
+}
+
+// --moves: and it moves a transition's two pictures by itself, as the watch's composer does (boards/wp2/firmware/motion.rs
+// has the maths; this is its picture in software, a pixel at a time).
+bool host_moves;
+bool board_moves(void) { return host_moves; }
+bool board_diag(char *out, int n)        // as long as the watch's own (boards/wp2/board.c), the same each time
+{
+    if (!host_moves) return false;
+    snprintf(out, n, "list 20 ms, 45 at worst, draw 13 send 3. CPU 187 MHz, loop 16, copy 41. Restart 3/0. Stock memory 1510 KB, lowest 1077. "
+             "DE:on c3701 i1/12 t1/40 b88, 7+5 px. Moves 35.6 fps, gap 365 ms, 0 kept. Rows 412/68. Heap 424 KB, stack 9120. Frames lost 0/0, palms 1/0. "
+             "Touches 12/8 14/10 9/6. No crash kept");
+    return true;
+}
+static const uint8_t *px888(const uint8_t *f, int x, int y)
+{
+    static const uint8_t black[3];
+    return x < 0 || y < 0 || x >= FIG_W || y >= FIG_H ? black : f + (y * FIG_W + x) * 3;
+}
+/// A list's row from its picture, as the watch's Display Engine scales it (here: the nearest pixel).
+typedef struct { uint8_t *px; int pitch, w, h; const uint16_t *src; int spitch, sw, sh, alpha; } pic_t;
+static pic_t pics[40];
+static int npics;
+static void put_picture(uint8_t *px, int pitch, int w, int h, const uint16_t *src, int spitch, int sw, int sh, int alpha)
+{
+    const uint32_t back = fig__picture_back(alpha);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        const uint16_t c = src[(y * 2 + 1) * sh / (h * 2) * spitch + (x * 2 + 1) * sw / (w * 2)];
+        const uint8_t v[3] = { (uint8_t)((c >> 11) * 33 >> 2), (uint8_t)((c >> 5 & 63) * 65 >> 4), (uint8_t)((c & 31) * 33 >> 2) };
+        uint8_t *p = px + y * pitch + x * 3;
+        for (int k = 0; k < 3; k++) p[k] = (uint8_t)((v[k] * alpha + (int)(back >> (16 - 8 * k) & 255) * (255 - alpha)) / 255);
+    }
+}
+// (put down late, as the watch's engine does: what is drawn on the frame too soon is under them, and a picture changed too soon shows)
+bool board_picture(uint8_t *px, int pitch, int w, int h, const uint16_t *src, int spitch, int sw, int sh, int alpha, bool fresh)
+{
+    (void)fresh;
+    if (!host_moves || npics == 40) return false;
+    pics[npics++] = (pic_t){ px, pitch, w, h, src, spitch, sw, sh, alpha };
+    return true;
+}
+bool board_pictures_done(void)
+{
+    for (int i = 0; i < npics; i++) { const pic_t *p = &pics[i]; put_picture(p->px, p->pitch, p->w, p->h, p->src, p->spitch, p->sw, p->sh, p->alpha); }
+    npics = 0;
+    return true;
+}
+bool board_pictures_room(void) { static int n; return !npics || ++n % 3 == 0; }
+// (what the watch's shell counts of the composer's frames, surface.rs: here a frame is a call; no moving list)
+uint32_t host_motion[2][4];
+bool board_motion_stats(bool clear, uint32_t out[2][4])
+{
+    if (!host_moves) return false;
+    memcpy(out, host_motion, sizeof host_motion);
+    if (clear) memset(host_motion, 0, sizeof host_motion);
+    return true;
+}
+void board_move(uint8_t *top, uint8_t *under, board_move_t how, float out, float speed, const float from[3])
+{
+    (void)speed;
+    static int64_t last;
+    const int64_t at = esp_timer_get_time();
+    const uint32_t gap = (uint32_t)((at - last) / 1000);
+    if (!host_moved) host_motion[0][3]++;
+    else { host_motion[0][1] += gap; if (gap > host_motion[0][2]) host_motion[0][2] = gap; }
+    host_motion[0][0]++;
+    last = at;
+    host_moved = true;
+    const float C = FIG_W / 2.0f, o = 1 - out;
+    if (how == BOARD_MOVE_UP || how == BOARD_MOVE_BLIND) {
+        const bool blind = how == BOARD_MOVE_BLIND;
+        const int deep = blind ? ((int)from[0] + 1) & ~1 : FIG_H, up = (int)(deep * out) & ~1;
+        const float dark = (blind ? 0.65f : 0.5f) * o;
+        for (int y = 0; y < FIG_H; y++) for (int x = 0; x < FIG_W; x++) {
+            const bool on = y + up < deep;
+            const uint8_t *u = px888(under, x, y);
+            const uint8_t *t = px888(top, x, y + up);
+            int v[3];
+            for (int i = 0; i < 3; i++) v[i] = on ? t[i] : (int)(u[i] * (1 - dark));
+            host_panel[y * FIG_W + x] = (uint16_t)(v[0] >> 3 << 11 | v[1] >> 2 << 5 | v[2] >> 3);
+        }
+        return;
+    }
+    if (how == BOARD_MOVE_SIDE) {
+        const int at = (int)(FIG_W * out) & ~1;
+        for (int y = 0; y < FIG_H; y++) for (int x = 0; x < FIG_W; x++) {
+            const uint8_t *p = x >= at ? px888(top, x - at, y) : px888(under, x - at + FIG_W, y);
+            host_panel[y * FIG_W + x] = (uint16_t)(p[0] >> 3 << 11 | p[1] >> 2 << 5 | p[2] >> 3);
+        }
+        return;
+    }
+    float k = 1 - 0.2f * out, cx = C, cy = C, alpha = 1, dark = 0;
+    if (how == BOARD_MOVE_PAGE) {
+        cx += FIG_W * 1.15f * out;
+        if (out < 0.75f) alpha = out <= 0.5f ? 1.0f : (0.75f - out) * 4.0f;
+        else { alpha = 0; dark = (1.0f - out) * 4.0f; }
+    } else if (how == BOARD_MOVE_GROW) {
+        const float s = fmaxf(from[2] / C, 0.1f), g = fmaxf((o - 0.2f) / 0.8f, 0);
+        k = s + (1 - s) * g; cx = from[0] + (C - from[0]) * g; cy = from[1] + (C - from[1]) * g;
+        if (out <= 0.8f) alpha = 1.0f;
+        else { alpha = 0; dark = o * 5.0f; }
+    } else if (how == BOARD_MOVE_HOME) {
+        k = 1 - 0.3f * out;
+        if (out < 0.75f) alpha = out <= 0.25f ? 1.0f : (0.75f - out) * 2.0f;
+        else { alpha = 0; dark = (1.0f - out) * 4.0f; }
+    } else if (how == BOARD_MOVE_DRAWER) {
+        k = 1 - 0.42f * out;
+        if (out < 0.8f) alpha = out <= 0.15f ? 1.0f : (0.8f - out) / 0.65f;
+        else { alpha = 0; dark = (1.0f - out) * 5.0f; }
+    } else if (how == BOARD_MOVE_DOWN) {
+        cy += FIG_H * out; k = 1 - 0.12f * out;
+        if (out < 0.75f) alpha = out <= 0.5f ? 1.0f : (0.75f - out) * 4.0f;
+        else { alpha = 0; dark = (1.0f - out) * 4.0f; }
+    } else {
+        cx += FIG_W * out;
+        if (out < 0.75f) alpha = out <= 0.5f ? 1.0f : (0.75f - out) * 4.0f;
+        else { alpha = 0; dark = (1.0f - out) * 4.0f; }
+    }
+    if (dark > 1.0f) dark = 1.0f; else if (dark < 0.0f) dark = 0.0f;
+    for (int y = 0; y < FIG_H; y++) for (int x = 0; x < FIG_W; x++) {
+        int v[3] = { 0, 0, 0 };
+        if (alpha > 0) {
+            const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
+            const float b0 = (float)(y / 68 * 68), b1 = fminf(b0 + 68, FIG_H), far = cy < b0 ? b0 - cy : cy > b1 ? cy - b1 : 0, R = C * k;
+            const bool on = fabsf(dy) < R && far < R && dx * dx < R * R - far * far;
+            if (on) {
+                const uint8_t *t = px888(top, (int)floorf(C + dx / k), (int)floorf(C + dy / k));
+                for (int i = 0; i < 3; i++) v[i] = (int)(t[i] * alpha);
+            }
+        } else {
+            const uint8_t *u = px888(under, x, y);
+            for (int i = 0; i < 3; i++) v[i] = (int)(u[i] * (1 - dark));
+        }
+        host_panel[y * FIG_W + x] = (uint16_t)(v[0] >> 3 << 11 | v[1] >> 2 << 5 | v[2] >> 3);
+    }
 }
 
 esp_err_t esp_lcd_panel_io_tx_param(esp_lcd_panel_io_handle_t io, int cmd, const void *param, size_t size)
@@ -166,6 +312,13 @@ int board_aod_get(void) { return (int)host_aod; }
 int board_aod_set(uint8_t mode) { host_aod = mode % 3u; printf("@AOD mode=%u\n", (unsigned)host_aod); return (int)host_aod; }
 int board_autobright_get(void) { return host_autobright ? 1 : 0; }
 int board_autobright_set(bool on) { host_autobright = on; printf("@AB on=%d\n", host_autobright ? 1 : 0); return host_autobright ? 1 : 0; }
+static int host_gestures = 1;                                                  // (as a watch whose own system left them on)
+int board_gestures(int set)
+{
+    if (!fig_has(FIG_HW_VIBRATE)) return -1;
+    if (set >= 0) { host_gestures = set; printf("@GESTURES on=%d\n", set); }
+    return host_gestures;
+}
 bool host_ambient;                                                             // the scenario's `ambient on`: an always-on display
 bool board_ambient(void) { return host_ambient; }
 int board_lock_look(void) { return host_aod ? 2 : 0; }    // (`console aod 1|2`, or Settings: as boards/wp2, the always-on face at the lock)
@@ -215,6 +368,10 @@ int host_led_n;
 #endif
 uint8_t host_leds[3 * 16];
 uint32_t board_caps(void) { return host_caps; }
+// (no refreshes to count: the watch's loop, built here too, goes by its timer)
+uint32_t board_te_count(int64_t *t_rise) { if (t_rise) *t_rise = 0; return 0; }
+bool board_te_wait(int waiter, uint32_t n, int timeout_ms) { (void)waiter; (void)n; (void)timeout_ms; return false; }
+int board_te_period_us(void) { return 0; }
 const char *board_name(void) { return host_caps & BOARD_CAP_KNOB ? "Elecrow CrowPanel 1.28\" Rotary Display" : "Waveshare ESP32-S3 Touch AMOLED 1.75\""; }
 int board_knob_take(void) { int n = host_in.knob; host_in.knob = 0; return n; }
 bool board_knob_pressed(void) { return host_in.knob_down; }

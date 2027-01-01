@@ -1,0 +1,35 @@
+# an app held in the launcher: its menu; a group made, opened, renamed, emptied; an app taken off the watch
+set launcher grid
+wait 1
+press bottom
+wait 1.5
+shot grid
+hold 233 180 0.8
+wait 1
+expect screen app menu
+expect text Open
+expect text Add to group
+expect text About
+shot menu
+tap 233 290
+wait 0.8
+expect text New group
+expect text Games
+shot names
+tap 233 200
+wait 0.5
+shot said
+wait 5
+expect screen apps
+shot grid-group
+hold 363 180 0.8
+wait 1
+expect screen app menu
+tap 233 290
+wait 0.8
+expect text Add to
+shot add-to
+tap 233 200
+wait 5.5
+expect screen apps
+shot grid-two

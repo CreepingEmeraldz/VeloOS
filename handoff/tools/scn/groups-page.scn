@@ -1,0 +1,57 @@
+# a group's page: opened, an app held in it, taken out, renamed, ungrouped; the list view has the group too
+set launcher grid
+wait 1
+press bottom
+wait 1.5
+hold 233 180 0.8
+wait 1
+tap 233 290
+wait 0.8
+tap 233 200
+wait 5.5
+hold 363 180 0.8
+wait 1
+tap 233 290
+wait 0.8
+tap 233 200
+wait 5.5
+tap 233 233
+wait 1
+expect screen group
+expect text Favourites
+shot page
+tap 168 210
+wait 1
+expect screen heart
+swipe back
+wait 1
+expect screen group
+hold 168 210 0.8
+wait 1
+expect screen app menu
+expect text Remove from group
+tap 233 290
+wait 5.5
+expect screen group
+shot page-one
+drag 233 380 233 150 0.2
+wait 1.5
+shot page-end
+home
+wait 0.5
+set launcher list
+press bottom
+wait 1
+expect text Favourites
+shot list
+hold 233 160 0.8
+wait 1
+shot list-held
+expect screen app menu
+home
+wait 0.5
+set launcher grid
+press bottom
+wait 1
+tap 363 180
+wait 1

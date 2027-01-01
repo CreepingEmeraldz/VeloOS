@@ -1,4 +1,4 @@
-// Builds figOS with its Watch Pro 2 board layer (boards/wp2) into libfigos.a with arm-none-eabi-gcc and links it with newlib.
+// Builds figOS with its Watch Pro 2 board layer (boards/wp2) into libfigos.a and libwp2board.a with arm-none-eabi-gcc and links it with newlib.
 use std::{collections::HashMap, env, path::{Path, PathBuf}, process::Command};
 
 // where ../build puts target/figos-fonts.bin (pack.py FONTS_AT): NOR after app.bin and
@@ -27,6 +27,7 @@ fn main() {
     println!("cargo:rustc-link-search={}", here.display());
     // as link-lib, not link-arg: rustc puts these before compiler_builtins, whose libm (sqrtf, powf, …) is built
     // with movw/movt that the loader cannot relocate; newlib's wins (lld takes the first archive that defines a symbol)
+    println!("cargo:rustc-link-lib=static:+whole-archive=wp2board"); // all of it, over the OS's weak defaults (../../Makefile PLATFORM_OBJS)
     for l in ["figos", "m", "c", "gcc"] {
         println!("cargo:rustc-link-lib=static={l}");
     }

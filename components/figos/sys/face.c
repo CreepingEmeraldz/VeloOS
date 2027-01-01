@@ -32,6 +32,7 @@
 #include "fig_dialog.h"
 #include "fig_clock.h"
 #include "recovery.h"
+#include "fig_wasm.h"
 
 extern const fig_screen_t FIG_SCREEN_FACE;
 
@@ -233,10 +234,10 @@ static const face_t FACES[NFACES] = {
         { "b", "Bottom", SH_CIRCLE, 233, 336, 80, { RV, ST, SI }, { "sys.battery" } } } },
 };
 /// A face's styles: how it is laid out or drawn, the first its own (the editor's first page; settings "fsty.CODE").
-#define NSTY 4
+#define NSTY 5
 static const char *const STYLES[NFACES][NSTY] = {
     { "Classic", "Minute ring", "Accent" }, { "Stacked", "Two tone", "Minute ring" }, { "Classic" },
-    { "Card", "Capsule", "Outline" }, { "Center", "Top", "Bottom" }, { "Lines", "Numbers", "Dots", "Bare" },
+    { "Card", "Capsule", "Outline" }, { "Center", "Top", "Bottom" }, { "Lines", "Numbers", "Dots", "Bare", "Picture" },
 };
 static int style_of(int fi);
 /// A slot of one of the OS's faces where its style has it: Minimal with its time low has its slot over it.
@@ -449,6 +450,15 @@ static bool app_draws(const fig_app_t *ap, bool aod, const fig_xf_t *f, float a)
     return ok;
 }
 static bool app_face(const fig_app_t *ap, const fig_xf_t *f, float a) { return app_draws(ap, false, f, a); }
+/// The same small, inside its round glass (the picker).
+static bool app_face_small(const fig_app_t *ap, const fig_xf_t *g, float a)
+{
+    shape_clip((int)FIG_X(g, 0), (int)FIG_Y(g, 0), (int)FIG_X(g, FIG_REF_W) + 1, (int)FIG_Y(g, FIG_REF_H) + 1);
+    shape_clip_round(true);
+    bool ok = app_face(ap, g, a);
+    shape_clip_reset();
+    return ok;
+}
 static const char *entry_name(int e) { return e == E_ADD ? "More faces" : e < NFACES ? FACES[e].name : fig_app_at(e - NFACES)->name; }
 
 // ===== slots: who fills each (settings fc.<face>.<slot>; "none": Nothing), and their data =====
@@ -1057,6 +1067,133 @@ static bool choose(int pg, int i)              // false: past an end
     fig_sfx(FIG_SFX_CLICK);
     return true;
 }
+// ===== the picker's pictures of the faces apps draw =====
+// Paging the picker runs no app: an installed face holds some 86 KB while it's loaded, and with many of them the last found
+// no memory (and the one then chosen neither). Each face is drawn once instead, as the picker rests on or near it, its app
+// loaded for that alone, and kept as runs of one colour at the picker's size. The time in it is that moment's. The face that
+// shows is loaded anyway and stays live.
+#define PIC_K 0.6f                 // the picker's faces, of the glass
+typedef struct {
+    const fig_app_t *app;          // NULL: free (unless fi > 0: built-in face fi - 1)
+    uint32_t *px;                  // where each of its 2r rows starts in px, then the runs: length << 24 | 0xRRGGBB
+    int r;                         // panel px
+    uint32_t ver;                  // for the frame's hash
+    double retry;                  // it couldn't be made: the next try
+    int16_t fi;                    // built-in face index + 1 (0: none)
+    bool edit;                     // it has slots or palettes
+    bool live;                     // no memory to make it in: drawn live while it stands in the middle
+} pic_t;
+static pic_t *PC;                  // [MAXOFFER], PSRAM
+
+static pic_t *pic_of(const fig_app_t *app) { for (int i = 0; PC && app && i < MAXOFFER; i++) if (PC[i].app == app) return &PC[i]; return NULL; }
+#ifdef FIG_FRAME_HZ
+static pic_t *pic_of_builtin(int fi) { for (int i = 0; PC && fi >= 0 && fi < NFACES && i < MAXOFFER; i++) if (!PC[i].app && PC[i].fi == fi + 1) return &PC[i]; return NULL; }
+#endif
+static pic_t *pic_id(const char *id) { for (int i = 0; PC && i < MAXOFFER; i++) if (PC[i].app && !strcmp(PC[i].app->id, id)) return &PC[i]; return NULL; }
+static void pic_drop(pic_t *p) { if (p) { heap_caps_free(p->px); *p = (pic_t){ 0 }; } }
+void fig__face_picture_drop(const fig_app_t *app) { pic_drop(pic_of(app)); }
+void fig__face_pictures_free(void) { for (int i = 0; PC && M.mode == 0 && i < MAXOFFER; i++) pic_drop(&PC[i]); }
+
+/// The middle 2r × 2r px of a frame as runs (NULL: no memory).
+static uint32_t *pic_pack(const uint8_t *fb, int r)
+{
+    uint32_t *out = NULL;
+    for (;;) {                                                   // counted, then written
+        uint32_t n = 2 * r;
+        for (int y = 0; y < 2 * r; y++) {
+            const uint8_t *p = fb + ((FIG_H / 2 - r + y) * FIG_W + FIG_W / 2 - r) * 3;
+            if (out) out[y] = n;
+            for (int x = 0, len; x < 2 * r; x += len, p += len * 3, n++) {
+                for (len = 1; len < 255 && x + len < 2 * r && !memcmp(p, p + len * 3, 3); len++) { }
+                if (out) out[n] = (uint32_t)len << 24 | p[0] << 16 | p[1] << 8 | p[2];
+            }
+        }
+        if (out || !(out = heap_caps_malloc(n * sizeof *out, MALLOC_CAP_SPIRAM))) return out;
+    }
+}
+
+/// Makes an app's picture (never inside a draw: it loads the app, and draws in a frame of its own).
+static void pic_make(const fig_app_t *app)
+{
+    pic_t *p = pic_of(app);
+    for (int i = 0; !p && i < MAXOFFER; i++) if (!PC[i].app && !PC[i].fi) p = &PC[i];
+    if (!p) return;
+    static uint32_t made;
+    *p = (pic_t){ .app = app, .r = (int)ceilf(gfx_px(FIG_REF_C * PIC_K)), .ver = ++made, .retry = fig_now() + 5 };
+    const void *b = fig__blame_push(app);
+    if (fig__wasm_face_load(app, false)) {
+        const fig_xf_t f = { PIC_K, 0, 0 };
+        for (int k = 0; k < 2; k++) {
+            if (!gfx_snap_begin()) { p->live = true; p->retry += 25; break; }
+            const uint8_t *px = gfx_rgb();
+            bool ok = app_face_small(app, &f, 1);
+            gfx_snap_end();
+            if (ok && dirtyAll && k == 0) { refresh(false); continue; }   // its slots, new to the OS: found and asked, then drawn
+            if (ok) p->px = pic_pack(px, p->r);
+            break;
+        }
+        gfx_snap_release();
+        int row = app_row(app);
+        p->edit = row >= 0 && (face_at(row)->n || pal_at(row));
+        fig__wasm_face_rest(app);
+    }
+    fig__blame_pop(b);
+}
+#ifdef FIG_FRAME_HZ
+static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outlineA);
+static void pic_make_builtin(int fi)
+{
+    if (fi < 0 || fi >= NFACES) return;
+    pic_t *p = pic_of_builtin(fi);
+    for (int i = 0; !p && i < MAXOFFER; i++) if (!PC[i].app && !PC[i].fi) p = &PC[i];
+    if (!p) return;
+    static uint32_t bmade = 0x80000000u;
+    *p = (pic_t){ .fi = (int16_t)(fi + 1), .r = (int)ceilf(gfx_px(FIG_REF_C * PIC_K)), .ver = ++bmade, .retry = fig_now() + 5 };
+    if (!gfx_snap_begin()) { p->live = true; p->retry += 25; return; }
+    const uint8_t *px = gfx_rgb();
+    const fig_xf_t f = { PIC_K, 0, 0 };
+    draw_face(fi, &f, 1, false, 0);
+    gfx_snap_end();
+    p->px = pic_pack(px, p->r);
+    gfx_snap_release();
+}
+#endif
+
+/// The picture where f puts the glass, at alpha a over black. false: there is none.
+static bool pic_draw(const pic_t *p, const fig_xf_t *f, float a)
+{
+    if (!p || !p->px) return false;
+    const float s = f->k / PIC_K, R = p->r * s;
+    const int cx = (int)roundf(gfx_px(FIG_X(f, C))), cy = (int)roundf(gfx_px(FIG_Y(f, C))), A = (int)(clamp01(a) * 256 + 0.5f);
+    gfx_op(cx - R, cy - R, cx + R, cy + R);
+    gfx_hash_f(142, (const float[]){ (float)p->ver, (float)cx, (float)cy, s, (float)A }, 5);
+    if (gfx_op_skip()) return true;
+    int x0 = 0, y0 = 0, x1 = FIG_W, y1 = FIG_H, a0, b0, a1, b1;
+    if (gfx__frame_clip_px(&a0, &b0, &a1, &b1)) { x0 = a0; y0 = b0; x1 = a1; y1 = b1; }
+    if (x0 < cx - (int)ceilf(R)) x0 = cx - (int)ceilf(R);
+    if (y0 < cy - (int)ceilf(R)) y0 = cy - (int)ceilf(R);
+    if (x1 > cx + (int)ceilf(R)) x1 = cx + (int)ceilf(R);
+    if (y1 > cy + (int)ceilf(R)) y1 = cy + (int)ceilf(R);
+    if (x0 >= x1 || y0 >= y1) return true;
+    gfx_touch(x0, y0, x1, y1);
+    for (int y = y0; y < y1; y++) {
+        int sy = (int)floorf((y + 0.5f - cy) / s) + p->r;
+        if (sy < 0 || sy >= 2 * p->r) continue;
+        const uint32_t *run = p->px + p->px[sy];
+        for (int sx = 0, x = x0; sx < 2 * p->r && x < x1; run++) {
+            sx += *run >> 24;
+            int e = (int)ceilf(cx + (sx - p->r) * s - 0.5f);
+            if (e > x1) e = x1;
+            if (e <= x) continue;
+            const uint32_t c = *run & 0xFFFFFF;
+            const uint8_t r = (c >> 16) * A >> 8, g = (c >> 8 & 255) * A >> 8, b = (c & 255) * A >> 8;
+            for (uint8_t *q = gfx_rgb() + (y * FIG_W + x) * 3; c && x < e; x++, q += 3) { q[0] = r; q[1] = g; q[2] = b; }
+            x = e;
+        }
+    }
+    return true;
+}
+
 static void pal_save(void)
 {
     for (int row = 0; OP && AF && row < NROWS; row++) {
@@ -1066,10 +1203,18 @@ static void pal_save(void)
             sty_key(k, sizeof k, row);
             snprintf(v, sizeof v, "%d", OP->sty[row]);
             settings_set(k, v);
+#ifdef FIG_FRAME_HZ
+            pic_drop(pic_of_builtin(row));
+#endif
         }
         pal_t *p = row < NFACES ? &OP->p[row] : &AF[row - NFACES].p;
         if (!p->save) continue;
         p->save = false;
+#ifdef FIG_FRAME_HZ
+        if (row < NFACES) pic_drop(pic_of_builtin(row));
+        else
+#endif
+        if (row >= NFACES) pic_drop(pic_id(AF[row - NFACES].id));
         pal_key(k, sizeof k, row);
         snprintf(v, sizeof v, "%d", p->pal);
         settings_set(k, row < NFACES ? PALS[p->pal].name : v);
@@ -1085,10 +1230,22 @@ static void page_to(int i)
     fig_spring_to(&M.pagePos, (float)i);
     fig_spring_to(&M.slotK, n && p[i] == PG_SLOTS ? 1 : 0);
 }
-/// The knob in the editor: the next choice (−1: the page has none, the turn isn't its).
+/// The knob in the picker: the next face, one a detent; in the editor: the next choice (−1: the page has none, the turn isn't its).
 int fig__face_rotary(int d)
 {
     int now;
+    if (M.mode == 1) {
+        int off[MAXOFFER];
+        const int last = offered_add(off) - 1, at = (int)roundf(fig_spring_moving(&M.pos) ? M.pos.target : M.pos.value);
+        int to = at + fig_rotary_for(d, last);
+        to = to < 0 ? 0 : to > last ? last : to;
+        if (M.dragging || M.pulling) return 1;
+        if (to == at) return 0;
+        M.down = false;                     // (a finger resting on it doesn't ask to take it out)
+        fig_spring_to(&M.pos, (float)to);
+        fig_sfx(FIG_SFX_CLICK);
+        return 1;
+    }
     const int pg = page_now(), n = choices(pg, &now);
     return n > 1 ? choose(pg, now + fig_rotary_for(d, n)) : -1;
 }
@@ -1115,6 +1272,7 @@ static float edit_y(void) { return lerpf(-16, 8, clamp01(Mp ? M.slotK.value : 0)
 void fig__face_forget(const fig_app_t *app)
 {
     init();
+    fig__face_picture_drop(app);
     int row = SC ? app_row(app) : -1;
     if (row >= 0) AF[row - NFACES] = (appf_t){ .f = { .code = "", .name = "" } };
     for (int i = 0; i < 3; i++) {
@@ -1414,10 +1572,16 @@ static void draw_face(int fi, const fig_xf_t *f, float a, bool live, float outli
     case F_ANALOG: {
         fig_xf_t g = about(f, tk, C, C);
         float cx = FIG_X(&g, C), cy = FIG_Y(&g, C), k = g.k;
+        if (sty == 4) {                                           // hands over the user's picture (Minimal's)
+            int ww, wh;
+            uint32_t wv;
+            const uint16_t *wp = fig__wall(&ww, &wh, &wv);
+            if (wp) fig__phone_picture(f, a, wp, ww, wh, wv);
+        }
         for (int idx = 0; idx < 12; idx++) {
             float ang = -PI_F / 2.0f + idx * (PI_F / 6.0f);
             bool card = (idx % 3 == 0);
-            if (sty == 3 && !card) continue;
+            if (sty >= 3 && !card) continue;
             if (sty == 1) {                                       // the hours, upright
                 char h[4];
                 snprintf(h, sizeof h, "%d", idx ? idx : 12);
@@ -1700,10 +1864,8 @@ void fig__face_draw(const fig_xf_t *f, float a)
         if (fi >= NFACES) {                                       // an app as the face: its face screen, small
             const fig_app_t *ap = fig_app_at(fi - NFACES);
             if (ap && ap->face_draw) {
-                shape_clip((int)FIG_X(&g, 0), (int)FIG_Y(&g, 0), (int)FIG_X(&g, FIG_REF_W) + 1, (int)FIG_Y(&g, FIG_REF_H) + 1);
-                shape_clip_round(true);
-                bool ok = app_face(ap, &g, a);
-                shape_clip_reset();
+                const pic_t *p = pic_of(ap);                          // the others: pictures
+                bool ok = ((fi == cur || (p && p->live && fabsf(o) < 1)) && app_face_small(ap, &g, a)) || pic_draw(p, &g, a);
                 int r = fi == cur && ek > 0.004f ? app_row(ap) : -1;      // the editor: its slots outlined
                 for (int si = 0; r >= 0 && si < face_at(r)->n; si++) {
                     const slot_t *s = slot_in(r, si);
@@ -1722,6 +1884,9 @@ void fig__face_draw(const fig_xf_t *f, float a)
             }
             continue;
         }
+#ifdef FIG_FRAME_HZ
+        if (M.mode == 1 && ek < 0.004f && (fi != curFace || (ongoing_for(shown_row()) < 0 && !(fi == F_COMPANION && heroId[fi][0]))) && pic_draw(pic_of_builtin(fi), &g, a)) continue;
+#endif
         draw_face(fi, &g, a, fi == curFace, fi == curFace ? ek * clamp01(M.slotK.value) : 0);
     }
     if (M.mode == 1 || z < 0.999f) {                             // the face's name over the picker
@@ -1840,7 +2005,13 @@ void fig__face_step(float dt, bool visible)
     double now = fig_now();
     bool tick = now - M.secT >= 5;
     if (tick) M.secT = now;
-    if (minute != M.lastMin) { M.lastMin = minute; dirtyAll = true; }
+    if (minute != M.lastMin) {
+        M.lastMin = minute;
+        dirtyAll = true;
+#ifdef FIG_FRAME_HZ
+        for (int i = 0; PC && i < MAXOFFER; i++) if (!PC[i].app && PC[i].fi) pic_drop(&PC[i]);
+#endif
+    }
     if (dirtyAll || ndirty) refresh(false);
     // the shown face (and the picker's neighbours) asked again every 5 s: providers that never say they changed (the
     // battery's level) stay current; a slot past its valid_until is asked once more before it shows "--" (Wear asks
@@ -1882,7 +2053,37 @@ void fig__face_step(float dt, bool visible)
     fig_spring_step(&M.zoom, dt);
     if (!M.dragging) fig_spring_step(&M.pos, dt);
     fig_spring_step(&M.editK, dt);
+    if (M.mode == 1 && visible && !M.dragging && !fig_spring_moving(&M.pos) && !fig_spring_moving(&M.zoom)) {   // the nearest face with no picture yet: made, one a frame
+        int off[MAXOFFER], n = offered(off), best = -1;
+        if (!PC) PC = heap_caps_calloc(MAXOFFER, sizeof *PC, MALLOC_CAP_SPIRAM);
+        for (int i = 0; PC && i < n; i++) {
+            if (off[i] < NFACES) {
+#ifdef FIG_FRAME_HZ
+                if (off[i] == curFace && (ongoing_for(shown_row()) >= 0 || (off[i] == F_COMPANION && heroId[off[i]][0]))) continue;
+                const pic_t *p = pic_of_builtin(off[i]);
+                if (p && (p->px || now < p->retry)) continue;
+                if (best < 0 || fabsf(i - M.pos.value) < fabsf(best - M.pos.value)) best = i;
+#endif
+                continue;
+            }
+            const fig_app_t *ap = fig_app_at(off[i] - NFACES);
+            const pic_t *p = pic_of(ap);
+            if (!ap || !ap->face_draw || (p && (p->px || now < p->retry))) continue;
+            if (best < 0 || fabsf(i - M.pos.value) < fabsf(best - M.pos.value)) best = i;
+        }
+        if (best >= 0) {
+#ifdef FIG_FRAME_HZ
+            if (off[best] < NFACES) pic_make_builtin(off[best]);
+            else
+#endif
+            pic_make(fig_app_at(off[best] - NFACES));
+        }
+    }
+#ifdef FIG_FRAME_HZ
+    if (M.mode == 0 && M.zoom.value > 0.999f) fig__face_pictures_free();
+#endif
     fig_spring_step(&M.pagePos, dt); fig_spring_step(&M.slotK, dt);
+    { extern void fig__list_moves(bool on); fig__list_moves(M.waking || M.dragging || M.pulling || fig_spring_moving(&M.pos) || fig_spring_moving(&M.zoom) || fig_spring_moving(&M.editK) || fig_spring_moving(&M.pagePos)); }
     if (M.mode == 1 && !M.pulling && M.upY != 0) { M.upY *= expf(-dt * 18); if (fabsf(M.upY) < 0.5f) M.upY = 0; }
     // long press on the face: the picker
     if (M.down && !M.lpFired && M.mode == 0 && visible && now - M.downT >= 0.5) {
@@ -1900,9 +2101,12 @@ void fig__face_wake(void)
     init();
     if (M.mode != 0 || fig_nav_top() != fig_nav_root() || fig__home_page() != FIG_PAGE_FACE) return;
     M.waking = true; M.wakeT = 0;
+    fig__wall_play();                  // (a picture that moves: twice, then it rests)
     memset(M.wkOn, 0, sizeof M.wkOn);
 }
 
+/// Something at the face's rim takes a tap (the chip at 6 o'clock).
+bool fig__face_chip(void) { return Mp && ongoing_for(shown_row()) >= 0; }
 bool fig__face_editing(void) { return Mp && M.mode != 0; }
 
 static const fig_app_t *faceApp;
@@ -1984,8 +2188,10 @@ const char *fig__face_edge(int *icon, bool *tonal)
     int off[MAXOFFER], n = offered(off), i = (int)roundf(M.pos.value);
     if (i < 0 || i >= n) return NULL;
     if (off[i] >= NFACES) {                                        // an app's face: when it has slots or palettes
-        int r = app_row(fig_app_at(off[i] - NFACES));
-        if (r < 0 || (!face_at(r)->n && !pal_at(r))) return NULL;
+        const fig_app_t *ap = fig_app_at(off[i] - NFACES);
+        const pic_t *p = pic_of(ap);
+        int r = app_row(ap);
+        if (!(p && p->edit) && (r < 0 || (!face_at(r)->n && !pal_at(r)))) return NULL;
     }
     *icon = FIG_ICON_EDIT; *tonal = true;
     return "Edit";
@@ -2162,6 +2368,9 @@ bool fig__face_drag(int phase, int axis, float dx, float dy, float v)
 void fig__face_reload(void)
 {
     pal_save();
+    for (int i = 0; PC && i < MAXOFFER; i++) {
+        if (M.mode != 2 || (PC[i].app && PC[i].app == drawn_face()) || (!PC[i].app && PC[i].fi == curFace + 1)) pic_drop(&PC[i]);
+    }
     for (int i = 0; AF && i < NAPPF; i++) AF[i].p.pal = -1;
     for (int i = 0; OP && i < NFACES; i++) { OP->p[i].pal = -1; OP->sty[i] = -1; }
     asgVer = (uint32_t)-1; dirtyAll = true; heroVer++;
@@ -2419,6 +2628,7 @@ void fig_face_app_set(const fig_app_t *app, bool on)
     if (on && !can_be_face(app)) return;
     if (!on && app && faceApp != app) return;                    // it wasn't the face
     faceApp = on ? app : NULL;
+    if (on && app->face_draw) fig__wasm_face_load(app, true);    // now, outside a draw: the picker's others make room for it
     faceLent = false;
     settings_set("face.app", on ? app->id : "");
     nav_set_root(root_for(faceApp));

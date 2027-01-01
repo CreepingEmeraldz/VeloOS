@@ -41,6 +41,17 @@ GOAL_POPUPS, MSGBOX_POPUP = (0x100C9C20, 0x100C9C4A, 0x100C9C78, 0x100C9CAA), 0x
 # the battery's low-level events in the launcher's message handler: event 5 opens POWER_SAVING (msgbox 0xFE), event 6
 # LOW_POWER (0xFD, "less than 20 %"), each with `bl 0x101B9EEE`; without the call the stock shows nothing over figOS
 BATTERY_POPUPS = (0x1005E2CE, 0x1005E2EC)
+# the charging popup (msgbox 262): opened when the launcher comes up on the charger, at every wake on it, and when it
+# goes on; figOS draws its own (components/figos/sys/charge.c)
+CHARGE_POPUPS = (0x1005DEF8, 0x1005E1FC, 0x1005E310)
+# figOS's transitions (stub/src/fx.rs): the view manager's one post to the composer, and the display engine driver's
+# compose, a word of its API
+POST_CALL, STOCK_POST = 0x1018D0BE, 0x1010184C
+DE_COMPOSE, STOCK_DE_COMPOSE = 0x101F6DC0, 0x2FFB35BD
+# the image (its zeroed statics are in it) lives in the heap the stock shares: about 5.6 MiB free without figOS (a watch's
+# reports), of which figOS's arena wants 2944 KiB and the stock's floor 1072. 0x10036 was 2.6 MiB: the stub found no room
+# and showed the stock clock
+IMAGE_MAX = 1536 * 1024
 # the stub's version Companion reads (wp2-core layout.rs STUB_VERSION): the OTA's version code by default
 STUB_VERSION = int(re.search(r"pub const STUB_VERSION: u32 = (\d+);",
                              (HERE / "cmf-watch-sdk/fw/wp2-core/src/layout.rs").read_text())[1])
@@ -54,6 +65,9 @@ def main() -> None:
     args = ap.parse_args()
     elf = (HERE / "shell/target" / ELF / "figos-shell").read_bytes()
     image = (OUT / "figos.bin").read_bytes()
+    if len(image) > IMAGE_MAX:
+        raise SystemExit(f"the image is {len(image)} bytes, at most {IMAGE_MAX} start on the watch: look for a big static "
+                         "(llvm-nm --print-size --size-sort shell/target/thumbv7em-none-eabi/release/figos-shell)")
     relocs = package.relocations(elf)
     shell = package.pack(image, name="figOS", version=2, kind=package.KIND_SHELL,
                          entry=package.check_elf(image, elf), relocs=relocs, abi_minor=0)
@@ -67,12 +81,15 @@ def main() -> None:
                          res_e_version=firmware.res_e_version(res_e))
     app = bytearray(app)
     firmware.put(app, PAIRED_CLOSE_CLOCK, firmware.thumb_bl(PAIRED_CLOSE_CLOCK, CLOCK_ENTER), firmware.NOP_W)
-    for at in GOAL_POPUPS + BATTERY_POPUPS:
+    for at in GOAL_POPUPS + BATTERY_POPUPS + CHARGE_POPUPS:
         firmware.put(app, at, firmware.thumb_bl(at, MSGBOX_POPUP), firmware.NOP_W)
-    hook, = struct.unpack_from("<I", stub, firmware.STUB_HEADER_V11.size)
-    if not hook & 1 or not 0 <= hook - firmware.APP_VBASE - firmware.STUB_OFFSET < len(stub):
-        raise ValueError("bad figOS stub header: message")
-    firmware.put(app, MESSAGE_CALL, firmware.thumb_bl(MESSAGE_CALL, MESSAGE_STORE), firmware.thumb_bl(MESSAGE_CALL, hook & ~1))
+    hooks = struct.unpack_from("<3I", stub, firmware.STUB_HEADER_V11.size)
+    if any(not h & 1 or not 0 <= h - firmware.APP_VBASE - firmware.STUB_OFFSET < len(stub) for h in hooks):
+        raise ValueError("bad figOS stub header: message, post, de")
+    message, post, de = hooks
+    for at, old, new in ((MESSAGE_CALL, MESSAGE_STORE, message), (POST_CALL, STOCK_POST, post)):
+        firmware.put(app, at, firmware.thumb_bl(at, old), firmware.thumb_bl(at, new & ~1))
+    firmware.put(app, DE_COMPOSE, struct.pack("<I", STOCK_DE_COMPOSE), struct.pack("<I", de))
     for at, old, new in NO_TITLE:
         firmware.put(app, at, bytes.fromhex(old), bytes.fromhex(new))
     # the bundle ids the notification parser knows: some places given to other apps (../phone_apps.py BUNDLES)

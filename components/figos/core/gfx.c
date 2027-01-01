@@ -36,6 +36,8 @@ static int cur;                          // the frame being drawn
 static bool board_frames;               // (set by the first send: known from the third frame on, see gfx_retain_ok)
 static bool keep_next, keep;
 static rect_t last_r;                   // what the last frame changed on the panel
+static rect_t last_rs[8];               // the parts of it, when it was drawn as parts that may stand far apart (0: all of it)
+static int last_n;
 static int begun;                       // frames, to 2
 static rect_t drawn[2];                  // what each frame has drawn on it (cleared before it's drawn again)
 static rect_t now;
@@ -107,7 +109,7 @@ static void burst_read(int k, uint16_t *out)
 }
 
 #define GFX_REGIONS 12
-typedef struct { int which; rect_t r; int64_t mark; int8_t nr; rect_t rs[GFX_REGIONS]; } send_t;   // nr > 0: send rs, not r
+typedef struct { int which; rect_t r; int64_t mark; int8_t nr; bool both, live; rect_t rs[GFX_REGIONS]; } send_t;   // nr > 0: send rs, not r; both: the other frame is free after it too
 static rect_t *regs;                     // gfx_frame_region: this retained frame's regions, [GFX_REGIONS] (PSRAM)
 static int nreg;
 volatile int64_t gfx_mark_t0;            // set by the frame loop when a touch begins: that frame's send is logged
@@ -138,11 +140,16 @@ static int64_t last_start;
 // 8-step buckets, −2…+1 for green's 4-step ones), out = the 5/6-bit level already shifted into place and byte-swapped
 // for the panel. Three lookups and two ORs a pixel (it was conversion, not the panel clock, that set the send time:
 // 215 ns a pixel at 40 MHz and at 80). Centred, so black stays black (the old offsets were all positive and lifted it).
-static uint16_t TR[264], TG[264], TB[264];             // index v + 4
+static uint16_t *TR, *TG, *TB;                       // [264] each in PSRAM, index v + 4
 static const uint8_t bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
 
 static void tables_init(void)
 {
+    if (!TR) {
+        uint16_t *t = heap_caps_malloc(3 * 264 * sizeof *t, MALLOC_CAP_SPIRAM);
+        if (!t) { ESP_LOGE("gfx", "no memory for dither tables"); return; }
+        TR = t; TG = t + 264; TB = t + 528;
+    }
     for (int i = 0; i < 264; i++) {
         int v = i - 4;
         int r = v < 0 ? 0 : v > 255 ? 255 : v;
@@ -320,6 +327,7 @@ void gfx_log_stats_now(void)
 // starts at the earliest such moment: right away when it fits (a fast send just after an edge, or a slow one once
 // the scan has passed its first row), otherwise when the next window opens. "te" 0 (setting) sends at once, as before.
 volatile int gfx_te_mode = 1;
+volatile int gfx_sent_px;                // the last send's pixels
 volatile int64_t gfx_send_occ_us;        // the last send, from taking the frame to its end (the frame loop paces by it)
 static float ns_px = 100;                // what a pixel of the damaged rectangle has been costing (predicts sends)
 #ifndef HOST
@@ -339,9 +347,12 @@ static void wait_until(int64_t t)
 }
 #endif
 
+__attribute__((weak)) bool board_live_frame(const uint8_t *f) { (void)f; return false; }
+
 static void sender(void *arg)
 {
     send_t job;
+    int held = -1;                           // the live frame the display keeps
 #ifndef HOST
     sender_task = xTaskGetCurrentTaskHandle();
     const esp_timer_create_args_t ta = { .callback = at_fire, .name = "send-at" };
@@ -385,14 +396,18 @@ static void sender(void *arg)
             st.gap_h[g / 1000 > 63 ? 63 : g / 1000]++;
         }
         last_start = t0;
-        if (job.nr > 0) for (int k = 0; k < job.nr; k++) send_frame(fbs[job.which], job.rs[k]);   // a frame of regions
+        bool keeps = job.live && board_live_frame(fbs[job.which]);
+        if (keeps) { }
+        else if (job.nr > 0) for (int k = 0; k < job.nr; k++) send_frame(fbs[job.which], job.rs[k]);   // a frame of regions
         else send_frame(fbs[job.which], job.r);
         int64_t t1 = esp_timer_get_time();
         gfx_send_us += t1 - t0;
+        { extern volatile bool fig__perf_on; extern volatile int64_t gfx__perf_send_us; if (fig__perf_on) gfx__perf_send_us = t1 - t0; }
         gfx_send_px += px;
         gfx_sends++;
         if (px > 20000) ns_px = ns_px * 0.8f + 0.2f * (t1 - t0) * 1000.0f / px;
         gfx_send_occ_us = t1 - got;
+        gfx_sent_px = px;
         if (job.mark) {
             // the frame drawn from the touch's first sample: when it was queued, when its send started (at or after the
             // refresh edge), and when the scan shows its first changed row (ahead: as the row is written; behind: one
@@ -417,7 +432,10 @@ static void sender(void *arg)
                 bs.n++;
             }
         }
-        xSemaphoreGive(idle[job.which]);
+        if (!keeps) xSemaphoreGive(idle[job.which]);
+        if (held >= 0 && held != job.which) xSemaphoreGive(idle[held]);
+        held = keeps ? job.which : -1;
+        if (job.both) xSemaphoreGive(idle[job.which ^ 1]);
     }
 }
 
@@ -428,12 +446,14 @@ typedef struct { uint32_t t[TN * TN], wide; } tiles_t;   // wide: what was hashe
 static tiles_t *tiles;                   // [2], PSRAM: the panel's frame's (tl_panel) and this pass's
 static int tl_panel;
 static bool tl_valid;                    // the panel's tiles describe what it shows
+static bool panel_valid;                 // panel_hash describes the panel
 static bool tl_no;                       // this pass drew part of itself under a clip of its own (nav's rows): no tiles
 
 void gfx_init(void)
 {
     for (int i = 0; i < 2; i++) {
-        fbs[i] = heap_caps_calloc(FIG_W * FIG_H, 3, MALLOC_CAP_SPIRAM);
+        uint8_t *raw = heap_caps_calloc(1, FIG_W * FIG_H * 3 + 63, MALLOC_CAP_SPIRAM);
+        fbs[i] = raw ? (uint8_t *)(((uintptr_t)raw + 63) & ~(uintptr_t)63) : NULL;   // (a GPU's target starts on 64 bytes; never freed)
         band[i] = heap_caps_malloc(FIG_W * BAND_LINES * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
         idle[i] = xSemaphoreCreateBinary();
         xSemaphoreGive(idle[i]);
@@ -454,11 +474,67 @@ void gfx_init(void)
     { extern void gfx_capture_init(void); gfx_capture_init(); }
 }
 
-uint8_t *gfx_rgb(void) { return fb; }
+static bool strip_on;
+static void pics_settle(void), pics_feed(void);
+static int nsent, nout;
+uint8_t *gfx_rgb(void) { pics_settle(); return fb; }
+bool gfx__on_frame(void) { return fb == fbs[0] || fb == fbs[1]; }
 const uint8_t *gfx_shown(void) { return board_frames ? fbs[cur ^ 1] : NULL; }
 uint8_t *gfx__frame(int i) { return fbs[i & 1]; }
 
 void gfx_invalidate(void) { all = true; }
+
+// ----- a transition the board shows (gfx.h gfx_move) -----
+__attribute__((weak)) bool board_moves(void) { return false; }
+__attribute__((weak)) void board_move(uint8_t *top, uint8_t *under, board_move_t how, float out, float speed, const float from[3]) { (void)from; (void)top; (void)under; (void)how; (void)out; (void)speed; }
+static bool move_next, moving;           // fbs[cur] kept back by gfx_end, fbs[cur ^ 1] the panel's; both idle taken
+void gfx_move_next(void) { gfx_live_end(); move_next = true; }
+bool gfx_moving(void) { return moving; }
+void gfx_move(int how, bool fresh_top, float out, float speed, const float from[3]) { board_move(fbs[fresh_top ? cur : cur ^ 1], fbs[fresh_top ? cur ^ 1 : cur], (board_move_t)how, out, speed, from); }
+void gfx_move_end(bool landed)
+{
+    if (!moving) return;
+    moving = false;
+    const rect_t whole = { 0, 0, FIG_W, FIG_H };
+    // whole: the panel shows the two wherever they were
+    send_t job = { .which = landed ? cur : cur ^ 1, .r = whole, .both = true };
+    xQueueSend(to_send, &job, portMAX_DELAY);
+    last_r = whole; last_n = 0;
+    if (landed) cur ^= 1;
+    else { all = true; panel_valid = tl_valid = false; }        // (the hash and the tiles are the kept frame's)
+}
+// ----- frames one after another (gfx.h gfx_live_next) -----
+static bool live_next, live;             // fbs[cur ^ 1] stays with the display
+// Which engine puts a moving list's pictures. The GPU places them between pixels; which of the two is quicker no simulator can say, so the
+// watch finds out: a motion with one, the next with the other, till each had RACE_N frames that drew no picture on the way.
+#define RACE_N 80
+gfx_race_t gfx_race;
+static bool gpu_on;                      // this motion's pictures go to the GPU
+static int race_put;                     // pictures put in this frame
+#define GPU_MAY (gfx_gpu_pics && !(gfx_race.done && !gfx_race.gpu))
+void gfx_live_next(bool on)
+{
+    if (on && !live && !live_next) gpu_on = gfx_gpu_pics && (gfx_race.done ? gfx_race.gpu : gfx_race.n[1] <= gfx_race.n[0]);
+    live_next = on;
+}
+bool gfx_live(void) { return live; }
+void gfx_live_end(void)
+{
+    if (!live) return;
+    live = false;
+    last_r = (rect_t){ 0, 0, FIG_W, FIG_H }; last_n = 0;
+    send_t job = { .which = cur ^ 1, .r = last_r };
+    xQueueSend(to_send, &job, portMAX_DELAY);
+}
+
+/// The round glass's corners go black: a zoom out shows them.
+static void corners_black(uint8_t *f)
+{
+    for (int y = 0; y < FIG_H; y++) {
+        int a, b; shape_round_inset(y, &a, &b);
+        memset(f + y * FIG_W * 3, 0, a * 3); memset(f + (y * FIG_W + b) * 3, 0, (FIG_W - b) * 3);
+    }
+}
 
 // ----- retained frames (gfx.h: a screen's moving part, API 1.9) -----
 
@@ -502,6 +578,7 @@ void gfx_retain_next(void) { keep_next = true; }
 static int ring_r, ring_box[4];          // gfx_ring_next: the next frame's (0: none)
 bool gfx_ring_ok(void) { return board_frames && !GFX_SCALED; }
 void gfx_ring_next(int r, const int box[4]) { keep_next = true; ring_r = r; memcpy(ring_box, box, sizeof ring_box); }
+static void clear_rect(rect_t r);
 static void clear_part(int x0, int y, int x1) { memset(fb + (y * FIG_W + x0) * 3, 0, (x1 - x0) * 3); }
 static void dither_part(int x0, int y, int x1) { gfx__dither(fb, x0, y, x1, y + 1); }
 /// What a ring's frame redraws, a row at a time: outside the circle, and the box.
@@ -516,7 +593,6 @@ static void ring_rows(void (*part)(int x0, int y, int x1))
         if (y >= ring_box[1] && y < ring_box[3] && bx0 < bx1) part(bx0, y, bx1);
     }
 }
-static void clear_rect(rect_t r);
 /// The frame clip now is one of this retained frame's regions (os.c: a screen's moving parts, .moving_boxes): each is
 /// drawn under its own clip, after this, and gfx_end sends each on its own (the panel keeps what's between them).
 void gfx_frame_region(void)
@@ -532,7 +608,6 @@ static uint32_t hz;                      // the running hash of what this pass d
 static bool hz_dirty;                    // something drew that the hash can't describe
 static bool probing;
 static uint32_t panel_hash;              // the hash of the frame last sent (what the panel shows)
-static bool panel_valid;                 // panel_hash describes the panel
 static bool last_stable;                 // the last frame drawn equalled the one before it
 volatile int gfx_skipped;
 bool gfx_skip_off;
@@ -541,6 +616,7 @@ static bool hz_hold;                     // gfx_hash_hold: a token stands for wh
 
 static bool tl_commit;                   // the frame being drawn is a gfx_damage's: its hash and tiles are its probe's
 static uint32_t probe_hz;
+static bool op_any;                      // this pass had one
 static bool op_on;                       // between gfx_op and gfx_op_skip
 static rect_t op_r;                      // its box
 static uint32_t op_h, st_h[GFX_STATES];  // its hash; the clips' it's drawn under
@@ -567,7 +643,7 @@ void gfx_op(float x0, float y0, float x1, float y1)
     op_r.x0 = (int)(x0 > lo ? x0 < hx ? x0 : hx : lo) - 3; op_r.y0 = (int)(y0 > lo ? y0 < hy ? y0 : hy : lo) - 3;
     op_r.x1 = (int)(x1 < hx ? x1 > lo ? x1 : lo : hx) + 4; op_r.y1 = (int)(y1 < hy ? y1 > lo ? y1 : lo : hy) + 4;
     op_h = 2166136261u;
-    op_on = true;
+    op_on = op_any = true;
 }
 bool gfx_op_skip(void)
 {
@@ -589,11 +665,740 @@ bool gfx_op_skip(void)
             }
         }
     }
-    return probing || (fc_on && (op_r.x1 <= fc.x0 || op_r.x0 >= fc.x1 || op_r.y1 <= fc.y0 || op_r.y0 >= fc.y1));
+    if (probing || (fc_on && (op_r.x1 <= fc.x0 || op_r.x0 >= fc.x1 || op_r.y1 <= fc.y0 || op_r.y0 >= fc.y1))) return true;
+    if (strip_on) { if (nsent < nout) pics_feed(); }
+    else pics_settle();
+    return false;
+}
+
+// ----- pictures of what moves (gfx.h gfx_sprite) -----
+__attribute__((weak)) bool board_picture(uint8_t *px, int pitch, int w, int h, const uint16_t *src, int spitch, int sw, int sh, int alpha, bool fresh) { (void)spitch; (void)fresh; (void)px; (void)pitch; (void)w; (void)h; (void)src; (void)sw; (void)sh; (void)alpha; return false; }
+__attribute__((weak)) void board_pictures_begin(uint8_t *px, size_t n) { (void)px; (void)n; }
+__attribute__((weak)) bool board_pictures_done(void) { return true; }
+__attribute__((weak)) bool board_pictures_room(void) { return true; }
+#define SPRITES 32
+#define SPR_STEP 52                                 // rows of one drawn ahead at a time: half a list's row
+#define SPR_QUICK 34                                // … while the frames come at every refresh: a third
+#define SPR_STEP_PX (414 * SPR_STEP)                // and a moving frame's share of pixels: that, or the grid's icons two or three whole
+#define SPRITE_ROOM ((size_t)414 * 104 * 8 * 2)     // bytes at most: what the glass holds of a list's rows, and one more
+// kept free while pictures wait at rest. (An allocation that finds nothing takes them back, gfx_sprites_give. With 320, half
+// of the grid's icons had no room on the watch and were drawn in a scroll's first frame: 133 ms)
+#define SPRITE_SPARE_KB 128
+// and in a motion (at 23 KB the texts' memory went, and rows were drawn again in every frame: a watch's report of 0x1003B)
+#define SPRITE_LOW_KB 72
+typedef struct { uint32_t id, look, epoch; int w, h, pitch, done, seen, shown, again; bool fresh; uint16_t *px, *mem; size_t bytes; } sprite_t;   // done: its rows drawn so far; seen: the last frame that asked for it, shown: that put it; fresh: not all of it given to the board yet; again: a text of it had no memory, drawn anew from that frame on (0: all there)
+                                                    // look: the hash of what it shows (0: can't be told), true at that epoch
+extern uint32_t text_failed;                        // (text.c)
+static sprite_t *sprs;                              // [SPRITES], PSRAM (px NULL: none)
+static size_t spr_sum;
+static int spr_frame;                               // the frame being drawn (gfx_begin)
+static const void *spr_of;                          // whose
+static bool spr_no;                                 // the board can't: drawn, this motion
+static bool spr_took;                               // this frame drew some of one
+static uint32_t spr_epoch = 1, spr_ready;           // what the pictures show may have changed since (gfx_sprites_recheck); the epoch all were ready at
+static bool spr_want;                               // something on the screen could have its pictures ready
+static bool spr_rest, spr_did;                      // this probe is a still screen's, for them; it drew some of one
+static bool spr_quick;                              // (gfx_sprites_quick)
+void gfx_sprites_quick(bool on) { spr_quick = on; }
+static bool spr_busy;                               // one is being drawn: not to be given back
+static uint8_t *strip;                              // SPR_STEP rows of a frame, PSRAM: where pictures are drawn (NULL: on the frame, as before it)
+// The simulator alone has the strip in a static buffer with a frame's guard either side. Not HOST by itself: the watch is built
+// with HOST too, and those 1.4 MB in its image (0x10036, 0x10037) left no room for figOS: the stock clock came instead.
+#ifndef STRIP_GUARD
+#if defined(HOST) && !defined(FIG_FRAME_HZ)
+#define STRIP_GUARD 1
+#else
+#define STRIP_GUARD 0
+#endif
+#endif
+static int spr_now = -1;                            // the picture being drawn: not to go for the memory its texts need
+static bool strip_on;                               // fb is there, or a picture is being drawn on the frame: no pics_settle
+static uint32_t spr_back;                           // what the pictures lie on, 0xRRGGBB (gfx_sprites_on)
+static int spr_most, spr_drawn;                     // pictures a frame may draw (0: all it needs), and did
+static int spr_ahead_px;                            // pixels drawn ahead in this frame
+static int spr_steps;                               // steps of one drawn ahead in this frame, or this probe
+static int64_t spr_since;                           // when the probe began
+static int spr_short;                               // no memory for one: 1 (once a motion the text's is asked for), 2 it was
+uint32_t gfx_sprites_late;                           // since boot: drawn in a frame that was moving
+gfx_live_cost_t gfx_live_cost;                       // what `perf` says of a moving list's frames (perf_rec.c)
+void gfx_live_part(int part, int64_t t0)
+{
+    if (probing) return;
+    gfx_live_cost.part[part].n++; gfx_live_cost.part[part].us += (uint32_t)(esp_timer_get_time() - t0);
+}
+uint32_t gfx_sprites_made, gfx_sprites_missed;      // since boot: pictures taken, rows drawn for want of memory (Diagnostics)
+static bool spr_low(void)                            // little memory is left: pictures out of sight go before another is taken
+{
+    board_mem_stats_t m = { 0 };
+    return board_mem_stats(&m) && m.free_kb < SPRITE_LOW_KB;
+}
+static void spr_free(int k) { if (sprs && sprs[k].px) { heap_caps_free(sprs[k].mem); spr_sum -= sprs[k].bytes; } if (sprs) sprs[k].px = NULL, sprs[k].seen = 0; }
+
+// A moving frame's pictures are put down together: gfx_sprite only notes them, pics_go blackens what they won't cover (they are opaque)
+// and hands them all to the board, and the first thing drawn after them waits (pics_settle, from gfx_op_skip and gfx_rgb). One
+// at a time, each waited for, they were 6.6 ms of a frame with the CPU idle, and blackening the whole frame first 3.6 (a watch's report, 0x10035).
+typedef gfx_pic_t pic_job_t;
+uint32_t (*gfx_gpu_pics)(uint8_t *fb, const gfx_pic_t *q, int n);
+bool (*gfx_gpu_pics_end)(void);
+uint32_t gfx_gpu_pics_done;
+static int ngpu;                                    // jobs the GPU was given and wasn't waited for yet, of them …
+static uint32_t gpu_took;                           // … those it took
+#define PIC_JOBS 32
+static pic_job_t *jobs;                             // [PIC_JOBS], PSRAM
+static int njobs, nout, nsent;                      // noted; handed over, of them with the board so far (pics_feed)
+static bool nbad;                                   // it refused one
+static bool lazy;                                   // this frame isn't blackened yet: lazy_r of it has the picture before last
+static rect_t lazy_r;
+// what was drawn on each of the two frames while it was a moving one, a box a thing: the next time it is black only there (the rows have
+// barely moved: a third of what lies round them), all of drawn[] when there were more
+#define SPOTS 24
+static rect_t (*spots)[SPOTS];                      // [3], PSRAM, with jobs: a frame's each, and the one being drawn's from before
+static int nspot[2] = { -1, -1 }, lazy_n = -1;      // (-1: not known)
+static int band_y;                                  // rows above it are the top bar's in this frame (gfx_band; 0: none)
+static uint32_t band_key[2];                        // what each frame has there (0: something else)
+static uint32_t band_was;                           // … had, before this one was begun
+static bool band_hit;                               // something else was drawn there
+static long rect_px(rect_t r) { return (long)(r.x1 - r.x0) * (r.y1 - r.y0); }
+static void spot_add(rect_t r)
+{
+    const int n = nspot[cur];
+    if (n < 0 || !spots) return;
+    if (r.y0 < band_y) { r.y0 = band_y; if (r.y0 >= r.y1) return; }
+    rect_t *s = spots[cur];
+    if (n) {
+        rect_t *l = &s[n - 1];
+        const rect_t u = { l->x0 < r.x0 ? l->x0 : r.x0, l->y0 < r.y0 ? l->y0 : r.y0, l->x1 > r.x1 ? l->x1 : r.x1, l->y1 > r.y1 ? l->y1 : r.y1 };
+        if (rect_px(u) <= rect_px(*l) + rect_px(r) + 600) { *l = u; return; }
+    }
+    if (n == SPOTS) { nspot[cur] = -1; return; }
+    s[n] = r; nspot[cur] = n + 1;
+}
+static uint8_t *fb_pics;                            // the frame they go on (fb is the strip meanwhile)
+volatile int64_t gfx_pic_wait_us;                   // this frame: the thread stood still for the board's pictures (the frame loop's pace)
+/// As board_picture, for the one it failed.
+static void pic_soft(const pic_job_t *q)
+{
+    const uint32_t back = fig__picture_back(q->alpha);
+    for (int y = 0; y < q->h; y++) {
+        uint8_t *p = fb + ((q->y + y) * FIG_W + q->x) * 3;
+        const uint16_t *s = q->px + (y * 2 + 1) * q->sh / (q->h * 2) * q->pitch;
+        for (int x = 0; x < q->w; x++, p += 3) {
+            const uint16_t c = s[(x * 2 + 1) * q->sw / (q->w * 2)];
+            const int v[3] = { (c >> 11) * 33 >> 2, (c >> 5 & 63) * 65 >> 4, (c & 31) * 33 >> 2 };
+            for (int k = 0; k < 3; k++) p[k] = (uint8_t)((v[k] * q->alpha + (int)(back >> (16 - 8 * k) & 255) * (255 - q->alpha)) / 255);
+        }
+    }
+}
+/// What r has outside the noted pictures, black: in bands between their edges, where the same of them stand side by side.
+static void clear_round(rect_t r)
+{
+    if (r.y0 < band_y) r.y0 = band_y;
+    if (r.x0 >= r.x1 || r.y0 >= r.y1) return;
+    int ys[2 * PIC_JOBS + 1], n = 0;
+    ys[n++] = r.y1;
+    for (int k = 0; k < njobs; k++) for (int e = 0; e < 2; e++) {
+        const int y = jobs[k].y + (e ? jobs[k].h : 0);
+        if (y > r.y0 && y < r.y1) ys[n++] = y;
+    }
+    for (int y = r.y0; y < r.y1;) {
+        int next = r.y1, x0[PIC_JOBS], x1[PIC_JOBS], m = 0;
+        for (int i = 0; i < n; i++) if (ys[i] > y && ys[i] < next) next = ys[i];
+        for (int k = 0; k < njobs; k++) {
+            const pic_job_t *q = &jobs[k];
+            if (q->y > y || q->y + q->h <= y) continue;
+            int i = m++;
+            for (; i > 0 && x0[i - 1] > q->x; i--) { x0[i] = x0[i - 1]; x1[i] = x1[i - 1]; }
+            x0[i] = q->x; x1[i] = q->x + q->w;
+        }
+        for (; y < next; y++) {
+            int x = r.x0;
+            for (int i = 0; i < m && x < r.x1; i++) {
+                if (x0[i] > x) clear_part(x, y, x0[i] < r.x1 ? x0[i] : r.x1);
+                if (x1[i] > x) x = x1[i];
+            }
+            if (x < r.x1) clear_part(x, y, r.x1);
+        }
+    }
+}
+static void clear_round_pics(void)
+{
+    lazy = false;
+    if (lazy_n < 0) clear_round(lazy_r);
+    else for (int k = 0; k < lazy_n; k++) clear_round(spots[2][k]);
+}
+/// The next ones to the board, as many as it takes now: from pics_go, and from every shape drawn apart meanwhile.
+static void pics_feed(void)
+{
+    while (nsent < nout && !nbad && board_pictures_room()) {
+        const int64_t t0 = esp_timer_get_time();
+        const pic_job_t *q = &jobs[nsent];
+        if (!board_picture(fb_pics + (q->y * FIG_W + q->x) * 3, FIG_W * 3, q->w, q->h, q->px, q->pitch, q->sw, q->sh, q->alpha, q->fresh)) { nbad = true; break; }
+        nsent++;
+        gfx_live_cost.pics++; gfx_live_cost.pics_us += (uint32_t)(esp_timer_get_time() - t0);
+    }
+}
+static void gpu_wait(void)
+{
+    if (!ngpu) return;
+    const int64_t t0 = esp_timer_get_time();
+    if (!gfx_gpu_pics_end()) for (int k = 0; k < ngpu; k++) if (gpu_took >> k & 1) pic_soft(&jobs[k]);
+    ngpu = 0;
+    gfx_pic_wait_us += esp_timer_get_time() - t0;
+    gfx_live_part(GFX_PART_WAIT, t0);
+}
+static void pics_wait(void)
+{
+    gpu_wait();
+    if (!nout) return;
+    const int64_t t0 = esp_timer_get_time();
+    int good = 0;                                   // those surely in the frame
+    for (;;) {
+        pics_feed();
+        if (!board_pictures_done()) { nbad = true; break; }
+        good = nsent;
+        if (nbad || nsent == nout) break;
+    }
+    if (nbad) { spr_no = true; for (int k = good; k < nout; k++) pic_soft(&jobs[k]); }   // (software, and the rows are drawn from the next frame on)
+    nout = nsent = 0; nbad = false;
+    gfx_pic_wait_us += esp_timer_get_time() - t0;
+    gfx_live_part(GFX_PART_WAIT, t0);
+}
+static void pics_go(void)
+{
+    pics_wait();                                    // (the board has one lot at a time)
+    if (lazy) {
+        const int64_t t0 = esp_timer_get_time();
+        clear_round_pics();
+        gfx_live_cost.clears++; gfx_live_cost.clears_us += (uint32_t)(esp_timer_get_time() - t0);
+    }
+    if (njobs && gpu_on && gfx_gpu_pics) {
+        const int64_t t0 = esp_timer_get_time();
+        const uint32_t did = gpu_took = gfx_gpu_pics(fb, jobs, njobs);
+        int left = 0, all_n = njobs;
+        if (did) ngpu = njobs;
+        bool all_did = did;
+        for (int k = 0; k < all_n; k++) all_did = all_did && did >> k & 1;
+        if (!all_did) gpu_wait();                   // (the rest are the board's, after them)
+        for (int k = 0; k < all_n && !all_did; k++) if (!(did >> k & 1)) jobs[left++] = jobs[k];
+        njobs = left;
+        gfx_gpu_pics_done += (uint32_t)(all_n - left);
+        gfx_live_cost.pics += (uint32_t)(all_n - left); gfx_live_cost.pics_us += (uint32_t)(esp_timer_get_time() - t0);
+    }
+    if (!njobs) return;
+    int y0 = FIG_H, y1 = 0;
+    for (int k = 0; k < njobs; k++) { if (jobs[k].y < y0) y0 = jobs[k].y; if (jobs[k].y + jobs[k].h > y1) y1 = jobs[k].y + jobs[k].h; }
+    board_pictures_begin(fb + y0 * FIG_W * 3, (size_t)(y1 - y0) * FIG_W * 3);
+    fb_pics = fb;
+    nout = njobs; nsent = 0; njobs = 0;
+    pics_feed();
+}
+static void pics_settle(void)
+{
+    if (probing || strip_on || !(lazy || njobs || nout || ngpu)) return;
+    pics_go();
+    pics_wait();
+}
+void gfx_sprites_go(void) { if (!probing && !strip_on && njobs) pics_go(); }
+bool gfx_sprites_apart(void) { return strip != NULL; }
+void gfx_sprites_drop(void)
+{
+    pics_settle();                                  // (a moving frame's, which the board still reads)
+    if (!spr_of) return;
+#if !STRIP_GUARD
+    heap_caps_free(strip);
+#endif
+    strip = NULL;
+    if (sprs) {
+        for (int k = 0; k < SPRITES; k++) spr_free(k);
+        heap_caps_free(sprs);
+        sprs = NULL;
+    }
+    spr_sum = 0;
+    spr_of = NULL; spr_no = false; spr_short = 0; spr_ready = 0;
+}
+bool gfx_sprites_give(void)
+{
+    if (!spr_sum) return false;
+    if (spr_busy || live_next) {                    // some are in use: the one longest out of sight alone
+        int k = -1;                                 // (one only drawn ahead too: words in sight come first)
+        for (int j = 0; sprs && j < SPRITES; j++) if (sprs[j].px && j != spr_now && sprs[j].shown < spr_frame - 1 && (k < 0 || sprs[j].shown < sprs[k].shown)) k = j;
+        if (k < 0) return false;
+        spr_free(k);
+        return true;
+    }
+    gfx_sprites_drop();
+    return true;
+}
+bool gfx_pics_padded(void) { return GPU_MAY; }
+void gfx_race_frame(float us)
+{
+    if (!gfx_gpu_pics || gfx_race.done || spr_took || spr_ahead_px || race_put < 3) return;
+    gfx_race.us[gpu_on] += us; gfx_race.n[gpu_on]++;
+    if (gfx_race.n[0] < RACE_N || gfx_race.n[1] < RACE_N) return;
+    const float de = gfx_race.us[0] / gfx_race.n[0], gpu = gfx_race.us[1] / gfx_race.n[1];
+    gfx_race.gpu = gpu <= de * 1.08f + 300;                         // (as good as: it moves them between pixels)
+    gfx_race.done = true;
+}
+void gfx_sprites_recheck(void) { spr_epoch++; }
+int gfx_sprites_kb(void) { return (int)((spr_sum + (strip ? FIG_W * 3 * SPR_STEP : 0)) / 1024); }
+void gfx_sprites_most(int n) { spr_most = n; }
+void gfx_sprites_on(uint32_t rgb) { spr_back = rgb; }
+bool gfx_sprites_backed(void) { return spr_back != 0; }
+bool gfx_live_now(void) { return live_next; }
+uint32_t gfx_panel_rgb(uint32_t c)
+{
+    uint32_t o = 0;
+    for (int s = 0; s < 24; s += 8) { const uint32_t v = ((c >> s & 255) * 249 + 1014) >> 11; o |= (v << 3 | v >> 2) << s; }
+    return o;
+}
+static bool spare(size_t n)
+{
+    board_mem_stats_t m = { 0 };
+    return !board_mem_stats(&m) || m.free_kb >= SPRITE_SPARE_KB + n / 1024;
+}
+void gfx_sprites_spare(void)
+{
+    while (spr_sum && !spare(0)) {
+        int k = -1;
+        for (int j = 0; j < SPRITES; j++) if (sprs[j].px && (k < 0 || sprs[j].seen < sprs[k].seen)) k = j;
+        if (k < 0) return;
+        spr_free(k);
+    }
+}
+void gfx_sprites_rest(bool on)
+{
+    if (!on && spr_rest && !spr_did) spr_ready = spr_epoch;
+    spr_rest = on; spr_did = false;
+}
+bool gfx_sprites_due(void) { return spr_want && spr_ready != spr_epoch; }
+bool gfx_ahead_ok(void)
+{
+    extern bool fig__finger(void);
+    // (a fixed share of every frame with no late one: waiting for a frame with time to spare, which the watch's never had, every
+    // row that came in cost its frame the whole picture)
+    if (!probing) return live_next && !spr_took && spr_ahead_px < (spr_quick ? 414 * 24 : SPR_STEP_PX);
+    spr_want = true;
+    return spr_rest || fig__finger();
+}
+bool gfx_sprites_short(void) { if (spr_short != 1) return false; spr_short = 2; return true; }
+/// A place for a picture of n bytes: the one longest out of sight goes while there is no room. -1: all are in sight. put: it is one of
+/// this frame's, and one only drawn ahead goes for it too (drawn as shapes beside pictures, a row flickered).
+static int spr_new(size_t n, bool put)
+{
+    if (!sprs) return -1;
+    const size_t al = GPU_MAY ? 64 : 0;                        // (where the GPU wants one to begin)
+    n += al;
+    const bool low = spr_low();
+    for (bool last = false;;) {
+        int k = 0;
+        for (int j = 1; j < SPRITES; j++) if (sprs[j].seen < sprs[k].seen) k = j;
+        if (!sprs[k].px && (!low || last) && spr_sum + n <= SPRITE_ROOM + (al ? 60 * 1024 : 0)) {
+            uint16_t *m = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+            if (!m && !probing) { extern size_t text_trim(void); text_trim(); m = heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
+            if (m) { sprs[k].mem = m; sprs[k].bytes = n; sprs[k].px = al ? (uint16_t *)(((uintptr_t)m + al - 1) & ~(uintptr_t)(al - 1)) : m; spr_sum += n; return k; }
+        }
+        for (int j = 0; j < SPRITES; j++) if (sprs[j].px && (!sprs[k].px || sprs[j].seen < sprs[k].seen)) k = j;
+        if (put && sprs[k].px && sprs[k].seen >= spr_frame - 1)
+            for (int j = 0; j < SPRITES; j++) if (sprs[j].px && sprs[j].shown < sprs[k].shown) k = j;
+        if (!sprs[k].px || (put ? sprs[k].shown : sprs[k].seen) >= spr_frame - 1) {
+            if (low && put && !last) { last = true; continue; }     // (all are in sight: it has to come from what is left)
+            return -1;
+        }
+        spr_free(k);
+        if (low) last = true;                                       // (one out, one in)
+    }
+}
+// The two loops of a picture, four pixels at a time: most of a row is one colour, and a block like the one before it costs two or
+// three words. Pixel by pixel they took most of a picture's 22 ms on the watch.
+static inline uint16_t px_565(const uint8_t *p)               // the nearest of 5 bits a colour; black stays black
+{
+    const uint32_t g5 = (p[1] * 249u + 1014) >> 11;
+    return p[0] | p[1] | p[2] ? (uint16_t)(((p[0] * 249u + 1014) >> 11) << 11 | g5 << 6 | g5 >> 4 << 5 | (p[2] * 249u + 1014) >> 11) : 0;
+}
+static inline void px_888(uint8_t *p, uint16_t c)             // (with the low bits a level stands for, or the dither takes it a level down)
+{
+    const uint32_t r = c >> 11, g = c >> 6 & 31, b = c & 31;
+    p[0] = (uint8_t)(r << 3 | r >> 2); p[1] = (uint8_t)(g << 3 | g >> 2); p[2] = (uint8_t)(b << 3 | b >> 2);
+}
+/// n pixels of the frame at p put by in q, to the bits the panel shows.
+void gfx__px_save(const uint8_t *p, uint16_t *q, int n)
+{
+    uint32_t a[3] = { 0 }, v[3], o[2] = { 0 };
+    int i = 0;
+    for (; i + 4 <= n; i += 4, p += 12, q += 4) {
+        memcpy(v, p, 12);
+        if (v[0] != a[0] || v[1] != a[1] || v[2] != a[2]) {
+            uint16_t t[4];
+            for (int k = 0; k < 4; k++) t[k] = (uint16_t)(p[3 * k] >> 3 << 11 | p[3 * k + 1] >> 2 << 5 | p[3 * k + 2] >> 3);
+            memcpy(o, t, 8); memcpy(a, v, 12);
+        }
+        memcpy(q, o, 8);
+    }
+    for (; i < n; i++, p += 3, q++) *q = (uint16_t)(p[0] >> 3 << 11 | p[1] >> 2 << 5 | p[2] >> 3);
+}
+/// n pixels of the frame at p into q as a picture's, and what q had back into the frame.
+void gfx__px_swap(uint8_t *p, uint16_t *q, int n)
+{
+    uint32_t a[3] = { 0 }, v[3], o[2] = { 0 }, was[2] = { 0 }, w[2], f[3] = { 0 };
+    int i = 0;
+    for (; i + 4 <= n; i += 4, p += 12, q += 4) {
+        memcpy(v, p, 12); memcpy(w, q, 8);
+        if (v[0] != a[0] || v[1] != a[1] || v[2] != a[2]) {
+            uint16_t t[4];
+            for (int k = 0; k < 4; k++) t[k] = px_565(p + 3 * k);
+            memcpy(o, t, 8); memcpy(a, v, 12);
+        }
+        if (w[0] != was[0] || w[1] != was[1]) {
+            uint8_t t[12];
+            for (int k = 0; k < 4; k++) px_888(t + 3 * k, q[k]);
+            memcpy(f, t, 12); memcpy(was, w, 8);
+        }
+        memcpy(q, o, 8); memcpy(p, f, 12);
+    }
+    for (; i < n; i++, p += 3, q++) { const uint16_t c = *q; *q = px_565(p); px_888(p, c); }
+}
+/// n pixels of a black frame that a picture was drawn on, into q (zeroed before), and the frame black again.
+void gfx__px_lift(uint8_t *p, uint16_t *q, int n)
+{
+    uint32_t a[3] = { 0 }, v[3], o[2] = { 0 };
+    int i = 0;
+    for (; i + 4 <= n; i += 4, p += 12, q += 4) {
+        memcpy(v, p, 12);
+        if (!(v[0] | v[1] | v[2])) continue;
+        if (v[0] != a[0] || v[1] != a[1] || v[2] != a[2]) {
+            uint16_t t[4];
+            for (int k = 0; k < 4; k++) t[k] = px_565(p + 3 * k);
+            memcpy(o, t, 8); memcpy(a, v, 12);
+        }
+        memcpy(q, o, 8); memset(p, 0, 12);
+    }
+    for (; i < n; i++, p += 3, q++) { *q = px_565(p); p[0] = p[1] = p[2] = 0; }
+}
+/// This frame is black so far, and a picture can be drawn on it with nothing to keep.
+static bool spr_black(void) { return !probing && live_next && board_frames && !keep && !spr_back && gfx_blank(); }
+/// sprite_take in the strip, SPR_STEP rows at a time: fb is moved so that they are the rows they'd have on the frame. (Everything that draws
+/// keeps to the frame clip, gfx__frame_clip_px: what didn't would write past the strip.)
+static void strip_take(int x, int y, int w, int r0, int r1, uint16_t *out, int pitch, void (*draw)(void *ctx, int x, int y), void *ctx)
+{
+    uint8_t *const was_fb = fb;
+    const rect_t was = now;
+    const int raws = nraw;
+    const bool any = op_any, on = strip_on;
+    strip_on = true;
+    for (int r = r0; r < r1; r += SPR_STEP) {
+        const int e = r + SPR_STEP < r1 ? r + SPR_STEP : r1;
+        fb = (uint8_t *)((uintptr_t)strip - (uintptr_t)(y + r) * FIG_W * 3);
+        for (int j = r; j < e; j++) {
+            uint8_t *b = fb + ((y + j) * FIG_W + x) * 3;
+            memset(b, 0, (size_t)w * 3);
+            if (spr_back) for (uint8_t *z = b + w * 3; b < z; b += 3) { b[0] = (uint8_t)(spr_back >> 16); b[1] = (uint8_t)(spr_back >> 8); b[2] = (uint8_t)spr_back; }
+        }
+        shape_clip_reset(); cov_y0 = 0; cov_y1 = FIG_H;
+        gfx__frame_clip_set_px(x, y + r, x + w, y + e);
+        fc.y0 = y + r; fc.y1 = y + e; shape__clip_apply();             // (to the row: it rounds to even ones)
+        now = (rect_t){ FIG_W, FIG_H, 0, 0 };
+        draw(ctx, x, y);
+        gfx_frame_clip_off();
+        const rect_t d = now;
+        for (int j = r; j < e; j++) memset(out + j * pitch, 0, (size_t)w * 2);
+        if (spr_back) for (int j = r; j < e; j++) gfx__px_swap(fb + ((y + j) * FIG_W + x) * 3, out + j * pitch, w);
+        else {
+            const int xa = d.x0 > x ? (d.x0 - x) & ~3 : 0, xb = d.x1 < x + w ? d.x1 - x : w, ya = d.y0 > y + r ? d.y0 - y : r, yb = d.y1 < y + e ? d.y1 - y : e;
+            for (int j = ya; j < yb && xa < xb; j++) gfx__px_lift(fb + ((y + j) * FIG_W + x + xa) * 3, out + j * pitch + xa, xb - xa);
+        }
+    }
+#if STRIP_GUARD
+    for (const uint8_t *g = strip - FIG_W * 3 * FIG_H; g < strip + FIG_W * 3 * (SPR_STEP + FIG_H); g++)
+        if (*g != 0xA5 && (g < strip || g >= strip + FIG_W * 3 * SPR_STEP)) { ESP_LOGE("gfx", "a picture drawn past its strip, at %d", (int)(g - strip)); abort(); }
+#endif
+    fb = was_fb; now = was; nraw = raws; op_any = any; strip_on = on;
+}
+bool gfx_band(int y1)
+{
+    if (!live_next || !board_frames || keep || fc_on || GFX_SCALED || spr_back || (!probing && !strip) || !gfx_blank()) return false;
+    if (!probing) { band_y = y1; band_hit = false; }
+    return true;
+}
+bool gfx_band_kept(uint32_t key)
+{
+    if (probing) return true;
+    const int y1 = band_y;
+    pics_settle();                                  // (what the frame is black round is known: nothing of it above y1)
+    band_y = 0;
+    const bool kept = key && band_was == key && !band_hit;
+    if (!kept) clear_rect((rect_t){ 0, 0, FIG_W, y1 });
+    band_key[cur] = key;
+    if (now.y0 > 0) now.y0 = 0;                     // (it is this frame's, for the one that clears it)
+    if (now.y1 < y1) now.y1 = y1;
+    now.x0 = 0; now.x1 = FIG_W;
+    return kept;
+}
+bool gfx_board_busy(void) { return nout > 0 || ngpu > 0; }
+/// What draw puts into the rows r0…r1 of w × h px at the middle of the frame, into out; the frame is left as it was (to the bits the panel
+/// shows of one without a dither). The picture has 5 bits of each colour, the nearest (green's sixth repeats its first), so a
+/// grey stays a grey, faded too. black: nothing is on the frame yet, so there is nothing to keep.
+static void sprite_take(int w, int h, int r0, int r1, uint16_t *out, int pitch, bool black, void (*draw)(void *ctx, int x, int y), void *ctx)
+{
+    extern volatile bool fig__perf_on;
+    extern volatile int64_t gfx__perf_pic_us;
+    int64_t pt0 = fig__perf_on ? esp_timer_get_time() : 0;
+    const int x = (FIG_W - w) / 2 & ~1, y = (FIG_H - h) / 2 & ~1, row = w * 3;
+    if (strip && !black) {
+        const int s0 = cov_y0, s1 = cov_y1;
+        const bool held = hz_hold;
+        hz_hold = true;
+        strip_take(x, y, w, r0, r1, out, pitch, draw, ctx);
+        hz_hold = held;
+        shape_clip_reset(); cov_y0 = s0; cov_y1 = s1;
+        if (pt0) gfx__perf_pic_us += esp_timer_get_time() - pt0;
+        return;
+    }
+    if (black && lazy) clear_rect((rect_t){ x, y + r0, x + w, y + r1 });   // (only so far black where a picture is drawn)
+    else if (!black) pics_settle();
+    const bool on = strip_on;
+    strip_on = true;
+    uint8_t *at = fb + (y * FIG_W + x) * 3;
+    for (int j = r0; j < r1 && black; j++) memset(out + j * pitch, 0, (size_t)w * 2);
+    for (int j = r0; j < r1 && !black; j++) {
+        gfx__px_save(at + j * FIG_W * 3, out + j * pitch, w);
+        memset(at + j * FIG_W * 3, 0, row);
+        if (spr_back) for (uint8_t *b = at + j * FIG_W * 3, *e = b + row; b < e; b += 3) { b[0] = (uint8_t)(spr_back >> 16); b[1] = (uint8_t)(spr_back >> 8); b[2] = (uint8_t)spr_back; }
+    }
+    const int c0 = cov_y0, c1 = cov_y1;
+    const bool held = hz_hold;
+    shape_clip_reset(); cov_y0 = 0; cov_y1 = FIG_H;
+    gfx__frame_clip_set_px(x, y + r0, x + w, y + r1);
+    hz_hold = true;
+    const rect_t was = now;
+    const bool any = op_any;
+    if (black) now = (rect_t){ FIG_W, FIG_H, 0, 0 };
+    draw(ctx, x, y);
+    hz_hold = held;
+    gfx_frame_clip_off();
+    shape_clip_reset(); cov_y0 = c0; cov_y1 = c1;
+    if (black) {                                                        // what it drew, and the frame is black again
+        const rect_t d = now;
+        const int xa = d.x0 > x ? (d.x0 - x) & ~3 : 0, xb = d.x1 < x + w ? d.x1 - x : w, ya = d.y0 > y + r0 ? d.y0 - y : r0, yb = d.y1 < y + r1 ? d.y1 - y : r1;
+        for (int j = ya; j < yb && xa < xb; j++) gfx__px_lift(at + (j * FIG_W + xa) * 3, out + j * pitch + xa, xb - xa);
+        if (was.x0 < now.x0) now.x0 = was.x0;
+        if (was.y0 < now.y0) now.y0 = was.y0;
+        if (was.x1 > now.x1) now.x1 = was.x1;
+        if (was.y1 > now.y1) now.y1 = was.y1;
+        op_any = any;
+    }
+    for (int j = r0; j < r1 && !black; j++) gfx__px_swap(at + j * FIG_W * 3, out + j * pitch, w);   // the two change places
+    strip_on = on;
+    if (pt0) gfx__perf_pic_us += esp_timer_get_time() - pt0;
+}
+/// What draw would put there, as a hash (nothing is drawn, this pass's own hash stays). 0: it can't be told.
+static uint32_t spr_look(int w, int h, void (*draw)(void *ctx, int x, int y), void *ctx)
+{
+    const uint32_t hz0 = hz, oh0 = op_h;
+    const bool dirty0 = hz_dirty, any0 = op_any, on0 = op_on, hold0 = hz_hold, probing0 = probing;
+    const rect_t or0 = op_r;
+    const int st0 = st_on, c0 = cov_y0, c1 = cov_y1;
+    uint32_t sth[GFX_STATES];
+    memcpy(sth, st_h, sizeof sth);
+    __typeof__(tiles) const tiles0 = tiles;
+    tiles = NULL; probing = true; hz_hold = false; hz = 2166136261u; hz_dirty = op_on = false; st_on = -1;
+    shape_clip_reset(); cov_y0 = 0; cov_y1 = FIG_H;
+    draw(ctx, (FIG_W - w) / 2 & ~1, (FIG_H - h) / 2 & ~1);
+    if (spr_back) hz_word(spr_back);
+    const uint32_t look = hz_dirty ? 0 : hz ? hz : 1;
+    shape_clip_reset(); cov_y0 = c0; cov_y1 = c1;
+    memcpy(st_h, sth, sizeof sth);
+    tiles = tiles0; probing = probing0; hz_hold = hold0; hz = hz0; hz_dirty = dirty0; op_on = on0; op_any = any0; op_h = oh0; op_r = or0; st_on = st0;
+    return look;
+}
+/// Picture k as it should look now: drawn again when it doesn't (looked at once an epoch).
+static void spr_check(int k, void (*draw)(void *ctx, int x, int y), void *ctx)
+{
+    if (sprs[k].again && spr_frame >= sprs[k].again) { sprs[k].again = 0; sprs[k].done = 0; sprs[k].fresh = true; }
+    if (sprs[k].epoch == spr_epoch) return;
+    const int64_t lt = esp_timer_get_time();
+    const int was_now = spr_now;
+    spr_now = k;                                    // (its texts may ask for memory)
+    const uint32_t look = spr_look(sprs[k].w, sprs[k].h, draw, ctx);
+    spr_now = was_now;
+    if (live_next) gfx_live_part(GFX_PART_LOOKS, lt);
+    if (!look || look != sprs[k].look) { sprs[k].done = 0; sprs[k].fresh = true; }
+    sprs[k].look = look; sprs[k].epoch = spr_epoch;
+}
+/// The colour a picture of board_picture's fades over, in place of black: it adds half a level of the panel's to every pixel. A
+/// moving list's frames have no dither, and the panel drops the bits it has no room for: a row at 95 % fell a level in red and
+/// blue, not in green, and went from navy to green as it moved. (Green has 6 bits: its half level keeps black black.)
+uint32_t fig__picture_back(int alpha)
+{
+    if (alpha >= 255) return 0;
+    const int rb = 4 * 255 / (255 - alpha), g = 3 * 255 / (255 - alpha);
+    const int R = rb + (int)(spr_back >> 16 & 255), G = g + (int)(spr_back >> 8 & 255), B = rb + (int)(spr_back & 255);
+    return (uint32_t)(R > 255 ? 255 : R) << 16 | (uint32_t)(G > 255 ? 255 : G) << 8 | (uint32_t)(B > 255 ? 255 : B);
+}
+bool gfx_blank(void) { return !op_any && !hz_dirty; }
+static int spr_find(uint32_t id, int sw, int sh)
+{
+    for (int k = 0; sprs && k < SPRITES; k++) if (sprs[k].px && sprs[k].id == id && sprs[k].w == sw && sprs[k].h == sh) return k;
+    return -1;
+}
+static bool spr_table(void)
+{
+    if (!jobs && (jobs = heap_caps_malloc(PIC_JOBS * sizeof *jobs + 3 * sizeof *spots, MALLOC_CAP_SPIRAM))) spots = (void *)(jobs + PIC_JOBS);
+    if (sprs) return true;
+    if (!jobs || !(sprs = heap_caps_calloc(SPRITES, sizeof *sprs, MALLOC_CAP_SPIRAM))) return false;
+#if STRIP_GUARD
+    static uint8_t host_strip[FIG_W * 3 * (FIG_H * 2 + SPR_STEP)];      // (a frame's rows either side: strip_guard)
+    memset(host_strip, 0xA5, sizeof host_strip);
+    if (board_frames) strip = host_strip + FIG_W * 3 * FIG_H;
+#else
+    if (!strip && board_frames) strip = heap_caps_malloc(FIG_W * 3 * SPR_STEP, MALLOC_CAP_SPIRAM);
+#endif
+    return true;
+}
+static int spr_make(uint32_t id, int sw, int sh, bool put)
+{
+    if (!spr_table()) return -1;
+    const bool pad = GPU_MAY && !spr_back;                     // (black round it, for the GPU: gfx_pic_t)
+    const int pitch = pad ? (sw + GFX_PIC_L + 3 + 15) & ~15 : sw, rows = pad ? sh + GFX_PIC_T + 3 : sh;
+    const int k = spr_new((size_t)pitch * rows * 2, put);
+    if (k < 0) return -1;
+    if (pad) { memset(sprs[k].px, 0, (size_t)pitch * rows * 2); sprs[k].px += GFX_PIC_T * pitch + GFX_PIC_L; }
+    gfx_sprites_made++;
+    sprs[k] = (sprite_t){ .id = id, .w = sw, .h = sh, .pitch = pitch, .fresh = true, .px = sprs[k].px, .mem = sprs[k].mem, .bytes = sprs[k].bytes, .seen = spr_frame, .shown = put ? spr_frame : 0 };
+    return k;
+}
+static bool ahead(const void *of, uint32_t id, int sw, int sh, void (*draw)(void *ctx, int x, int y), void *ctx)
+{
+    if (!board_moves() || GFX_SCALED || fc_on || spr_no || (!probing && (!live_next || spr_took)) || sw < 2 || sh < 2 || sw > FIG_W || sh > FIG_H) return false;
+    int k = spr_of == of ? spr_find(id, sw, sh) : -1;
+    if (k >= 0) { sprs[k].seen = spr_frame; spr_check(k, draw, ctx); }  // (soon in sight: not the one to go)
+    if (k >= 0 && sprs[k].done >= sh) return false;
+    // in a probe the frame to be drawn next lends its middle, if the display is done with it
+    if (spr_rest && spr_of != of) {                                     // (two lists on one screen: the first has them)
+        static uint32_t owned;
+        if (owned == spr_epoch) return false;
+        owned = spr_epoch;
+    }
+    if (k < 0 && spr_rest && !spare((size_t)sw * sh * 2)) return false;
+    if (spr_of != of) { gfx_sprites_drop(); spr_of = of; }
+    const bool rest = probing, lent = rest && spr_table() && !strip;
+    if (lent && xSemaphoreTake(idle[cur], 0) != pdTRUE) return false;
+    if (k < 0 && (k = spr_make(id, sw, sh, false)) >= 0) spr_check(k, draw, ctx);
+    if (k >= 0) {
+        uint8_t *const was = fb;
+        const rect_t touched = now;
+        const int raws = nraw;
+        const bool black = !strip && spr_black();
+        if (rest) { fb = fbs[cur]; probing = false; }
+        const int step = spr_quick && !rest ? SPR_QUICK : SPR_STEP;
+        const int to = sw * sh > 414 * step && sprs[k].done + step < sh - step / 3 ? sprs[k].done + step : sh;
+        const uint32_t lost = text_failed;
+        spr_now = k;
+        sprite_take(sw, sh, sprs[k].done, to, sprs[k].px, sprs[k].pitch, black, draw, ctx);
+        spr_now = -1;
+        if (text_failed != lost) sprs[k].again = spr_frame + 6;
+        spr_ahead_px += sw * (to - sprs[k].done);
+        sprs[k].done = to; spr_did = true; spr_steps++;
+        if (rest) { fb = was; probing = true; }
+        now = touched; nraw = raws;
+    }
+    if (lent) xSemaphoreGive(idle[cur]);
+    return k >= 0;
+}
+bool gfx_sprite_ahead(const void *of, uint32_t id, int sw, int sh, void (*draw)(void *ctx, int x, int y), void *ctx)
+{
+    // a probe's: two steps, and more while it is quick (a finger rests a tenth of a second before it moves)
+    if (probing && spr_steps >= 2 && (spr_steps >= 6 || esp_timer_get_time() - spr_since > 12000)) return false;
+    const bool held = hz_hold;
+    spr_busy = hz_hold = true;                                          // (what it does to the clips isn't this pass's)
+    const bool did = ahead(of, id, sw, sh, draw, ctx);
+    spr_busy = false; hz_hold = held;
+    return did;
+}
+/// Picture k's index for a moving list's row, drawn now if it isn't ready. -1: none (no memory, or the next frames').
+static int spr_have(uint32_t id, int sw, int sh, void (*draw)(void *ctx, int x, int y), void *ctx)
+{
+    int k = spr_find(id, sw, sh);
+    if (!probing && spr_most && spr_drawn >= spr_most && (k < 0 || sprs[k].done < sh)) return -1;   // (the next frames')
+    if (k < 0 && !probing) k = spr_make(id, sw, sh, true);
+    if (k >= 0 && !probing) { sprs[k].seen = spr_frame; spr_check(k, draw, ctx); }   // (in sight: not the one to go for the memory its texts need)
+    if (k < 0) { if (!probing) { gfx_sprites_missed++; if (!spr_short) spr_short = 1; } return -1; }
+    if (sprs[k].done < sh) {
+        if (probing) return -1;
+        gfx_sprites_late++;
+        const uint32_t lost = text_failed;
+        spr_now = k;
+        sprite_take(sw, sh, sprs[k].done, sh, sprs[k].px, sprs[k].pitch, spr_black(), draw, ctx);
+        spr_now = -1;
+        if (text_failed != lost) sprs[k].again = spr_frame + 6;     // (kept as it was, the words were missing till the list stopped)
+        sprs[k].done = sh; spr_took = true; spr_drawn++;
+    }
+    return k;
+}
+void gfx_sprite_ready(const void *of, uint32_t id, int sw, int sh, void (*draw)(void *ctx, int x, int y), void *ctx)
+{
+    if (probing || !live_next || fc_on || GFX_SCALED || spr_no || !gfx_blank() || sw < 2 || sh < 2 || sw > FIG_W || sh > FIG_H) return;
+    if (spr_of != of) { gfx_sprites_drop(); spr_of = of; }
+    const int k = spr_find(id, sw, sh);
+    if (k >= 0 && sprs[k].done >= sh && sprs[k].epoch == spr_epoch && !sprs[k].again) { sprs[k].seen = sprs[k].shown = spr_frame; return; }
+    const int got = spr_have(id, sw, sh, draw, ctx);
+    if (got >= 0) sprs[got].seen = sprs[got].shown = spr_frame;                           // (in sight: not the one to go for the next row's)
+}
+bool gfx_sprite(const void *of, uint32_t id, int sw, int sh, void (*draw)(void *ctx, int x, int y), void *ctx,
+                float fx, float fy, float fw, float fh, int y0, int y1, float a)
+{
+    if (!live_next || fc_on || GFX_SCALED || sw < 2 || sh < 2 || sw > FIG_W || sh > FIG_H) return false;
+    if (spr_of != of) { gfx_sprites_drop(); spr_of = of; }
+    if (spr_no) return false;
+    // the GPU's: the pixels it touches at all (a hair less: 52.0001 isn't the next one); the board's: whole ones
+    const bool fine = gpu_on && gfx_gpu_pics && !spr_back;
+    int x = (int)floorf(fx + (fine ? 0.02f : 0.5f)), y = (int)floorf(fy + (fine ? 0.02f : 0.5f));
+    const int w = fine ? (int)ceilf(fx + fw - 0.02f) - x : (int)(fw + 0.5f), h = fine ? (int)ceilf(fy + fh - 0.02f) - y : (int)(fh + 0.5f);
+    // (an icon that grows as it moves: about its middle, or corner and size, rounded each by itself, shook it)
+    if (!fine && sw == sh) { x = (int)floorf(fx + (fw - w) / 2 + 0.5f); y = (int)floorf(fy + (fh - h) / 2 + 0.5f); }
+    if (w < 2 || h < 2) return false;
+    // (one on its way out at a side, a card swiped away: the columns of it that are on the glass)
+    const int c0 = x < 0 ? -x : 0, c1 = x + w > FIG_W ? FIG_W - x : w;
+    if (c1 - c0 < 2) return true;
+    const int k = spr_have(id, sw, sh, draw, ctx);
+    if (k < 0) return false;
+    if (!probing) sprs[k].seen = sprs[k].shown = spr_frame;
+    const uint16_t *px = sprs[k].px;
+    const float v[5] = { fine ? fx : (float)x, fine ? fy : (float)y, fine ? fw : (float)w, fine ? fh : (float)h, a };
+    gfx_op(x + c0, y, x + c1, y + h); gfx_hash_f(201, v, 5); gfx_hash_bytes(&px, sizeof px); gfx_hash_bytes(&id, sizeof id);
+    strip_on = true;                                                // (put down with the others, not drawn now)
+    const bool skip = gfx_op_skip();
+    strip_on = false;
+    if (skip) return true;
+    if (y0 < band_y) y0 = band_y;
+    if (y1 > FIG_H) y1 = FIG_H;
+    // cut at the glass's end: whole rows of the picture, so the cut edge may sit half a row off (at the rim, moving)
+    int s0 = 0, s1 = sh, d0 = y, d1 = y + h;
+    if (y + h - y0 < 2) return true;
+    if (d0 < y0 && band_y && y0 == band_y && !fine) {                                // (under the bar where the cut falls on a whole row of it, or what is left shook: all but black there)
+        int best = h;
+        for (int d = y0; d < y0 + 8 && d < y + h; d++) {
+            const int e = (d - y) * sh % h, off = e < h - e ? e : h - e;
+            if (off < best) { best = off; d0 = d; s0 = ((d - y) * sh + h / 2) / h; }
+        }
+    } else if (d0 < y0) { s0 = (y0 - y) * sh / h; d0 = y0; }
+    if (d1 > y1) { s1 = (y1 - y) * sh / h; d1 = y1; }
+    const int alpha = (int)(a * 255 + 0.5f);
+    if (d1 - d0 < 2 || s1 - s0 < 2 || alpha <= 0) return true;
+    if (nout || ngpu || njobs == PIC_JOBS) pics_go();                       // (after what was drawn over the last lot, or there is no more room)
+    pics_wait();
+    race_put++;
+    const int sx0 = c0 * sw / w;
+    int sx1 = c1 == w ? sw : c1 * sw / w;
+    if (sx1 - sx0 < 2) sx1 = sx0 + 2 <= sw ? sx0 + 2 : sw;
+    jobs[njobs++] = (pic_job_t){ px + s0 * sprs[k].pitch + sx0, sprs[k].pitch, sx1 - sx0, s1 - s0, x + c0, d0, c1 - c0, d1 - d0, alpha > 255 ? 255 : alpha, sprs[k].fresh,
+                                  px, sw, sh, fx, fy, fw / sw, fh / sh };
+    if (fine || (!s0 && s1 == sh && !sx0 && sx1 == sw)) sprs[k].fresh = false;           // (the GPU's side sees to all of it, cut or not)
+    gfx_touch(x + c0, d0, x + c1, d1);
+    return true;
 }
 static void pass_begin(void)             // a pass of drawing, probe or not, hashes from nothing
 {
-    hz = 2166136261u; hz_dirty = tl_no = op_on = false; st_on = -1;
+    hz = 2166136261u; hz_dirty = tl_no = op_on = op_any = false; st_on = -1;
     memset(st_h, 0, sizeof st_h);
     if (tiles) memset(&tiles[tl_panel ^ 1], 0, sizeof *tiles);
 }
@@ -629,7 +1434,7 @@ static void clip_reset(void)   // every pass starts unclipped
     cov_ry0 = 0; cov_ry1 = FIG_REF_H;
 #endif
 }
-void gfx_probe_begin(void) { probing = true; clip_reset(); pass_begin(); }
+void gfx_probe_begin(void) { probing = true; spr_want = false; spr_steps = 0; spr_since = esp_timer_get_time(); clip_reset(); pass_begin(); }
 bool gfx_probe_end(void)
 {
     probing = false;
@@ -722,6 +1527,8 @@ bool gfx_snap_begin(void)
     hz_hold = true;
     return true;
 }
+
+
 void gfx_snap_end(void)
 {
     hz_hold = false; lsnap_on = false;
@@ -798,6 +1605,177 @@ void gfx_snap_blit(float k, float tx, float ty, float a, float dcx, float dcy, f
     }
 }
 
+// ----- a transition as two still pictures the board's hardware moves (gfx_hw_img565: the watch's Display Engine) -----
+// Both screens are drawn once, on the transition's first frame, into the empty frame and from there into a picture of the
+// panel's own 16 bits; after that the CPU draws neither. 0: the screen under, 1: the one on top. They take what memory
+// there is: smaller ones are stretched, and no one reads a screen that moves.
+#if !GFX_SCALED
+static struct { uint16_t *px; int w; uint32_t ver; } pics[2];
+static uint8_t *pics_sav;                 // what is round a disc while the picture over it is laid (rows' ends)
+static size_t pics_sav_cap;
+static uint32_t pics_ver;                 // (never the same for two pictures: the engine's cache goes by it)
+static int pics_last[2];                  // the sizes the last transition had, for a board's diagnostics
+static rect_t pics_now;
+static bool pics_fc;
+bool (*gfx_hw_to565)(uint16_t *dst, int dw, int dh, const uint8_t *src);
+void gfx_pics_sizes(int *under, int *top) { *under = pics_last[0]; *top = pics_last[1]; }
+void gfx_pics_release(void)
+{
+    for (int i = 0; i < 2; i++) { heap_caps_free(pics[i].px); pics[i].px = NULL; }
+    heap_caps_free(pics_sav); pics_sav = NULL; pics_sav_cap = 0;
+}
+bool gfx_pics_alloc(void)
+{
+    if (!gfx_hw_img565) return false;
+    if (pics[0].px && pics[1].px) return true;
+    static const int16_t W[][2] = { { 466, 466 }, { 352, 466 }, { 312, 466 }, { 234, 466 }, { 312, 352 }, { 234, 312 }, { 234, 234 } };
+    for (unsigned k = 0; k < sizeof W / sizeof W[0]; k++) {
+        gfx_pics_release();
+        for (int i = 1; i >= 0; i--) pics[i].px = heap_caps_malloc((size_t)W[k][i] * W[k][i] * 2, MALLOC_CAP_SPIRAM);
+        if (!pics[0].px || !pics[1].px) continue;
+        for (int i = 0; i < 2; i++) pics_last[i] = pics[i].w = W[k][i];
+        return true;
+    }
+    gfx_pics_release();
+    return false;
+}
+void gfx_pics_swap(void) { __typeof__(pics[0]) t = pics[0]; pics[0] = pics[1]; pics[1] = t; }
+/// The frame must be empty: the screen is drawn there first (gfx_pic_end takes it away again).
+bool gfx_pic_begin(void)
+{
+    if (probing || lsnap_on || now.x0 < now.x1) return false;
+    pics_now = now; pics_fc = fc_on;
+    fc_on = false; nraw = 0; hz_hold = true;
+    clip_reset(); shape__clip_apply();
+    return true;
+}
+static uint16_t to565(uint32_t r, uint32_t g, uint32_t b) { return (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | b >> 3); }
+void gfx_pic_end(int i)
+{
+    const int w = pics[i].w;
+    uint16_t *d = pics[i].px;
+    pics[i].ver = ++pics_ver;
+    if (!gfx_hw_to565 || !gfx_hw_to565(d, w, w, fb)) {
+        const int step = (FIG_W << 16) / w;                             // (each pixel two by two of the frame's when it shrinks)
+        for (int y = 0; y < w; y++) {
+            const int sy = (int)(((int64_t)y * step) >> 16);
+            const uint8_t *a = fb + sy * FIG_W * 3, *b = sy + 1 < FIG_H ? a + FIG_W * 3 : a;
+            if (w == FIG_W) { for (int x = 0; x < w; x++, a += 3) *d++ = to565(a[0], a[1], a[2]); continue; }
+            for (int x = 0, s = 0; x < w; x++, s += step) {
+                const int o = (s >> 16) * 3, n = (s >> 16) + 1 < FIG_W ? o + 3 : o;
+                *d++ = to565((uint32_t)(a[o] + a[n] + b[o] + b[n]) >> 2, (uint32_t)(a[o + 1] + a[n + 1] + b[o + 1] + b[n + 1]) >> 2,
+                             (uint32_t)(a[o + 2] + a[n + 2] + b[o + 2] + b[n + 2]) >> 2);
+            }
+        }
+    }
+    if (now.x0 < now.x1) for (int y = now.y0 < 0 ? 0 : now.y0; y < now.y1 && y < FIG_H; y++) memset(fb + y * FIG_W * 3, 0, FIG_W * 3);
+    now = pics_now; fc_on = pics_fc; nraw = 0;
+    hz_hold = false;
+    clip_reset(); shape__clip_apply();
+}
+/// The columns of a row a disc covers, whole pixels and those its edge crosses; false: none.
+static bool disc_row(int y, float cx, float cy, float r, int x0, int x1, int *l, int *e, float *el, float *er)
+{
+    const float dy = y + 0.5f - cy;
+    if (fabsf(dy) >= r) return false;
+    const float h = sqrtf(r * r - dy * dy);
+    *el = cx - h; *er = cx + h;
+    *l = (int)floorf(*el); *e = (int)ceilf(*er);
+    if (*l < x0) *l = x0;
+    if (*e > x1) *e = x1;
+    return *l < *e;
+}
+static void edge_px(uint8_t *q, const uint8_t *was, float m)            // m of the picture's pixel, the rest what was there
+{
+    const int k = m <= 0 ? 0 : m >= 1 ? 256 : (int)(m * 256);
+    for (int c = 0; c < 3; c++) q[c] = (uint8_t)((was[c] * (256 - k) + q[c] * k) >> 8);
+}
+bool gfx_pic_blit(int i, float k, float tx, float ty, float a, bool over, float r, int cy0, int cy1)
+{
+    if (probing || !pics[i].px) return false;
+    const int alpha = a >= 1 ? 255 : (int)(a * 255 + 0.5f);
+    if (alpha <= 0 || k <= 0.01f) return true;
+    const float c = FIG_W / 2.0f, cx = c + tx, cy = c + ty, l = cx - c * k, t = cy - c * k, s = pics[i].w / (FIG_W * k);
+    int x0 = (int)lroundf(l), x1 = (int)lroundf(l + FIG_W * k), y0 = (int)lroundf(t), y1 = (int)lroundf(t + FIG_H * k);
+    if (x0 < 0) x0 = 0;
+    if (x1 > FIG_W) x1 = FIG_W;
+    if (y0 < cy0) y0 = cy0;
+    if (y1 > cy1) y1 = cy1;
+    if (y0 < cov_y0) y0 = cov_y0;
+    if (y1 > cov_y1) y1 = cov_y1;
+    if (fc_on) {
+        if (x0 < fc.x0) x0 = fc.x0;
+        if (x1 > fc.x1) x1 = fc.x1;
+        if (y0 < fc.y0) y0 = fc.y0;
+        if (y1 > fc.y1) y1 = fc.y1;
+    }
+    if (x1 - x0 < 8 || y1 - y0 < 8) return true;                        // (a sliver: the next frame shows more of it)
+    const int W = pics[i].w;
+    int sx0 = (int)lroundf((x0 - l) * s), sx1 = (int)lroundf((x1 - l) * s), sy0 = (int)lroundf((y0 - t) * s), sy1 = (int)lroundf((y1 - t) * s);
+    if (sx1 > W) sx1 = W;
+    if (sy1 > W) sy1 = W;
+    if (sx0 > sx1 - 4) sx0 = sx1 - 4;
+    if (sy0 > sy1 - 4) sy0 = sy1 - 4;
+    if (sx0 < 0) sx0 = 0;
+    if (sy0 < 0) sy0 = 0;
+    if (sx1 - sx0 < 4 || sy1 - sy0 < 4) return true;
+    const int dw = x1 - x0;
+    int m0, m1;
+    float el, er;
+    const bool round = r > 0 && !(k >= 0.999f && fabsf(tx) < 0.5f && fabsf(ty) < 0.5f);
+    if (round) {                                                        // what the picture's corners would cover, and its edge's pixels
+        size_t need = 0, o = 0;
+        for (int y = y0; y < y1; y++) need += disc_row(y, cx, cy, r, x0, x1, &m0, &m1, &el, &er) ? (size_t)(dw - (m1 - m0) + 2) * 3 : (size_t)dw * 3;
+        if (need > pics_sav_cap) {
+            heap_caps_free(pics_sav);
+            pics_sav_cap = (size_t)FIG_W * FIG_H;               // (the square less its disc, 0.22 of it, and the edges: once is enough)
+            if (pics_sav_cap < need) pics_sav_cap = need;
+            pics_sav = heap_caps_malloc(pics_sav_cap, MALLOC_CAP_SPIRAM);
+            if (!pics_sav) { pics_sav_cap = 0; pics_sav = heap_caps_malloc(need, MALLOC_CAP_SPIRAM); if (!pics_sav) return false; pics_sav_cap = need; }
+        }
+        for (int y = y0; y < y1; y++) {
+            const uint8_t *row = fb + y * FIG_W * 3;
+            if (!disc_row(y, cx, cy, r, x0, x1, &m0, &m1, &el, &er)) m0 = m1 = x1;
+            else { memcpy(pics_sav + o, row + m0 * 3, 3); memcpy(pics_sav + o + 3, row + (m1 - 1) * 3, 3); o += 6; }
+            memcpy(pics_sav + o, row + x0 * 3, (size_t)(m0 - x0) * 3); o += (size_t)(m0 - x0) * 3;
+            memcpy(pics_sav + o, row + m1 * 3, (size_t)(x1 - m1) * 3); o += (size_t)(x1 - m1) * 3;
+        }
+    }
+    if (!gfx_hw_img565(fb + (y0 * FIG_W + x0) * 3, dw, y1 - y0, pics[i].px + sy0 * W + sx0, W, sx1 - sx0, sy1 - sy0, alpha, over && alpha < 255,
+                       pics[i].px, pics[i].ver)) return false;
+    if (round) {
+        size_t o = 0;
+        for (int y = y0; y < y1; y++) {
+            uint8_t *row = fb + y * FIG_W * 3;
+            if (!disc_row(y, cx, cy, r, x0, x1, &m0, &m1, &el, &er)) m0 = m1 = x1;
+            else {
+                if (el > m0) edge_px(row + m0 * 3, pics_sav + o, m0 + 1 - el);
+                if (er < m1 && m1 - 1 > m0) edge_px(row + (m1 - 1) * 3, pics_sav + o + 3, er - (m1 - 1));
+                o += 6;
+            }
+            memcpy(row + x0 * 3, pics_sav + o, (size_t)(m0 - x0) * 3); o += (size_t)(m0 - x0) * 3;
+            memcpy(row + m1 * 3, pics_sav + o, (size_t)(x1 - m1) * 3); o += (size_t)(x1 - m1) * 3;
+        }
+    }
+    gfx_hash_dirty();
+    gfx_touch(x0, y0, x1, y1);
+    return true;
+}
+#else
+bool (*gfx_hw_to565)(uint16_t *dst, int dw, int dh, const uint8_t *src);
+void gfx_pics_sizes(int *under, int *top) { *under = *top = 0; }
+void gfx_pics_release(void) {}
+bool gfx_pics_alloc(void) { return false; }
+void gfx_pics_swap(void) {}
+bool gfx_pic_begin(void) { return false; }
+void gfx_pic_end(int i) { (void)i; }
+bool gfx_pic_blit(int i, float k, float tx, float ty, float a, bool over, float r, int cy0, int cy1)
+{
+    (void)i; (void)k; (void)tx; (void)ty; (void)a; (void)over; (void)r; (void)cy0; (void)cy1;
+    return false;
+}
+#endif
+
 static void clear_rect(rect_t r)
 {
     for (int y = r.y0; y < r.y1 && r.x0 < r.x1; y++) memset(fb + (y * FIG_W + r.x0) * 3, 0, (r.x1 - r.x0) * 3);
@@ -807,6 +1785,7 @@ void gfx_begin(void)
 {
     // sent, so it can be drawn again (never more than a few ms; if the panel ever stops answering, say so and draw on)
     static int late;
+    gfx_move_end(false);                             // (a frame of its own in the middle of a transition)
     int64_t tw = esp_timer_get_time();
     if (xSemaphoreTake(idle[cur], pdMS_TO_TICKS(500)) != pdTRUE) {
         // a board that shows whole frames shares its display (the watch's stock firmware): a frame waits there while the
@@ -821,15 +1800,29 @@ void gfx_begin(void)
     st.begin_wait += t_begin - tw;
     gfx_begin_wait_us = t_begin - tw;
     fb = fbs[cur];
+    gpu_wait();                                          // (none: a frame isn't sent before)
+    lazy = nbad = false; njobs = nout = nsent = 0; gfx_pic_wait_us = 0;
+    spr_frame++; spr_took = false; spr_drawn = spr_steps = spr_ahead_px = race_put = 0;
     // nothing to clear: the sender zeroed every row it sent, and what this buffer drew is inside what it sent
     keep = keep_next && board_frames; keep_next = false;
     static bool ring_was;                                // (between two ring frames only the ring changed, and it's redrawn)
     if (keep && !(ring_r && ring_was)) {                 // the frame before last, brought up to the last
-        for (int y = last_r.y0; y < last_r.y1; y++) {
-            size_t o = (y * FIG_W + last_r.x0) * 3;
-            memcpy(fb + o, fbs[cur ^ 1] + o, (last_r.x1 - last_r.x0) * 3);
+        for (int k = 0; k < (last_n ? last_n : 1); k++) {
+            const rect_t q = last_n ? last_rs[k] : last_r;
+            for (int y = q.y0; y < q.y1; y++) {
+                size_t o = (y * FIG_W + q.x0) * 3;
+                memcpy(fb + o, fbs[cur ^ 1] + o, (q.x1 - q.x0) * 3);
+            }
         }
-    } else if (board_frames && !keep) clear_rect(drawn[cur]);
+    } else if (board_frames && !keep) {
+        if (live_next) {                                               // (pics_go)
+            lazy = true; lazy_r = drawn[cur];
+            if ((lazy_n = spots ? nspot[cur] : -1) > 0) memcpy(spots[2], spots[cur], lazy_n * sizeof spots[0][0]);
+        } else clear_rect(drawn[cur]);
+    }
+    nspot[cur] = live_next && spots ? 0 : -1;
+    band_y = 0;
+    band_was = band_key[cur]; band_key[cur] = 0;     // (a frame that has none of it is black there)
     if (!keep) ring_r = 0;
     if (ring_r) ring_rows(clear_part);
     ring_was = ring_r;
@@ -876,6 +1869,7 @@ void gfx_touch(int x0, int y0, int x1, int y1)
         if (y1 > fc.y1) y1 = fc.y1;
         if (x0 >= x1 || y0 >= y1) return;
     }
+    if (live_next && !strip_on) { if (y0 < band_y) band_hit = true; spot_add((rect_t){ x0, y0, x1, y1 }); }
     if (x0 < now.x0) now.x0 = x0;
     if (y0 < now.y0) now.y0 = y0;
     if (x1 > now.x1) now.x1 = x1;
@@ -883,6 +1877,8 @@ void gfx_touch(int x0, int y0, int x1, int y1)
 }
 
 static void snap_take(void);
+static bool coarse;
+void gfx_coarse(void) { coarse = !probing; }
 
 /// gfx_trunc's dither, in the frame itself: every channel to 5 bits with one threshold for all three, so a grey is made of
 /// two greys the panel has, never of a green or a red. A level the panel has (l << 3 | l >> 2) stays as it is: flat
@@ -892,8 +1888,12 @@ static inline uint32_t dither4(uint32_t v, uint32_t off)       // four channels 
     uint32_t h = (v - (v >> 5 & 0x07070707) + off) & 0xF8F8F8F8;
     return h | (h >> 5 & 0x07070707);
 }
+volatile int64_t gfx__perf_dither_us, gfx__perf_pic_us, gfx__perf_send_us;
+
 void gfx__dither(uint8_t *f, int x0, int y0, int x1, int y1)
 {
+    extern volatile bool fig__perf_on;
+    int64_t dt0 = fig__perf_on ? esp_timer_get_time() : 0;
     for (int y = y0; y < y1; y++) {
         int xa, xb;                                                        // the row's part inside the round glass
         shape_round_inset(y, &xa, &xb);
@@ -917,10 +1917,12 @@ void gfx__dither(uint8_t *f, int x0, int y0, int x1, int y1)
         }
         for (int i = 0; p < end; p++, i++) *p = (uint8_t)dither4(*p, o[i]);
     }
+    if (dt0) gfx__perf_dither_us += esp_timer_get_time() - dt0;
 }
 
 void gfx_end(void)
 {
+    pics_settle();
     if (now.x0 >= now.x1) now = (rect_t){ 0, 0, 0, 0 };
     // what changed on the panel: this frame's drawing and the last one's (now cleared)
     rect_t prev = drawn[cur ^ 1], r;
@@ -961,8 +1963,13 @@ void gfx_end(void)
                        now.x1 > prev.x1 ? now.x1 : prev.x1, now.y1 > prev.y1 ? now.y1 : prev.y1 };
     drawn[cur] = now;
     last_r = r;
-    if (gfx_trunc && ring_r) ring_rows(dither_part);             // (the rest was, when it was drawn)
-    else if (gfx_trunc) gfx__dither(fb, r.x0, r.y0, r.x1, r.y1);
+    last_n = 0;
+    if (keep && retain && nreg && !nraw && nreg <= (int)(sizeof last_rs / sizeof last_rs[0])) memcpy(last_rs, regs, sizeof regs[0] * (last_n = nreg));
+    if (coarse || live_next) { coarse = false; }                 // (in motion nobody sees dither: a third of the frame's time)
+    else if (gfx_trunc && ring_r) ring_rows(dither_part);             // (the rest was, when it was drawn)
+    else if (gfx_trunc) {                                        // (between the parts it is the last frame's, dithered then)
+        for (int k = 0; k < (last_n ? last_n : 1); k++) { const rect_t q = last_n ? last_rs[k] : r; gfx__dither(fb, q.x0, q.y0, q.x1, q.y1); }
+    }
     ring_r = 0;
     if (begun < 2) begun++;
     // what the panel will show: stable when it's the frame it showed already (then the next frames are probed first)
@@ -990,9 +1997,18 @@ void gfx_end(void)
     }
     nreg = 0;
     if (gfx_mark_t0) { job.mark = gfx_mark_t0; gfx_mark_t0 = 0; mark_queued = esp_timer_get_time(); }
+    retain = fc_on = false;
+    if (move_next) {                         // kept back; the panel's own frame is with the board until gfx_move_end
+        move_next = false; moving = true;
+        if (xSemaphoreTake(idle[cur ^ 1], pdMS_TO_TICKS(500)) != pdTRUE) ESP_LOGW("gfx", "frame %d still with the display after 500 ms", cur ^ 1);
+        corners_black(fbs[0]); corners_black(fbs[1]);
+        return;
+    }
+    if (live_next || live) { job.nr = 0; last_n = 0; job.r = last_r = (rect_t){ 0, 0, FIG_W, FIG_H }; }
+    job.live = live = live_next; live_next = false;
+    if (!live) spr_epoch++;                  // (a still screen changed: so may the pictures' looks)
     xQueueSend(to_send, &job, portMAX_DELAY);
     cur ^= 1;
-    retain = fc_on = false;
 }
 
 // ----- shapes: spans with integer coverage and blending, in shapes.c -----
@@ -1079,6 +2095,46 @@ void gfx_cov_row(int x, int y, const uint8_t *cov, int n, uint32_t rgb, int alph
 }
 
 bool (*gfx_hw_cov)(uint8_t *px, int w, int h, const uint8_t *cov, uint32_t rgb, int alpha);
+bool (*gfx_hw_blend)(uint8_t *px, int w, int h, uint32_t argb);
+bool (*gfx_hw_img565)(uint8_t *dst, int dw, int dh, const uint16_t *src, int spitch_px, int sw, int sh, int alpha, bool over_bg, const void *base, uint32_t ver);
+#ifdef GFX_HW_IMG565_SELFTEST
+static bool img565_selftest(uint8_t *dst, int dw, int dh, const uint16_t *src, int spitch_px, int sw, int sh, int alpha, bool over_bg, const void *base, uint32_t ver)
+{
+    (void)base; (void)ver;
+    if (!dst) return true;
+    const int hr = dw > 1 ? (sw - 1) * 4096 / (dw - 1) : 0, vr = dh > 1 ? (sh - 1) * 4096 / (dh - 1) : 0;
+    const int a = alpha > 255 ? 255 : alpha < 0 ? 0 : alpha, inv = 255 - a;
+    for (int y = 0; y < dh; y++) {
+        int sy = (y * vr) >> 12;
+        for (int x = 0; x < dw; x++) {
+            int sx = (x * hr) >> 12;
+            uint16_t p = src[sy * spitch_px + sx];
+            int r = ((p >> 11) & 31) * 255 / 31, g = ((p >> 5) & 63) * 255 / 63, b = (p & 31) * 255 / 31;
+            uint8_t *q = dst + (y * FIG_W + x) * 3;
+            if (over_bg) {
+                q[0] = (uint8_t)((r * a + q[0] * inv + 127) / 255);
+                q[1] = (uint8_t)((g * a + q[1] * inv + 127) / 255);
+                q[2] = (uint8_t)((b * a + q[2] * inv + 127) / 255);
+            } else {
+                q[0] = (uint8_t)((r * a + 127) / 255);
+                q[1] = (uint8_t)((g * a + 127) / 255);
+                q[2] = (uint8_t)((b * a + 127) / 255);
+            }
+        }
+    }
+    return true;
+}
+static bool to565_selftest(uint16_t *dst, int dw, int dh, const uint8_t *src)
+{
+    for (int y = 0; y < dh; y++) for (int x = 0; x < dw; x++) {
+        const int sx = x * FIG_W / dw, sy = y * FIG_H / dh;
+        const uint8_t *a = src + (sy * FIG_W + sx) * 3, *b = dw < FIG_W && sx + 1 < FIG_W && sy + 1 < FIG_H ? a + FIG_W * 3 + 3 : a;
+        *dst++ = (uint16_t)((a[0] + b[0]) >> 4 << 11 | (a[1] + b[1]) >> 3 << 5 | (a[2] + b[2]) >> 4);
+    }
+    return true;
+}
+__attribute__((constructor)) static void img565_selftest_on(void) { gfx_hw_img565 = img565_selftest; gfx_hw_to565 = to565_selftest; }
+#endif
 #ifdef GFX_HW_COV_SELFTEST   // the host plays the board: the bench's frame hashes must stay what they are without it
 static bool cov_selftest(uint8_t *px, int w, int h, const uint8_t *cov, uint32_t rgb, int alpha)
 {
@@ -1096,7 +2152,7 @@ void gfx_cov_rect(int x, int y, const uint8_t *cov, int w, int h, uint32_t rgb, 
         int y0 = y < cov_y0 ? cov_y0 : y, y1 = y + h > cov_y1 ? cov_y1 : y + h;
         if (fc_on) { if (y0 < fc.y0) y0 = fc.y0; if (y1 > fc.y1) y1 = fc.y1; }
         if (y1 > y0 && w * (y1 - y0) >= GFX_HW_COV_MIN
-            && gfx_hw_cov(fb + (y0 * FIG_W + x) * 3, w, y1 - y0, cov + (y0 - y) * w, rgb, alpha > 256 ? 256 : alpha)) {
+            && !nout && gfx_hw_cov(fb + (y0 * FIG_W + x) * 3, w, y1 - y0, cov + (y0 - y) * w, rgb, alpha > 256 ? 256 : alpha)) {
             if (lsnap_on) lsnap_mark(x, y0, x + w, y1);
             return;
         }
@@ -1345,6 +2401,7 @@ static void snap_take(void)
 // The shadow with no send under way: both frames idle (the frame loop is the only one that queues them).
 static void shadow_take(void)
 {
+    gfx_live_end();
     snap_alloc();
     if (!snap || !shadow) { send("@ERR shot panel: panel on first\n", 32); return; }
     for (int i = 0; i < 2; i++) xSemaphoreTake(idle[i], portMAX_DELAY);
@@ -1390,6 +2447,7 @@ static void cmd_panel(const char *a, const char *b)
         uint16_t *p = shadow;
         if (bs.frames) { printf("@ERR panel: burst free first\n"); return; }
         shadow = NULL;
+        gfx_live_end();
         for (int i = 0; i < 2; i++) xSemaphoreTake(idle[i], portMAX_DELAY);    // (the sender is past it)
         for (int i = 0; i < 2; i++) xSemaphoreGive(idle[i]);
         heap_caps_free(p);
@@ -1405,6 +2463,7 @@ static void cmd_burst(const char *a, const char *b)
     if (!strcmp(a, "get") && b) { want_burst = atoi(b); console_poked = true; printf("@OK burst get\n"); return; }
     bool anew = strcmp(a, "free");
     if (bs.on) bs.on = false;
+    gfx_live_end();
     for (int i = 0; i < 2; i++) xSemaphoreTake(idle[i], portMAX_DELAY);
     for (int i = 0; i < 2; i++) xSemaphoreGive(idle[i]);
     heap_caps_free(bs.frames); heap_caps_free(bs.at); heap_caps_free(bs.off);

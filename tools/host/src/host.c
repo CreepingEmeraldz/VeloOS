@@ -157,9 +157,11 @@ void host_gfx_begin(void)
 {
     retained0 = fig__retained_frames;
     gfx_begin();
-    uint8_t *fb = gfx_rgb();
+    extern bool gfx_live_now(void);
+    // (a moving list's frame is blackened only as its rows are put, round them: asked for here it was all of it, and never as on the watch)
+    uint8_t *fb = gfx_live_now() && !opt.fresh ? NULL : gfx_rgb();
     if (opt.fresh) { memset(fb, 0, NPX * 3); gfx_invalidate(); }
-    if (opt.check && !host_whole) {
+    if (fb && opt.check && !host_whole) {
         int n = 0, x0 = FIG_W, y0 = FIG_H, x1 = -1, y1 = -1;
         for (int i = 0; i < NPX; i++)
             if (fb[i * 3] | fb[i * 3 + 1] | fb[i * 3 + 2]) {
@@ -511,6 +513,7 @@ static void run_line(char *line)
         char *sl = strchr(a, '/');                   // APP/KEY: that app's setting
         if (sl) { extern void fig__settings_ns(const char *, char *); char ns[16]; *sl = 0; fig__settings_ns(a, ns); settings_set_in(ns, sl + 1, strcmp(b, "-") ? b : ""); }
         else settings_set(a, strcmp(b, "-") ? b : "");
+        if (!strcmp(a, "scr.off")) { extern void fig_screen_off_after_set(int sec); fig_screen_off_after_set(atoi(b)); }   // (the OS reads it once)
         if (!strncmp(a, "fc.", 3)) { extern void fig__face_reload(void); fig__face_reload(); }
     }
     else if (!strcmp(cmd, "text")) {             // text tap|hold WORD|AT [S], text handle|grab caret|start|end DX DY [S]: the text view's
@@ -1613,6 +1616,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--check")) opt.check = true;
         else if (!strcmp(argv[i], "--fresh")) { opt.fresh = true; gfx_skip_off = true; }   // the reference: every frame drawn and sent
         else if (!strcmp(argv[i], "--whole")) host_whole = gfx_trunc = true;
+        else if (!strcmp(argv[i], "--moves")) host_moves = host_whole = gfx_trunc = true;
         else if (!strcmp(argv[i], "--hashes") && i + 1 < argc) opt.hashes = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--dump-frame") && i + 1 < argc) { if (opt.ndump < 64) opt.dump[opt.ndump++] = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "--tol") && i + 1 < argc) tol = atoi(argv[++i]);
@@ -1669,7 +1673,12 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "link-test")) { extern int link_test(void); r = link_test(); }
     else if (!strcmp(argv[1], "wasm-test")) { extern int wasm_test(void); r = wasm_test(); }   // installed apps (src/wasm_test.c)
     else { fprintf(stderr, "unknown command %s\n", argv[1]); return 2; }
-    if (opt.hashes) fclose(opt.hashes);
+    if (opt.hashes) {
+        fclose(opt.hashes);
+        static uint8_t rgb[NPX * 3];
+        host_panel_rgb(rgb);                      // (a transition the board shows blackens the corners outside the glass)
+        printf("last picture under the glass: %08x\n", (unsigned)esp_rom_crc32_le(0, rgb, sizeof rgb));
+    }
     if (opt.frames) fclose(opt.frames);
     fflush(stdout);
     _exit(r);                       // the firmware's tasks are parked on their waits: leave them there

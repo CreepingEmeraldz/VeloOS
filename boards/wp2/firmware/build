@@ -31,5 +31,10 @@ elf=thumbv7em-none-eabi/release
 llvm-objcopy -O binary "$here/stub/target/$elf/figos-wp2-stub" "$out/wp2-stub.bin"
 # the image: figOS (make -C boards/wp2, from shell/build.rs) and the stock bridge; build.rs also writes the fonts
 (cd "$here/shell" && cargo build --release)
+# what the board defines is in the image, not the OS's empty default of it (../Makefile PLATFORM_OBJS)
+lib=$(find "$here/shell/target/$elf/build" -name libwp2board.a -printf "%T@ %p\n" | sort -rn | head -1 | cut -d" " -f2-)
+left=$(comm -12 <(arm-none-eabi-nm "$lib" 2>/dev/null | awk '$2 == "T" { print $3 }' | sort -u) \
+                <(arm-none-eabi-nm "$here/shell/target/$elf/figos-shell" | awk '$2 == "W" { print $3 }' | sort -u))
+if [ -z "$lib" ] || [ -n "$left" ]; then echo "the board's own functions are not in the image: ${left:-no libwp2board.a}" >&2; exit 1; fi
 llvm-objcopy -O binary --set-section-flags .data=alloc,load,contents "$here/shell/target/$elf/figos-shell" "$out/figos.bin"
 uv run --locked --project "$sdk" python "$here/pack.py" "$@"

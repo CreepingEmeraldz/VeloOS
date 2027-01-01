@@ -1,6 +1,8 @@
 // The charging motion: two strokes of light draw a bolt, a ring opens round the glass, a gap runs round it and stops where
 // the battery is, and the bolt rises over the time. Measured frame by frame (30 ms each) from the user's own
 // recording; the tables below are those frames, so it plays the same however many frames a second a board makes.
+// It stays while the device charges, its bolt breathing: a touch or a press puts it away, and it is back, dimmed, when the
+// screen would have gone off (os.c, screen_timer). Off the charger the face is there again.
 // Once the ring stands only what moves is drawn and sent: the gap's two ends, the column in the middle.
 #include <math.h>
 #include <stdio.h>
@@ -26,14 +28,18 @@
 #define RING_R 222.0f
 #define RING_W 12.0f
 #define DIGITS 93.0f                     // how tall the hour's and the minutes' digits stand
-#define HOLD 4.0f                        // it stays this long once it's there
+#define THERE 3.2f                       // all of it stands, s
 #define FADE 0.18f
+#define APART 8                          // off the charger this long without a break, s: then going on is news
+#define FULL_S 3600                      // a full battery's charger stops and starts by itself: not played again this long after the last
 
 static struct {
-    bool on, dark, known, plugged, finger;
-    double t0, at, offAt, seen;          // begun; the battery's last look; off the charger since; the end's fade begun (0: not)
+    bool on, rest, known, finger;        // rest: it was not played, it stands since t0
+    double t0, at, onAt, seen;           // begun; the battery's last look; last on the charger; the end's fade begun (0: not)
     float k, was;                        // the recording's frame now, and at the last pass
-    int pct;
+    float breath;                        // the bolt's, 0…1
+    int bolt[4];                         // where it stands
+    int pct, shift;                      // shift: the minutes it stands (the column moves a little with them, for the panel's sake)
 } S;
 
 /// A table of the recording: v[0] at frame k0, one value every `step` frames, straight between them, held at the ends.
@@ -64,7 +70,7 @@ static float turn(float k) { return AT(GAP, 47, 2, k); }          // how far rou
 
 // ----- when -----
 
-/// The setting "charge.look", "0": never. (The simulator's scenarios: only when they set it, as the screen-off timer.)
+/// The setting "charge.look" (Settings › Display), "0": never. (The simulator's scenarios: only when they set it, as the screen-off timer.)
 static bool wanted(void)
 {
     char v[4] = "";
@@ -77,18 +83,24 @@ static bool wanted(void)
 }
 
 bool fig__charge_on(void) { return S.on; }
-void fig__charge_start(double now, bool dark)
+bool fig__charge_look(int set)
 {
-    S.on = true; S.dark = dark; S.t0 = now; S.seen = 0; S.k = S.was = 2;
+    if (set >= 0) settings_set("charge.look", set ? "1" : "0");
+    char v[4] = "";
+    return !settings_get("charge.look", v, sizeof v) || v[0] != '0';
 }
-void fig__charge_end(bool stay) { if (stay) S.dark = false; if (S.on && S.seen <= 0) S.seen = fig_now(); }
-static int gone(void)
+void fig__charge_start(double now, bool rest)
+{
+    S.on = true; S.rest = rest; S.t0 = now; S.seen = 0; S.k = S.was = rest ? 102 : 2; S.breath = 1; S.shift = 0;
+}
+void fig__charge_end(void) { if (S.on && S.seen <= 0) S.seen = fig_now(); }
+bool fig__charge_docked(double now) { return S.known && !S.on && now - S.onAt < 3 && wanted(); }
+bool fig__charge_dim(double now) { return S.on && (S.rest || now - S.t0 > 10); }
+static void gone(void)
 {
     S.on = false;
     gfx_invalidate();
-    if (S.dark) return -1;
     fig__face_wake();                                            // (the face, when it shows, comes in as after a lock)
-    return 0;
 }
 int fig__charge_step(double now, bool dark)
 {
@@ -97,25 +109,31 @@ int fig__charge_step(double now, bool dark)
         S.at = now;
         bool usb = false, chg = false;
         int pct = board_caps() & BOARD_CAP_BATTERY ? board_battery(&usb, &chg) : -1;
-        bool on = pct >= 0 && (usb || chg);
-        if (pct >= 0) S.pct = pct > 100 ? 100 : pct;
-        if (!S.known) { S.known = true; S.plugged = on; S.offAt = -100; }     // (as it starts: not news)
-        if (on && !S.plugged && now - S.offAt > 3 && !S.on && wanted()) r = 1;            // (the pins find each other in a few tries)
-        if (!on && S.plugged) { S.offAt = now; if (S.on) S.seen = S.seen > 0 ? S.seen : now; }
-        S.plugged = on;
+        if (pct >= 0) {                                          // (no answer isn't off the charger)
+            const bool on = usb || chg;
+            S.pct = pct > 100 ? 100 : pct;
+            if (!S.known) { S.known = true; S.onAt = on ? now : -100; }           // (as it starts: not news)
+            else if (on && !S.on && now - S.onAt > APART && wanted()) r = S.pct < 100 || S.t0 <= 0 || now - S.t0 > FULL_S ? 1 : 2;
+            if (on) S.onAt = now;                                // (the pins find each other in a few tries)
+            else if (S.on && S.seen <= 0 && now - S.onAt > 1) S.seen = now;
+        }
     }
     if (!S.on) return r;
-    if (fig_dialog_any() || fig_notify_showing()) { S.dark = false; return gone(); }     // a call, an alarm: at once
-    float t = (float)(now - S.t0);
-    S.was = S.k; S.k = frame_of(t);
-    if (S.seen <= 0 && t > 3.1f + HOLD) S.seen = now;
-    if (S.seen > 0 && now - S.seen >= FADE) return gone();
+    if (fig_dialog_any() || fig_notify_showing()) { gone(); return 0; }              // a call, an alarm: at once
+    const float t = (float)(now - S.t0);
+    S.was = S.k;
+    if (!S.rest) S.k = frame_of(t);
+    if (S.rest || t > THERE) {
+        S.shift = (int)(t / 60);
+        S.breath = roundf((0.5f + 0.5f * cosf(fmodf(t - (S.rest ? 0 : THERE), 3.6f) / 3.6f * 2 * FIG_PI)) * 48) / 48;
+    }
+    if (S.seen > 0 && now - S.seen >= FADE) gone();
     return 0;
 }
 bool fig__charge_touch(bool on)
 {
     if (!S.on && !S.finger) return false;
-    if (on && !S.finger) { S.finger = true; fig__charge_end(true); }
+    if (on && !S.finger) { S.finger = true; fig__charge_end(); }
     if (!on) S.finger = false;
     return true;
 }
@@ -174,7 +192,10 @@ static bool words(char *h, char *m, char *d, size_t n)
 void fig__charge_draw(void)
 {
     const fig_xf_t f = { 1, 0, 0 };
-    const float k = S.k, a = S.seen > 0 ? 1 - ramp((float)(fig_now() - S.seen), 0, FADE) : 1, part = S.pct / 100.0f;
+    const float k = S.k, part = S.pct / 100.0f;
+    const float a = (S.seen > 0 ? 1 - ramp((float)(fig_now() - S.seen), 0, FADE) : 1) * (S.rest ? ramp((float)(fig_now() - S.t0), 0, 0.3f) : 1);
+    static const int8_t DX[4] = { 0, 3, 0, -3 }, DY[4] = { 0, 2, 4, 2 };
+    const float mx = DX[S.shift & 3], my = DY[S.shift & 3];
     if (k >= 30) {
         float out = AT(R_OUT, 30, 1, k), w = 6 + 6 * ramp(k, 31, 40), ra = AT(R_IN, 30, 1, k) * a, u = turn(k);
         if (u <= 0) fig_gfx_arc(gfx_px(C), gfx_px(C), gfx_px(out - w / 2), gfx_px(w), 0, 2 * FIG_PI, MINT, ra);
@@ -189,16 +210,17 @@ void fig__charge_draw(void)
     snprintf(pc, sizeof pc, "%d%%", S.pct);
     const fig_text_style_t *ps = small(0);
     const float pw = fig_text_width(ps, pc), group = 17 + 5 + pw, bx = C - group / 2 + 8.5f;
-    const float x = k < 90 ? C : bx + (C - bx) * AT(B_LEFT, 90, 1, k);
-    bolt(x, AT(B_RISE_Y, 65, 2, k), k < 65 ? AT(B_SIZE, 2, 4, k) : AT(B_RISE_K, 65, 2, k), AT(B_DRAWN, 2, 2, k), ramp(k, 27.6f, 44), a);
-    if (k > 90) fig_text_mid(ps, pc, &f, C + group / 2 - pw / 2, 90, MINT, a * AT(P_IN, 90, 1, k));
+    const float x = (k < 90 ? C : bx + (C - bx) * AT(B_LEFT, 90, 1, k)) + mx;
+    if (k >= 102) { S.bolt[0] = (int)x - 11; S.bolt[1] = (int)(89 + my) - 16; S.bolt[2] = (int)x + 12; S.bolt[3] = (int)(89 + my) + 17; }
+    bolt(x, AT(B_RISE_Y, 65, 2, k) + my, k < 65 ? AT(B_SIZE, 2, 4, k) : AT(B_RISE_K, 65, 2, k), AT(B_DRAWN, 2, 2, k), ramp(k, 27.6f, 44), a * (0.35f + 0.65f * S.breath));
+    if (k > 90) fig_text_mid(ps, pc, &f, C + mx + group / 2 - pw / 2, 90 + my, MINT, a * AT(P_IN, 90, 1, k));
     if (k > 73) {
         char h[8], m[8], d[16];
         if (!words(h, m, d, sizeof h)) return;
-        const float o = AT(T_OFF, 73, 1, k);
-        fig_text_mid(digits(), h, &f, C, 174.5f + o, DEEP, a * ramp(k, 73, 75));
-        if (k > 78) fig_text_mid(digits(), m, &f, C, 293 + o, MINT, a * ramp(k, 78, 80));
-        if (k > 81) fig_text_mid(small(1), d, &f, C, 370 + o, MINT, a * ramp(k, 81, 84));
+        const float o = AT(T_OFF, 73, 1, k) + my;
+        fig_text_mid(digits(), h, &f, C + mx, 174.5f + o, DEEP, a * ramp(k, 73, 75));
+        if (k > 78) fig_text_mid(digits(), m, &f, C + mx, 293 + o, MINT, a * ramp(k, 78, 80));
+        if (k > 81) fig_text_mid(small(1), d, &f, C + mx, 370 + o, MINT, a * ramp(k, 81, 84));
     }
 }
 
@@ -219,6 +241,18 @@ int fig__charge_boxes(int b[][4], int max)
 {
     const float k = S.k, p = S.was;
     if (S.seen > 0 || max < 3 || p < 2.01f) return 0;
+    if (p >= 102) {                                              // it stands: the bolt alone, till the time or the battery changes
+        static uint32_t drawn;
+        struct tm tm = { 0 };
+        fig__clock_now(&tm);
+        const bool in = S.rest && fig_now() - S.t0 < 0.4;
+        const uint32_t is = in ? 0 : 1u << 31 | (uint32_t)(S.shift & 3) << 24 | (uint32_t)S.pct << 16 | (uint32_t)(tm.tm_mday * 1440 + tm.tm_hour * 60 + tm.tm_min);
+        const bool same = is && is == drawn;
+        drawn = is;
+        if (!same) return 0;
+        memcpy(b[0], S.bolt, sizeof S.bolt);
+        return 1;
+    }
     int n = 0;
     if (k < 30) {
         float s = AT(B_SIZE, 2, 4, p) + 0.06f;

@@ -77,7 +77,7 @@ static void buttons(const fig_xf_t *f, float a, const btn_t *b, int n, bool play
 void media_why_not(const fig_xf_t *f, float a, cp_media_state_t s)
 {
     if (s == CP_MEDIA_OFFLINE) fig__phone_page(f, a, FIG_ICON_SMARTPHONE, cp_err_title(CP_ERR_OFFLINE), cp_err_text(CP_ERR_OFFLINE));
-    else if (s == CP_MEDIA_NO_ACCESS) fig__phone_page(f, a, FIG_ICON_LOCK, "Allow it on the phone", "In IDK Companion, turn on notification access");
+    else if (s == CP_MEDIA_NO_ACCESS) fig__phone_page(f, a, FIG_ICON_LOCK, "Allow it on the phone", "In VeloOS there, turn on notification access");
     else if (s == CP_MEDIA_NONE) fig__phone_page(f, a, FIG_ICON_MUSIC_NOTE, "Nothing playing", "Start a song on your phone, or go on with the last one");
     else fig__phone_line(&FIG_TYPE_BODY_LARGE, "Asking your phone", f, C, 296, 330, fig_theme()->onSurfaceVariant, a);
 }
@@ -166,7 +166,7 @@ static void draw(const fig_xf_t *f, float a)
     if (m->state != CP_MEDIA_ON) { media_why_not(f, a, m->state); return; }
     int pw = 0, ph = 0; uint32_t pv = 0;
     const uint16_t *px = cp_pic(CP_PIC_COVER, 0, &pw, &ph, &pv);
-    if (px) fig__phone_picture(f, a * COVER_A, px, pw, ph, pv);
+    if (px) fig__phone_backdrop(f, a, px, pw, ph, pv, COVER_A);
     fig__phone_line(&FIG_TYPE_TITLE_MEDIUM, m->now.title, f, C, 80, 300, th->onSurface, a);
     fig__phone_line(&FIG_TYPE_BODY_MEDIUM, m->now.artist, f, C, 120, 340, th->onSurfaceVariant, a);
     if (m->dur_s > 0) {
@@ -249,7 +249,7 @@ static void tile_draw(const fig_xf_t *f, float a)
     }
     fig__phone_line(&FIG_TYPE_TITLE_MEDIUM, on ? m.now.title : m.state == CP_MEDIA_OFFLINE ? cp_err_title(CP_ERR_OFFLINE) : "Nothing playing",
                     f, C, on ? 211 : 200, on ? 400 : 370, th->onSurface, a);
-    fig__phone_line(&FIG_TYPE_BODY_MEDIUM, on ? m.now.artist : m.state == CP_MEDIA_OFFLINE ? "Open IDK Companion" : "Play one on your phone",
+    fig__phone_line(&FIG_TYPE_BODY_MEDIUM, on ? m.now.artist : m.state == CP_MEDIA_OFFLINE ? "Open VeloOS on the phone" : "Play one on your phone",
                     f, C, 242, on ? 360 : 380, th->onSurfaceVariant, a);
     if (on) buttons(f, a, TILE_B, 3, m.now.playing, -1);
 }

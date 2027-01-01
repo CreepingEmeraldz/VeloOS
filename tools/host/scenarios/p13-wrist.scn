@@ -1,0 +1,43 @@
+# Wrist gestures (Settings; the CMF Watch Pro 2's own, sys/settings_app.c): off once on the first start, whatever the stock had;
+# on, a turn and a shake each do what was chosen.
+companion on
+wait 2
+companion playing Song|Artist
+wait 1
+swipe down
+wait 1
+tap 233 272
+wait 1
+expect screen settings
+drag 233 380 233 120 0.4
+wait 0.8
+drag 233 380 233 120 0.4
+wait 0.8
+expect text Wrist gestures
+expect text Take the tour
+shot 1-settings
+# off: nothing
+console wrist turn
+wait 1
+expect screen settings
+tap 233 366
+wait 1
+expect screen wrist gestures
+expect no-text Turn your wrist
+shot 2-off
+tap 233 180
+wait 1
+expect text Turn your wrist
+shot 3-on
+drag 233 380 233 60 0.4
+wait 0.8
+drag 233 380 233 200 0.4
+wait 0.8
+shot 4-choices
+# the shake plays or pauses, as it comes
+console wrist shake
+wait 1
+expect companion media 2
+console wrist turn
+wait 1
+expect companion media 4

@@ -1,5 +1,7 @@
-# Put on the charger (sys/charge.c): from the dark, over an app, a touch puts it away, a notification too
+# Put on the charger (sys/charge.c): from the dark, over an app; it stays while the watch charges; a touch puts it away, a
+# notification too, and it is back when the screen would have gone off
 set charge.look 1
+set scr.off 10
 battery 81
 wait 1
 console lock
@@ -8,34 +10,79 @@ battery 81 charging
 film charge 36 3
 wait 3.5
 expect text 81%
+expect text Sat 17
 shot 01-there
-wait 5
-shot 02-off-again
-battery 81
+# it stays, dimmed, and moves with the minutes
+wait 70
+expect text Sat 17
+film breath 12 8
+shot 02-stays
+battery 82 charging
+wait 1
+expect text 82%
+# off the charger: the face, and the screen goes off as always
+battery 82
+wait 3
+expect no-text Sat 17
+shot 03-off-it
 press top
-wait 4
+wait 6
 # over an app: it comes back
 open timer
 wait 1
 battery 34 charging
 wait 4.2
-expect text 34%
-shot 03-over-an-app
+expect text Sat 17
+shot 04-over-an-app
 tap 233 233
 wait 0.6
 expect app timer
-expect no-text 34%
-shot 04-back
+expect no-text Sat 17
+shot 05-back
+# left alone it is there again in place of a dark screen
+wait 11
+expect text Sat 17
+shot 06-again
+tap 233 233
+wait 0.6
+expect app timer
+# the pins lose each other for a moment: not a second time
 battery 34
-wait 4
+wait 3
+battery 34 charging
+wait 2
+expect no-text Sat 17
+battery 34
+wait 9
 home
 wait 1
+# full, soon after the last: it stands there at once, not played
 battery 100 charging
-wait 4.2
-shot 05-full
+wait 1.5
+expect text Sat 17
+shot 07-full
 notify timer Hello|It goes for this
 wait 1
-expect no-text Wed 30
-shot 06-notified
+expect no-text Sat 17
+shot 08-notified
+wait 16
+expect text Sat 17
 battery 100
 wait 6
+expect no-text Sat 17
+# full: its charger stops and starts by itself
+wait 10
+battery 100 charging
+film again 6 6
+expect text Sat 17
+battery 100
+wait 2
+# the switch
+set charge.look 0
+battery 50
+wait 10
+battery 50 charging
+wait 14
+expect no-text Sat 17
+battery 50
+wait 1

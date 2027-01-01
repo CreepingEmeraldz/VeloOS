@@ -1,0 +1,8 @@
+set charge.look 1
+battery 81
+wait 1
+frame-ms 40
+battery 81 charging
+film a 40 1
+film b 40 3
+wait 6

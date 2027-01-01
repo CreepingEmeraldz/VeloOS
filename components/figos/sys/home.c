@@ -17,6 +17,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "arabic.h"
 #include "fig_os.h"
 #include "curved_text.h"
 #include "esp_heap_caps.h"
@@ -58,6 +59,8 @@ static struct {
     float swipeDx;
     bool swipeDrag, swipeGo;
     fig_spring_t swipeX;
+    float shut, shutH;                // the gap it leaves: 0 as tall as it was (shutH) … 1 closed
+    float sweep;                      // Clear all: s since (0: not now): the cards go one after the other
     double backAt;                    // after Clear all: back to the face then (s, fig_now)
     double holdT;                     // a finger went down on a tile then (0: none, or it moved): the long press
     bool held;                        // the long press fired: its lift is no tap
@@ -368,16 +371,18 @@ void fig__home_reset(void)
 {
     init();
     fig__face_leave();
-    P.dragging = false; P.swipe = -1; P.swipeDrag = false; P.holdT = 0;
+    P.dragging = false; P.swipe = -1; P.swipeDrag = false; P.holdT = 0; P.sweep = 0;
     go_page(FIG_PAGE_FACE, true);
     fig_spring_snap(&P.zoom, 1); fig_spring_snap(&P.bounce, 1);
     P.pindT = 9; fig_spring_snap(&P.pindA, 0);
 }
 
+static bool slides(void);
 void fig__home_press(void)
 {
     init();
     if (fig__home_page() != FIG_PAGE_FACE || P.dragging) {
+        if (slides()) { P.dragging = false; go_page(FIG_PAGE_FACE, false); P.pos.resting = false; return; }   // on its way already: on to the face
         fig__home_reset();
         fig_spring_snap(&P.zoom, 0); fig_spring_to(&P.zoom, 1);
         return;
@@ -399,7 +404,7 @@ static uint32_t notesVer = (uint32_t)-1;
 static float card_height(const fig_note_t *n)
 {
     const fig_text_layer_t *ti = fig_text_layer(&FIG_TYPE_TITLE_MEDIUM, n->title, CARD_TW, 2, FIG_TEXT_LEFT);
-    const fig_text_layer_t *tx = n->text[0] ? fig_text_layer(&FIG_TYPE_BODY_MEDIUM, n->text, CARD_TW, 2, FIG_TEXT_LEFT) : NULL;
+    const fig_text_layer_t *tx = n->text[0] ? fig_text_layer(&FIG_TYPE_BODY_MEDIUM, n->text, CARD_TW, 2, fig_arabic_rtl(n->text, NULL) ? FIG_TEXT_RIGHT : FIG_TEXT_LEFT) : NULL;
     return 24 + 36 + 8 + (ti ? ti->box_h : 34) + (tx ? 4 + tx->box_h : 0) + 24;
 }
 
@@ -418,13 +423,7 @@ static void note_item(fig_list_t *L, int i, const fig_xf_t *f0, float a, float w
     int k = fig_note_find(nid[i]);
     const fig_note_t *n = fig_note_at(k);
     if (!n) return;
-    fig_xf_t g = *f0;
-    if (i == P.swipe) {                                          // swiped right: it follows the finger and fades
-        float dx = P.swipeDrag ? P.swipeDx : P.swipeX.value;
-        g = fig_xf_in(f0, (fig_xf_t){ 1, dx, 0 });
-        a *= clamp01(1 - fabsf(dx) / W);
-    }
-    const fig_xf_t *f = &g;
+    const fig_xf_t *f = f0;
     fig_rrect(f, 0, 0, w, h, r, th->surfaceContainer, a);
     if (pressed) fig_rrect(f, 0, 0, w, h, r, th->onSurface, a * FIG_STATE_PRESSED);
     // the header row: the app's icon and name, the time on the right
@@ -440,7 +439,24 @@ static void note_item(fig_list_t *L, int i, const fig_xf_t *f0, float a, float w
     float y = 24 + 36 + 8;
     const fig_text_layer_t *ti = fig_text_layer(&FIG_TYPE_TITLE_MEDIUM, n->title, CARD_TW, 2, FIG_TEXT_LEFT);
     if (ti) { fig_layer(ti, f, CARD_IN, y, th->onSurface, a); y += ti->box_h + 4; }
-    if (n->text[0]) fig_layer(fig_text_layer(&FIG_TYPE_BODY_MEDIUM, n->text, CARD_TW, 2, FIG_TEXT_LEFT), f, CARD_IN, y, th->onSurfaceVariant, a);
+    if (n->text[0]) fig_layer(fig_text_layer(&FIG_TYPE_BODY_MEDIUM, n->text, CARD_TW, 2, fig_arabic_rtl(n->text, NULL) ? FIG_TEXT_RIGHT : FIG_TEXT_LEFT), f, CARD_IN, y, th->onSurfaceVariant, a);
+}
+
+/// Where a card is that is on its way out (fig_list_t.place): it follows the finger, smaller and dimmer the further it is, as
+/// Wear's SwipeToDismiss. The list moves it as a picture, as it moves its rows.
+#define SWEEP_ROW 0.045f                                         // Clear all: a card starts this long after the one above it
+#define SWEEP_S 0.26f
+static void note_place(fig_list_t *L, int i, float *x, float *k, float *a)
+{
+    if (i < 1) return;
+    float dx = 0;
+    if (P.sweep > 0) {
+        const float t = clamp01((P.sweep - SWEEP_ROW * (float)(i - (L->sl.nvis ? L->sl.vis[0].index : 0))) / SWEEP_S);
+        dx = W * t * t;                                          // (away: it speeds up)
+    } else if (i == P.swipe) dx = P.swipeDrag ? P.swipeDx : P.swipeX.value;
+    if (dx <= 0) return;
+    const float p = clamp01(dx / W);
+    *x = dx; *k = 1 - 0.16f * p; *a = clamp01(1.08f - 1.08f * p);
 }
 
 /// Lays the list out again from the kept notifications. keep: the card at the anchor stays where it is (a new one
@@ -455,6 +471,15 @@ static void notes_build(bool keep)
     if (keep && NL->n > 1) {
         int an = NL->sl.anchor;
         edge = NL->sl.anchor_edge; up = NL->sl.anchor_up;
+        if (an == P.swipe) {                                     // (the one that just left: a neighbour of it, where that stands)
+            sl_layout(&NL->sl);
+            for (int k = 0; k < NL->sl.nvis; k++) {
+                const sl_frame_t *v = &NL->sl.vis[k];
+                if (v->index == P.swipe || (v->index < P.swipe && v->index != P.swipe - 1)) continue;
+                an = v->index; up = v->index < P.swipe; edge = (up ? v->y + v->h : v->y) - NL->sl.over.value;
+                if (v->index > P.swipe) break;
+            }
+        }
         if (an == 0 && !up) { an = 1; edge += NL->h[0] + NL->sl.spacing; }
         if (an >= 1 && an < NL->n) keepId = nid[an];
     }
@@ -467,7 +492,7 @@ static void notes_build(bool keep)
         nid[it] = no->id; NL->h[it] = (int16_t)card_height(no); NL->w[it] = FIG_ROW_W; NL->r0[it] = FIG_RADIUS_L;
     }
     fig_list_footer(NL, -1, "Clear all", true);                 // the list's action: its footer (EdgeButton)
-    NL->draw = note_item;
+    NL->draw = note_item; NL->place = note_place;
     fig_list_reset(NL, FIG_LIST_PAD_TOP, 0, false);
     if (keepId) {
         int at = -1;
@@ -476,7 +501,7 @@ static void notes_build(bool keep)
     }
     sl_layout(&NL->sl);
     notesVer = fig_notes_version();
-    P.swipe = -1;
+    P.swipe = -1; P.shut = 0;
 }
 
 static void notes_step(float dt, bool showing)
@@ -486,12 +511,26 @@ static void notes_step(float dt, bool showing)
     if (P.swipe >= 0 && (!fig_notes_count() || fig_note_find(P.swipeId) < 0)) {
         P.swipe = -1; P.swipeDrag = false; P.swipeGo = false; P.swipeDx = 0;
     }
-    // a swiped card: off to the right, then it's dismissed (the list closes up)
+    if (P.sweep > 0) {
+        P.sweep += dt;
+        if (P.sweep > SWEEP_S + SWEEP_ROW * (float)(NL->sl.nvis > 1 ? NL->sl.nvis - 1 : 0)) {
+            P.sweep = 0;
+            fig_notes_clear();
+            P.backAt = fig_now() + 0.4;                          // the empty state shows, then the face by itself
+        }
+    }
+    // a swiped card: off to the right, and the gap it leaves closes behind it; then it's dismissed
     if (P.swipe >= 0 && !P.swipeDrag) {
         fig_spring_step(&P.swipeX, dt);
-        if (!fig_spring_moving(&P.swipeX)) {
-            if (P.swipeGo) { int k = fig_note_find(P.swipeId); P.swipe = -1; fig_note_dismiss(k); notes_build(true); }
-            else P.swipe = -1;
+        if (P.swipeGo && P.swipeX.value > W * 0.55f) {
+            P.shut = fminf(1, P.shut + dt / 0.22f);
+            const float t = P.shut, s = t * t * (3 - 2 * t);
+            NL->h[P.swipe] = (int16_t)lroundf(P.shutH + (-NL->sl.spacing - P.shutH) * s);   // (its spacing too: the next one meets the last)
+            sl_scroll_by(&NL->sl, 0);
+        }
+        if (P.swipeGo ? P.shut >= 1 : !fig_spring_moving(&P.swipeX)) {
+            if (P.swipeGo) { fig_note_dismiss(fig_note_find(P.swipeId)); notes_build(true); }
+            P.swipe = -1;
         }
     }
     fig_list_step(NL, dt);
@@ -510,12 +549,11 @@ static void notes_draw(const fig_xf_t *f, float a)
 
 static void notes_tap(float x, float y)
 {
-    if (!fig_notes_count() || !NL) return;
+    if (!fig_notes_count() || !NL || P.sweep > 0) return;
     int i = fig_list_hit(NL, x, y);
     if (i == FIG_LIST_FOOTER) {
         fig_sfx(FIG_SFX_CLICK);
-        fig_notes_clear();
-        P.backAt = fig_now() + 0.4;                              // the empty state shows, then the face by itself
+        if (P.sweep <= 0) P.sweep = 0.001f;
         return;
     }
     if (i < 1 || i >= NL->n) return;
@@ -684,6 +722,7 @@ static void edit_step(float dt)
     if (!E) return;
     fig_spring_step(&E->pos, dt);
     fig_spring_step(&E->up, dt);
+    { extern void fig__list_moves(bool on); fig__list_moves(E->paging || E->pulling || fig_spring_moving(&E->pos) || fig_spring_moving(&E->up)); }
     if (E->going && E->up.value > 200) {
         E->going = false;
         fig_spring_init(&E->up, 0, FIG_SPRING_WEAR_EXPRESSIVE_FAST_SPATIAL, 0.3f);
@@ -864,7 +903,7 @@ static float home_time_alpha(void)
     float p = P.pos.value;
     int r = (int)roundf(p);
     float d = fabsf(p - r);
-    return page_has_time(r) ? clamp01(1 - d * 4) : 0;
+    return page_has_time(r) && r >= 0 && r < npages() ? clamp01(1 - d * 4) : 0;
 }
 
 static void home_enter(void)
@@ -874,14 +913,76 @@ static void home_enter(void)
     P.swipeDx = 0; P.holdT = 0; P.held = false; P.pressed = 0;
 }
 
+// ----- its pages as a motion the board shows (board.h board_move, as nav.c's transitions) -----
+//
+// Two pages side by side (SIDE), or the face over the page it was gone home from (HOME): the page that isn't on the panel
+// yet is drawn once, at rest, and the display moves the two. Past the pair's end the next one begins where it ended.
+static struct { bool on, tried, fresh, zoom; int lo, to, rested; float last, dt; } MV = { .rested = FIG_PAGE_FACE };
+static float move_out(void) { return clamp01(MV.zoom ? 1 - P.zoom.value : MV.lo + 1 - P.pos.value); }
+static bool slides(void) { return MV.on && !MV.zoom; }
+int fig__home_move(bool alone)
+{
+    init();
+    const float p = P.pos.value;
+    const bool zoom = fig_spring_moving(&P.zoom) || P.zoom.value < 1, paging = P.dragging || fig_spring_moving(&P.pos);
+    const bool way = (zoom != paging) && fig_nav_top() == &FIG_SCREEN_FACE && !fig_nav_moving() && !fig__face_editing();
+    const bool in = MV.zoom ? zoom : paging && p >= MV.lo && p <= MV.lo + 1;
+    if (MV.on && (!gfx_moving() || !way || !alone || !in)) {
+        const int at = (int)roundf(p);
+        MV.on = false; MV.rested = at;
+        if (gfx_moving()) gfx_move_end(MV.to == at);
+    }
+    if (!way) {
+        if (!zoom && !paging) { MV.rested = P.page; MV.tried = false; }
+        else MV.tried = true;
+        return 0;
+    }
+    if (!MV.on) {
+        if (MV.tried || !board_moves()) { MV.tried = true; return 0; }
+        if (!alone || gfx_moving() || fig_spring_moving(&P.bounce)) { MV.tried = true; return 0; }
+        if (zoom) { MV.lo = MV.rested; MV.to = FIG_PAGE_FACE; }
+        else {
+            if (p == MV.rested) return P.dragging ? 2 : 0;       // (a finger that hasn't said which way: the panel has it)
+            MV.lo = p > MV.rested ? MV.rested : MV.rested - 1;
+            MV.to = p > MV.rested ? MV.rested + 1 : MV.rested - 1;
+        }
+        if (zoom ? MV.rested == FIG_PAGE_FACE : p < MV.lo || p > MV.lo + 1) { MV.tried = true; return 0; }
+        MV.zoom = zoom;
+        MV.on = MV.fresh = true; MV.last = move_out(); MV.dt = 0;
+        return 1;
+    }
+    const float out = move_out();
+    // (a finger is followed, not foreseen)
+    gfx_move(MV.zoom ? BOARD_MOVE_HOME : BOARD_MOVE_SIDE, MV.zoom || MV.to > MV.lo, out, P.dragging || MV.dt <= 0 ? 0 : (out - MV.last) / MV.dt, (float[3]){ 0 });
+    MV.last = out;
+    return 2;
+}
+/// The page it goes to as it will stand there, its indicator with it (none past the first and the last: black).
+void fig__home_at_rest(void (*draw)(void))
+{
+    const __typeof__(P) was = P;
+    P.dragging = false;
+    fig_spring_snap(&P.pos, MV.to); fig_spring_snap(&P.zoom, 1); fig_spring_snap(&P.bounce, 1);
+    fig_spring_snap(&P.pindA, !MV.zoom && MV.to >= 0 && MV.to < npages() ? 1 : 0);
+    draw();
+    P = was;
+}
+
 static void home_step(float dt)
 {
     init();
+    if (MV.on) {
+        if (MV.fresh) { MV.fresh = false; dt = fminf(dt, 1 / 60.0f); }   // (drawing the page took its time: not the motion's)
+        MV.dt = dt;
+    }
     bool moving = fig_spring_step(&P.pos, dt) || P.dragging;
+    { extern void fig__list_moves(bool on); fig__list_moves((moving && (MV.tried || !board_moves())) || P.swipeDrag || P.swipe >= 0 || P.sweep > 0); }
+    if (MV.on && moving && !P.dragging && fabsf(P.pos.value - P.pos.target) < 1 / W) { fig_spring_snap(&P.pos, P.pos.target); moving = false; }   // under a pixel: it is there
     if (moving) P.pindT = 0; else P.pindT += dt;
     fig_spring_to(&P.pindA, P.dragging || moving || P.pindT < 0.6f ? 1 : 0);
     fig_spring_step(&P.pindA, dt);
     fig_spring_step(&P.zoom, dt);
+    if (MV.on && MV.zoom && P.zoom.value > 1 - 1 / W) fig_spring_snap(&P.zoom, 1);
     fig_spring_step(&P.bounce, dt);
     int pg = fig__home_page();
     if (pg > npages() - 1) go_page(npages() - 1, true);
@@ -969,10 +1070,10 @@ static bool home_drag(int phase, int axis, float dx, float dy, float v)
         P.pressed = 0; P.holdT = 0;
         if (axis == 0) {
             // on the notifications, a swipe right on a card dismisses it (there is no page left of them)
-            if (pg == FIG_PAGE_NOTES && dx > 0 && !P.dragging && NL && fig_notes_count() && P.swipe < 0) {
+            if (pg == FIG_PAGE_NOTES && dx > 0 && !P.dragging && NL && fig_notes_count() && P.swipe < 0 && P.sweep <= 0) {
                 int i = fig_list_hit(NL, P.downX, P.downY);
                 if (i >= 1 && i < NL->n) {
-                    P.swipe = i; P.swipeId = nid[i]; P.swipeDrag = true; P.swipeDx = dx; P.swipeGo = false;
+                    P.swipe = i; P.swipeId = nid[i]; P.swipeDrag = true; P.swipeDx = dx; P.swipeGo = false; P.shut = 0; P.shutH = NL->h[i];
                     return true;
                 }
             }
@@ -997,9 +1098,9 @@ static bool home_drag(int phase, int axis, float dx, float dy, float v)
         if (phase == FIG_DRAG_END) {
             P.swipeDrag = false;
             P.swipeGo = P.swipeDx > 92 || v > 450;
-            fig_spring_init(&P.swipeX, P.swipeDx, FIG_SPRING_WEAR_STANDARD_FAST_SPATIAL, 0.3f);
+            fig_spring_init(&P.swipeX, P.swipeDx, P.swipeGo ? FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL : FIG_SPRING_WEAR_EXPRESSIVE_FAST_SPATIAL, 0.3f);   // (kept: back with a little bounce)
             P.swipeX.velocity = v;
-            fig_spring_to(&P.swipeX, P.swipeGo ? W : 0);
+            fig_spring_to(&P.swipeX, P.swipeGo ? W * 1.1f : 0);
             if (P.swipeGo) fig_sfx(FIG_SFX_CLICK);
         }
         return true;
@@ -1031,8 +1132,8 @@ static bool home_rotary(int d)
 {
     extern void fig__rotary_pass(void);
     if (fig__face_editing()) {
-        int took = fig__face_rotary(d);                              // the editor's palettes
-        if (took < 0) fig__rotary_pass();                            // the picker's or the editor's list
+        int took = fig__face_rotary(d);                              // the picker's faces, the editor's choices
+        if (took < 0) fig__rotary_pass();                            // (none: a list's)
         return took > 0;
     }
     if (P.dragging) return true;

@@ -1,0 +1,39 @@
+# Settings › System: VG-Lite asked for with a question, turned on, and off again
+wait 5
+swipe down
+wait 1.2
+tap 233 271
+wait 1.2
+expect screen settings
+drag 233 420 233 40 0.2
+wait 1.5
+drag 233 420 233 40 0.2
+wait 1.5
+drag 233 420 233 40 0.2
+wait 1.5
+drag 233 420 233 40 0.2
+wait 2
+shot end
+tap 233 200
+wait 1.5
+expect screen system
+drag 233 420 233 40 0.2
+wait 1.5
+shot system-1
+drag 233 420 233 40 0.2
+wait 2
+shot system-2
+tap 233 170
+wait 1.2
+expect dialog
+expect text Try VG-Lite?
+shot question
+tap 305 357
+wait 4
+expect no-dialog
+expect text On:
+shot on
+tap 233 170
+wait 2
+expect text Off
+shot off

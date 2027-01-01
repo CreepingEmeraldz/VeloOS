@@ -179,7 +179,7 @@ static void frame_ring(void)
     }
     if (fig_locked()) fig__wake_now();
     else {
-        if (fig__charge_on()) fig__charge_end(true);
+        if (fig__charge_on()) fig__charge_end();
         if (!fig_nav_on_stack(&RING) && !fig_nav_moving()) fig_nav_push(&RING, FIG_ENTER_RISE);
     }
     if (t - R.t0 < RING_S) return;

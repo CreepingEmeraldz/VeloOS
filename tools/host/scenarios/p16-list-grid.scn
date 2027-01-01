@@ -1,0 +1,40 @@
+# The launcher's list and grid, one into the other again and again: neither may leave the glass black.
+wait 1
+press bottom
+wait 1.5
+expect screen apps
+drag 233 380 233 40 0.1
+wait 0.4
+drag 233 380 233 40 0.1
+wait 0.4
+drag 233 380 233 40 0.1
+wait 0.4
+drag 233 380 233 40 0.1
+wait 0.4
+wait 2.5
+shot 00-grid-end
+tap 233 400
+wait 0.1
+shot 01-a
+wait 1.2
+shot 01-b
+tap 233 400
+wait 0.1
+shot 02-a
+wait 1.2
+shot 02-b
+tap 233 400
+wait 0.1
+shot 03-a
+wait 1.2
+shot 03-b
+tap 233 400
+wait 0.1
+shot 04-a
+wait 1.2
+shot 04-b
+tap 233 400
+wait 0.1
+shot 05-a
+wait 1.2
+shot 05-b

@@ -22,8 +22,6 @@ wait 0.5
 button top double
 wait 1.2
 expect screen recents
-swipe left
-wait 1
 expect no-text Notes
 expect text Close all
 shot 01-without

@@ -51,6 +51,8 @@ OWN = {
     'orbit': ('apps/orbit/orbit_icon.c', 'ORBIT_ICON'),
     'playground': ('apps/playground/playground_icon.c', 'PLAYGROUND_ICON'),
     'tiltmaze': ('apps/tiltmaze/tiltmaze_icon.c', 'TILTMAZE_ICON'),
+    'music': ('apps/media/music_icon.c', 'MUSIC_ICON'),
+    'whatsapp': ('apps/whatsapp/whatsapp_icon.c', 'WHATSAPP_ICON'),
 }
 # the installable apps' (wasm-apps/): NAME → its .icon
 WASM = {

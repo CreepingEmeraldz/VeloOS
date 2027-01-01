@@ -1,0 +1,40 @@
+companion on
+wait 2
+open timer
+wait 1
+home
+wait 1
+button top down
+wait 0.08
+button top up
+wait 0.1
+button top down
+film fromface 16 2
+button top up
+wait 1.5
+expect screen recents
+press top
+wait 1.5
+expect screen face
+press top
+wait 1.5
+expect screen apps
+button top down
+wait 0.08
+button top up
+wait 0.1
+button top down
+film fromlaunch 16 2
+button top up
+wait 1.5
+expect screen recents
+swipe back
+wait 1
+expect screen face
+open timer
+wait 1
+swipe down
+wait 1
+button top double
+wait 1.5
+expect screen recents

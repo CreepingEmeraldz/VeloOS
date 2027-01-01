@@ -1,0 +1,92 @@
+# the home's pages (face, tiles, notifications) and the dialogs: the display moves them
+wait 1
+swipe left
+film tile1 12
+wait 1
+shot tile1
+expect still
+swipe left
+film tile2 12
+wait 1
+swipe right
+film back1 12
+wait 1
+swipe right
+wait 1
+swipe right
+film notes 12
+wait 1
+shot notes
+# past the first page: the rubber
+down 120 233
+move 160 233
+move 260 233
+frames 2
+move 330 233
+frames 3
+move 380 233
+frames 3
+shot rubber
+up
+wait 1
+swipe left
+wait 1
+shot face
+# a finger there and back, over the face to the other side
+down 233 233
+move 200 233
+frames 2
+move 120 233
+frames 2
+shot finger-tile
+move 300 233
+frames 3
+shot finger-notes
+move 236 233
+frames 2
+up
+wait 1
+shot face2
+# the crown over several pages, and home from there
+knob +3 0.3
+film crown 16
+wait 1
+shot tile3
+button top press
+film home 14
+wait 1
+shot home
+# caught on its way
+swipe left
+frames 3
+button top press
+wait 1
+shot home2
+# the power menu, in and out, then put away by a swipe
+button bottom hold
+film power 10
+wait 1
+expect dialog
+shot power
+tap 233 420
+film power-out 10
+wait 1
+expect no-dialog
+shot after
+button bottom hold
+wait 1
+down 40 200
+move 80 200
+move 200 200
+frames 2
+shot alert-pulled
+move 90 200
+frames 2
+up
+wait 1
+expect dialog
+swipe right
+film alert-away 10
+wait 1
+expect no-dialog
+shot end

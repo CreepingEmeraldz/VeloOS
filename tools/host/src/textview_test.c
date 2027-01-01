@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "arabic.h"
 #include "fig_os.h"
 #include "textview.h"
 
@@ -198,9 +199,39 @@ static void no_memory(void)
     CHECK(fig_text_layer(&FIG_TYPE_BODY_MEDIUM, "no block for this one", 0, 1, FIG_TEXT_LEFT) != NULL);
 }
 
+// Arabic and Latin on one line, as it is seen from the left: in s, D R W are letters of Arabic that don't join (dal, ra, waw)
+static bool seen(const char *s, const char *want)
+{
+    char in[200]; int k = 0;
+    for (; *s; s++) {
+        const char *u = *s == 'D' ? "\xD8\xAF" : *s == 'R' ? "\xD8\xB1" : *s == 'W' ? "\xD9\x88" : NULL;
+        if (u) { in[k++] = u[0]; in[k++] = u[1]; } else in[k++] = *s;
+    }
+    uint32_t cp[256];
+    const int n = fig_arabic_visual_line(in, in + k, cp, 256);
+    char out[257];
+    for (int i = 0; i < n; i++) out[i] = cp[i] == 0xFEA9 ? 'D' : cp[i] == 0xFEAD ? 'R' : cp[i] == 0xFEED ? 'W' : (char)cp[i];
+    out[n] = 0;
+    if (strcmp(out, want)) fprintf(stderr, "seen: \"%s\", not \"%s\"\n", out, want);
+    return !strcmp(out, want);
+}
+static void arabic(void)
+{
+    CHECK(seen("DRW DR", "RD WRD"));
+    CHECK(seen("DRWR two words DRWDR", "RDWRD two words RWRD"));         // Latin words keep their order
+    CHECK(seen("of words. DRWDRWDRW", "WRDWRDWRD .of words"));        // (a line of an Arabic paragraph that begins with them)
+    CHECK(seen("hello there DR", "hello there RD"));                  // an English line with an Arabic word
+    CHECK(seen("hello DR DW there", "hello WD RD there"));
+    CHECK(seen("DR 12:30 DW", "WD 12:30 RD"));
+    CHECK(seen("DR (DW) 50%", "50% (WD) RD"));
+    CHECK(seen("DRW +20 1,500", "1,500 +20 WRD"));
+    CHECK(seen("call 12 DR", "call 12 RD"));
+    CHECK(fig_arabic_rtl("\xD8\xAF\xD8\xB1 a", NULL) && !fig_arabic_rtl("ok \xD8\xAF", NULL) && !fig_arabic_rtl("12", NULL) && !fig_arabic_rtl("", NULL));
+}
+
 int textview_test(void)
 {
-    utf8(); graphemes(); words(); diff(); view(); no_memory();
+    arabic(); utf8(); graphemes(); words(); diff(); view(); no_memory();
     printf("textview: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

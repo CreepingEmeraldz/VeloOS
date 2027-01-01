@@ -7,10 +7,12 @@
 #include <string.h>
 
 #include "audio.h"
+#include "board.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "figos.h"
 #include "fig_list.h"
+#include "gfx.h"
 #include "top_bar.h"
 #include "shapes.h"
 #include "widgets.h"
@@ -315,9 +317,15 @@ static void level_to(const fig_menu_t *m)
     if (SL) SL->pressed = -1;
 }
 
+// The way down and up as the board moves it: the open blind and the bare screen, two still pictures (nav.c, "a transition
+// the board shows"). `open`: the frame drawn for it is the open one (the panel has the other); tried: this way was looked
+// at once; rested: the panel has shown it open.
+static struct { bool on, open, fresh, tried, rested; float last, dt, edge; } MV;
+
 static void sheet_begin(const fig_menu_t *m, int16_t height)
 {
     fig_menu_close_now();
+    MV.tried = MV.rested = false;
     D.toolOpen = D.toolPress = false;
     D.m = m; M = m; D.height = height; D.depth = 0; D.swap = 1; D.upIn = 0; D.backLevel = false;
     D.fromSlot = false; D.slot = -1; D.foldIn = 0;
@@ -419,9 +427,52 @@ static void slot_refresh(void)
     if (b && D.slot < b->n && b->slot[D.slot].kind == FIG_SLOT_BLIND) slot_copy(b, D.slot);
 }
 
+static bool on_the_way(void) { return D.live && (D.followOpen || D.followClose || D.followBack || D.closing || fig_spring_moving(&D.p)); }
+static float move_out(void) { return 1 - c01((D.p.value - D.slide) / (1 - D.slide)); }     // (no run along the rim: it is a sheet)
+int fig__menu_move(bool alone)
+{
+    const bool way = on_the_way();
+    if (MV.on && (!gfx_moving() || !way || !alone)) {                   // there; or something comes over it: drawn from here on
+        MV.on = false;
+        if (gfx_moving()) gfx_move_end((D.live && move_out() < 0.5f) == MV.open);
+    }
+    if (!way) {
+        if (D.live && D.p.value >= 0.999f) { MV.rested = true; MV.tried = false; }
+        return 0;
+    }
+    if (!MV.on) {
+        if (MV.tried || !board_moves()) return 0;
+        MV.tried = true;
+        if (!alone || gfx_moving() || fig_spring_moving(&D.hb)) return 0;
+        MV.on = MV.fresh = true; MV.open = !MV.rested; MV.last = move_out(); MV.dt = 0;
+        MV.edge = D.yb >= FULL_YB ? FIG_REF_H : D.yb;
+        return 1;
+    }
+    const float out = move_out();
+    // (a finger is followed, not foreseen)
+    const bool finger = D.followOpen || D.followClose || D.followBack;
+    gfx_move(BOARD_MOVE_BLIND, MV.open, out, finger || MV.dt <= 0 ? 0 : (out - MV.last) / MV.dt, (float[3]){ MV.edge, 0, 0 });
+    MV.last = out;
+    return 2;
+}
+void fig__menu_at_rest(void (*draw)(void))
+{
+    const __typeof__(D) was = D;
+    D.closing = D.followOpen = D.followClose = D.followBack = false;
+    D.live = MV.open;
+    fig_spring_snap(&D.p, 1); fig_spring_snap(&D.hb, D.yb); D.swap = 1;
+    draw();
+    D = was;
+}
+bool fig__menu_still(void) { return D.live && !D.down && !on_the_way() && !fig_spring_moving(&D.hb) && D.p.value >= 0.999f && !tool_of(D.m); }
+
 void fig__menu_step(float dt)
 {
     if (!D.live) return;
+    if (MV.on) {
+        if (MV.fresh) { MV.fresh = false; dt = fminf(dt, 1 / 60.0f); }  // (drawing that frame took its time: not the motion's)
+        MV.dt = dt;
+    }
     if (fig_nav_top() != D.over) { fig_menu_close_now(); return; }       // home, the launcher, a jump: it goes with its screen
     if (D.m && D.m->version && D.m->version() != ver) { sheet_build(true); fig_spring_to(&D.hb, D.yb); }
     slot_refresh();
@@ -429,7 +480,11 @@ void fig__menu_step(float dt)
     if (D.upIn > 0 && (D.upIn -= dt) <= 0) level_to(NULL);            // (in a submenu: back up a level, the new value shown)
     fig_spring_step(&D.hb, dt);
     D.swap += dt;
-    if (!D.down || !(D.followClose || D.followBack || D.followOpen)) fig_spring_step(&D.p, dt);
+    if (!D.down || !(D.followClose || D.followBack || D.followOpen)) {
+        fig_spring_step(&D.p, dt);
+        // (moved by the board it ends under a pixel from its place: past it there is nothing to show)
+        if (MV.on && (D.p.target > 0.5f ? move_out() < 1 / FULL_YB : move_out() > 1 - 1 / FULL_YB)) fig_spring_snap(&D.p, D.p.target);
+    }
     if (SL) fig_list_step(SL, dt);
     if (D.closing && D.p.value < 0.01f && !fig_spring_moving(&D.p)) {
         const fig_menu_t *m = D.m;
@@ -456,6 +511,9 @@ void fig__menu_draw(void)
     fig_color_t c0 = D.fromSlot ? th->surfaceContainerHigh : th->surfaceContainer, c1 = th->surfaceContainerLow;
     float k = c01(o * 2);
     fig_color_t bc = fig_rgb(lerpf_(c0.r, c1.r, k), lerpf_(c0.g, c1.g, k), lerpf_(c0.b, c1.b, k));
+    // its list on the move, or getting ready to: the rows are pictures that lie on its colour, as the panel has it
+    const uint32_t ground = gfx_panel_rgb((uint32_t)(c1.r * 255 + 0.5f) << 16 | (uint32_t)(c1.g * 255 + 0.5f) << 8 | (uint32_t)(c1.b * 255 + 0.5f));
+    if (gfx_live_now()) bc = fig_rgb((ground >> 16 & 255) / 255.0f, (ground >> 8 & 255) / 255.0f, (ground & 255) / 255.0f);
     // once it is the sheet (v > 0, sheet_outline) it spans the glass's whole width above the ends of its outer edge:
     // those rows are a plain fill, and only the band with the fillets is a polygon (the whole outline as one polygon,
     // every frame, was a third of the open blind's drawing)
@@ -486,7 +544,10 @@ void fig__menu_draw(void)
     } else if (ca > 0.004f && SL) {
         float edge = fminf(D.hb.value, bottom);
         SL->clip_bottom = edge - HANDLE_H + FIG_SPACE_XXS;               // the rows stop above the handle strip, at every height
-        fig_list_draw(SL, &f, ca * smooth(D.swap / SWAP_FADE));
+        const bool still = !on_the_way() && o >= 0.999f && D.swap >= SWAP_FADE;
+        gfx_sprites_on(still ? ground : 0);
+        fig_list_draw(SL, &f, still ? 1 : ca * smooth(D.swap / SWAP_FADE));
+        gfx_sprites_on(0);
         fig_rrect(&f, C - 24, edge - HANDLE_H / 2 - 3, 48, 6, 3, th->onSurfaceVariant, ca * 0.7f);   // the handle: pull up to close
     }
     fig__set_theme(NULL);
@@ -584,7 +645,7 @@ bool fig__menu_touch(bool on, float x, float y, double t)
         return true;
     }
     if (D.backLevel) { D.backLevel = false; if (x - D.x0 > 60 || D.vx > 600) { fig_sfx(FIG_SFX_CLICK); level_to(NULL); } return true; }
-    if (D.dragOwn) { if (SL) fig_list_drag(SL, FIG_DRAG_END, 1, y - D.y0); return true; }   // the list flings on
+    if (D.dragOwn) { if (SL) { fig__drag_v = D.vy; fig_list_drag(SL, FIG_DRAG_END, 1, y - D.y0); } return true; }   // the list flings on
     if (!in_sheet(x, y)) { fig_sfx(FIG_SFX_CLICK); fig_menu_close(); return true; }   // the strip below: closed
     if (tool_of(D.m)) {                                                 // a tool blind: a tap is its tool's (or the handle's)
         const fig_blind_tool_t *t = tool_of(D.m);

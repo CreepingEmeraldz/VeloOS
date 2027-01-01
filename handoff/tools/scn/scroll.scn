@@ -1,0 +1,40 @@
+# scrolling: the grid, Settings, lists. The log says how many pictures each scroll drew on its way (0: ready before)
+wait 1
+button top press
+wait 1
+expect screen apps
+drag 233 380 233 120 0.25
+wait 1.6
+shot grid
+drag 233 120 233 380 0.25
+wait 2.5
+drag 233 380 233 100 0.2
+wait 1.6
+home
+wait 0.6
+swipe down
+wait 1.2
+tap 233 271
+wait 1.2
+expect screen settings
+drag 233 380 233 120 0.25
+wait 1.6
+shot settings
+drag 233 120 233 380 0.25
+wait 2.5
+drag 233 380 233 60 0.15
+wait 1.6
+home
+wait 1
+open alarm
+wait 1.2
+drag 233 380 233 120 0.25
+wait 1.6
+shot alarm
+drag 233 120 233 380 0.25
+wait 1.6
+tap 233 200
+wait 1.5
+shot tapped
+home
+wait 1

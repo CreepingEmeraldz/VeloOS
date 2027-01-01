@@ -1,0 +1,44 @@
+# Settings > Display: the brightness bar in its row while the list rests, scrolls and stops; then dragged in place
+wait 1
+swipe down
+wait 1.2
+tap 233 272
+wait 1.2
+drag 233 400 233 120 0.3
+wait 1.0
+shot 00-settings
+expect text Display
+tap 233 300
+wait 1.5
+expect screen display
+shot 01-rest
+down 233 400
+move 233 380
+frames 2
+move 233 350
+frames 2
+move 233 330
+frames 2
+shot 02-scrolling
+move 233 350
+frames 2
+move 233 400
+frames 2
+up
+wait 2
+shot 03-back
+down 400 262
+move 360 262
+frames 1
+move 320 262
+frames 1
+shot 04-dragging
+move 240 262
+frames 1
+shot 05-dragging
+film row 8 1
+move 160 262
+frames 4
+up
+wait 1.5
+shot 06-after

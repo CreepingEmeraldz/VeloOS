@@ -123,13 +123,19 @@ static bool outside_glass(float x, float y)
 /// how many of those pixels fall outside the glass (cut by it).
 static void host_sem_text_layer_body(const fig_text_layer_t *l, float x, float y, float k, float a)
 {
-    if (!live() || !l || !l->cov || a <= 0.004f) return;
+    if (!live() || !l || a <= 0.004f) return;
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     int out = 0, ink = 0;
-    for (int j = 0; j < l->h; j++)
-        for (int i = 0; i < l->w; i++) {
-            if (l->cov[j * l->w + i] < 64) continue;
-            float px = x + (l->ox + i + 0.5f) * k, py = y + (l->oy + j + 0.5f) * k;
+    // (a long text has no picture of its own: its lines', text.c)
+    extern const fig_text_layer_t *text__para_line(const fig_text_layer_t *l, int i, int *in, int *down);
+    for (int part = 0; part < (l->cov ? 1 : l->lines); part++) {
+    int in = 0, down = 0;
+    const fig_text_layer_t *o = l->cov ? l : text__para_line(l, part, &in, &down);
+    if (!o || !o->cov) continue;
+    for (int j = 0; j < o->h; j++)
+        for (int i = 0; i < o->w; i++) {
+            if (o->cov[j * o->w + i] < 64) continue;
+            float px = x + (in + o->ox + i + 0.5f) * k, py = y + (down + o->oy + j + 0.5f) * k;
             if (px < x0) x0 = px;
             if (px > x1) x1 = px;
             if (py < y0) y0 = py;
@@ -137,6 +143,7 @@ static void host_sem_text_layer_body(const fig_text_layer_t *l, float x, float y
             if (outside_glass(px, py)) out++;
             ink++;
         }
+    }
     if (x1 < x0) return;                       // (spaces: no ink)
     sem_node_t *n = add(SEM_TEXT, layer_name(l), x0, y0, x1, y1, a);
     if (n) { n->out = (int)(out * k * k + 0.5f); n->ink = (int)(ink * k * k + 0.5f); }

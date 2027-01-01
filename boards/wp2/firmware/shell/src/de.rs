@@ -2,7 +2,7 @@
 //! The console's `detest` (boards/wp2 board.c): a rectangle filled by the stock's Display Engine ("de_acts", the 2D
 //! blitter its composer and LVGL use) in a buffer of figOS's. A probe: does it take RGB888 as its target, what does a
 //! call cost, does the composer mind. On figOS's thread, where a renderer's fills would come from.
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use wp2_core::load::sync_psram;
 
 // stock 1.0.0.73: the Zephyr `struct device` of "de_acts" { name, config, api, state, data }. Its api is the vendor
@@ -136,4 +136,117 @@ extern "C" fn wp2_de_blend(px: *mut u8, pitch: u32, w: u32, h: u32, argb: u32, m
     }
     stock!(f(2), fn(usize, i32) -> i32)(DE_DEV, inst);
     if r < 0 { -4 } else { 0 }
+}
+
+/// Pixels for wp2_de_copy: at, bytes a row, size, the engine's format (1: RGB888, 3 bytes; the others here 2). C's
+/// struct wp2_de_px.
+#[repr(C)]
+pub struct Px {
+    at: *mut u8,
+    pitch: u32,
+    w: u32,
+    h: u32,
+    format: u32,
+}
+impl Px {
+    fn len(&self) -> u32 {
+        self.pitch * (self.h - 1) + self.w * if self.format == RGB_888 { 3 } else { 2 }
+    }
+    fn buf(&self) -> Buf {
+        Buf { desc: Desc { size: self.pitch * self.h, format: self.format, pitch: self.pitch, width: self.w, height: self.h as u16 }, px_ofs: 0, addr: self.at as u32 }
+    }
+}
+
+/// figOS's thread: src stretched over to (the driver scales the front layer to the target's size by itself, 1/15 or more),
+/// at alpha 0…255 on the colour `back` (0xRRGGBB), or over what is there. fresh: src may still be in the CPU's cache. 0 done; < 0 as wp2_de_rect.
+#[unsafe(no_mangle)]
+extern "C" fn wp2_de_copy(to: &Px, src: &Px, alpha: u32, over: bool, fresh: bool, back: u32) -> i32 {
+    if GAVE_UP.load(Ordering::Relaxed) {
+        return -1;
+    }
+    let api = unsafe { *(DE_DEV as *const usize).add(2) as *const usize };
+    let f = |i: usize| unsafe { *api.add(i) };
+    // (the driver has three: while pictures are queued theirs does, and this one waits for them all)
+    let queued = QUEUE.load(Ordering::Relaxed);
+    let inst = if queued < 0 { stock!(f(1), fn(usize, u32) -> i32)(DE_DEV, 0) } else { queued };
+    if inst < 0 {
+        return -3;
+    }
+    let (t, s) = (to.buf(), src.buf());
+    sync_psram(to.at, to.len());
+    if fresh {
+        sync_psram(src.at, src.len());
+    }
+    // (no back buffer: the driver fills with its colour)
+    let under = if over { &t as *const Buf } else { core::ptr::null() };
+    let r = stock!(f(7), fn(usize, i32, *const Buf, *const Buf, u32, *const Buf, u32) -> i32)(DE_DEV, inst, &t, &s, alpha.min(255) << 24, under, 0xFF00_0000 | back);
+    if r >= 0 && stock!(f(11), fn(usize, i32, i32) -> i32)(DE_DEV, inst, 500) < 0 {
+        GAVE_UP.store(true, Ordering::Relaxed);
+        return -5;
+    }
+    if queued < 0 {
+        stock!(f(2), fn(usize, i32) -> i32)(DE_DEV, inst);
+    }
+    if r < 0 { -4 } else { 0 }
+}
+
+// A moving list's pictures, many in the engine's queue at once. Read in the stock's code (1.0.0.73) and the same in the vendor's
+// de_common.c: a command keeps its own copy of the buffers' descriptions, they run in order, one that finds the pool empty waits
+// for an entry, poll (0x2FFB279C) returns once the instance has none left, and the composer's frames have a pool of their own.
+// But there is one queue (0x2FFB32C8 appends, 0x2FFB31DC takes the first): a frame for the panel stands behind what is in it, and sent
+// late it would tear. So while one may come, one picture at a time, as before; more only once the panel has the last frame.
+static QUEUE: AtomicI32 = AtomicI32::new(-1); // the instance they go through, while some are out
+const INSTANCES: usize = 0x3801_F29C; // the driver's, 0x34 bytes each; +8: commands not done yet
+
+#[unsafe(no_mangle)]
+extern "C" fn wp2_de_room() -> bool {
+    let inst = QUEUE.load(Ordering::Relaxed);
+    inst < 0 || unsafe { core::ptr::read_volatile((INSTANCES + 0x34 * inst as usize + 8) as *const i32) } <= 0 || crate::surface::live_settled()
+}
+
+/// figOS's thread: what the CPU wrote to these n bytes goes out to PSRAM and leaves its cache (as wp2_de_rect's).
+#[unsafe(no_mangle)]
+extern "C" fn wp2_de_begin(at: *mut u8, n: u32) {
+    sync_psram(at, n);
+}
+
+/// figOS's thread: src stretched over to on `back`, as wp2_de_copy's, only queued. 0, or < 0 as wp2_de_rect.
+#[unsafe(no_mangle)]
+extern "C" fn wp2_de_put(to: &Px, src: &Px, alpha: u32, fresh: bool, back: u32) -> i32 {
+    if GAVE_UP.load(Ordering::Relaxed) {
+        return -1;
+    }
+    let api = unsafe { *(DE_DEV as *const usize).add(2) as *const usize };
+    let f = |i: usize| unsafe { *api.add(i) };
+    let mut inst = QUEUE.load(Ordering::Relaxed);
+    if inst < 0 {
+        inst = stock!(f(1), fn(usize, u32) -> i32)(DE_DEV, 0);
+        if inst < 0 {
+            return -3;
+        }
+        QUEUE.store(inst, Ordering::Relaxed);
+    }
+    if fresh {
+        sync_psram(src.at, src.len());
+    }
+    let (t, s) = (to.buf(), src.buf());
+    let r = stock!(f(7), fn(usize, i32, *const Buf, *const Buf, u32, *const Buf, u32) -> i32)(DE_DEV, inst, &t, &s, alpha.min(255) << 24, core::ptr::null(), 0xFF00_0000 | back);
+    if r < 0 { -4 } else { 0 }
+}
+
+/// figOS's thread: every one queued is in the frame. 0, or -5: not in 500 ms (the engine isn't asked again).
+#[unsafe(no_mangle)]
+extern "C" fn wp2_de_done() -> i32 {
+    let inst = QUEUE.swap(-1, Ordering::Relaxed);
+    if inst < 0 {
+        return 0;
+    }
+    let api = unsafe { *(DE_DEV as *const usize).add(2) as *const usize };
+    let f = |i: usize| unsafe { *api.add(i) };
+    if stock!(f(11), fn(usize, i32, i32) -> i32)(DE_DEV, inst, 500) < 0 {
+        GAVE_UP.store(true, Ordering::Relaxed);
+        return -5;
+    }
+    stock!(f(2), fn(usize, i32) -> i32)(DE_DEV, inst);
+    0
 }

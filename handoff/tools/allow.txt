@@ -1,0 +1,1 @@
+list-end | apps | *  # the launcher's list view ends in its own spacer row, under the stacked "Grid view" EdgeButton: the spacer is small on purpose

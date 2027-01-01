@@ -55,6 +55,9 @@ void fig_dialog_step(float dt);
 /// The transform and alpha the screens behind get, and TimeText's alpha over them.
 void fig_dialog_parent(fig_xf_t *f, float *a, float *time_a);
 void fig_dialog_draw(void);
+/// Their way in and out as the board's own motion, as ui/menu.h fig__menu_move (boards with board_moves only).
+int fig__dialog_move(bool alone);
+void fig__dialog_at_rest(void (*draw)(void));
 /// The touch while a dialog shows: true when it took it.
 bool fig_dialog_touch(bool on, float x, float y, double t);
 /// A finger on a dialog is forgotten (the screen locked): no tap fires.

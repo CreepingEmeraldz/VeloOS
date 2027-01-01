@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+<!-- Music: a record with a pair of notes over it -->
+<circle id="disc" cx="96" cy="96" r="96" fill="#0F5132"/>
+<circle cx="96" cy="96" r="70" fill="#1C7A4D"/>
+<circle cx="96" cy="96" r="50" fill="#26935F"/>
+<path d="M75 126V66q0-8 8-10l44-10q9-2 9 7v60h-16V76l-29 7v43Z" fill="#EFFFF5"/>
+<ellipse cx="73" cy="127" rx="19" ry="16" transform="rotate(-16 73 127)" fill="#EFFFF5"/>
+<ellipse cx="118" cy="114" rx="19" ry="16" transform="rotate(-16 118 114)" fill="#EFFFF5"/>
+</svg>

@@ -9,6 +9,8 @@
 #include <time.h>
 
 #include "usage.h"
+#include "gpu_draw.h"
+#include "perf_rec.h"
 #include "charge.h"
 #include "health_set.h"
 #include "fig_os.h"
@@ -175,7 +177,10 @@ static double now(void) { return esp_timer_get_time() / 1e6; }
 
 // ----- the heartbeat: where the frame loop is when it stops -----
 
-static volatile const char *phase = "start";
+static volatile const char *phase_own = "start", **phase_at = &phase_own;
+#define phase (*phase_at)
+/// What the frame loop is doing, kept at `at` from now on: a place a board's crash dump has (boards/wp2).
+void fig__phase_to(volatile const char **at) { *at = phase; phase_at = at; }
 static volatile uint32_t loops;
 static volatile bool asleep;          // the loop waits on purpose (the screen off: pm_wait)
 
@@ -206,6 +211,7 @@ static void setup_on_core1(void *done)
     ESP_LOGI(TAG, "setting up the board on core %d", xPortGetCoreID());
     board_init();
     gfx_init();
+    { extern void fig__app_icon_init(void); fig__app_icon_init(); }
     xSemaphoreGive((SemaphoreHandle_t)done);
     vTaskDelete(NULL);
 }
@@ -245,6 +251,7 @@ static void lock(double tn)
     fig_nav_touch_cancel(); fig_dialog_touch_cancel(); fig_notify_touch_cancel();
     for (int i = 0; i < napps; i++) if (apps[i]->on_lock) { const void *b = fig__blame_push(apps[i]); apps[i]->on_lock(); fig__blame_pop(b); }
     { extern void fig__wifi_lock(void); fig__wifi_lock(); }   // the setup hotspot doesn't stay open unseen
+    gfx_move_end(false); gfx_live_end();
     gfx_wait_idle(100);                // both frames sent before the panel sleeps
     // no finger on the glass as it locks (the timer's lock, two presses): the next touch wakes it; one still down must
     // lift first
@@ -330,7 +337,11 @@ static void wake(double tn)
                                 // (ViewConfiguration); a deliberate double press of a device button comes back down
                                 // in ~100-200 ms, and the launcher should feel at once: 250 ms
 
-static struct { bool was, held, taken, used, power; double t0, last_up; const fig_screen_t *s; const fig_app_t *app; int by; } top;
+#define TOP_DOUBLE 0.34         // the top button's double-press window from the first release: the recent apps
+static struct { bool was, held, taken, used, power; int presses; double t0, up; const fig_screen_t *s; const fig_app_t *app; int by; } top;
+/// Two presses of the top button came within TOP_DOUBLE, said once: a board whose button is told as presses, not as being
+/// down, where two may come between two frames (boards/wp2 board.c).
+__attribute__((weak)) bool board_top_twice(void) { return false; }
 static struct { bool was, held, used; int presses; double t0, up; } bot;   // presses: 1 after a first press's release
 
 /// show_face (nav-model §1, §4.7): screens above the face go with the home motion; with none, from another page of the
@@ -477,8 +488,13 @@ static void screen_timer(double tn, bool input)
         if (!capSaid) { capSaid = true; ESP_LOGW(TAG, "%s kept the screen on 10 min after the last touch: the timer runs again", fg->id); }
         keep = false;
     }
-    if (exempt || keep) { idleFrom = tn; dim(false); return; }
+    if (exempt || keep) { idleFrom = tn; dim(fig__charge_dim(fig_now())); return; }
     double idle = tn - idleFrom;
+    if (idle >= after && fig__charge_docked(fig_now()) && !fig_dialog_any() && !fig_notify_showing()) {        // (sys/charge.c)
+        if (glance) { glance = false; board_screen(true); }
+        fig__charge_start(fig_now(), true);
+        return;
+    }     // (sys/charge.c)
     if (idle >= after) { ESP_LOGI(TAG, "screen off after %d s", after); lock(tn); return; }
     dim(idle >= after - DIM_S);
 }
@@ -508,10 +524,24 @@ static void buttons(double tn)
     }
     // (the charging motion goes with any press, which is used up, as the lock does)
     const bool cover = locked || fig__charge_on();
-    if (((board_top() && !top.was) || (board_bottom() && !bot.was)) && fig__charge_on()) fig__charge_end(true);
+    if (((board_top() && !top.was) || (board_bottom() && !bot.was)) && fig__charge_on()) fig__charge_end();
     // top
-    bool on = board_top();
-    if (on && !top.was) { top.t0 = tn; top.held = top.taken = top.power = false; top.used = cover; if (locked) wake(tn); }
+    // One press acts on release straight away; if a second press comes within TOP_DOUBLE (or board_top_twice), finish
+    // any running transition from the first press and open the recent apps
+    bool on = board_top(), twice = board_top_twice();
+    if (on && !top.was) {
+        if (cover) top.presses = 0;
+        else if (top.presses == 1 && tn - top.up <= TOP_DOUBLE) twice = true;
+        top.t0 = tn; top.held = top.taken = top.power = false; top.used = cover;
+        if (locked) wake(tn);
+    }
+    if (twice && !top.used && !top.held && !locked) {
+        extern void fig__recent_open(void);
+        top.presses = 0; top.used = on;
+        fig_sfx(FIG_SFX_CLICK);
+        if (fig_nav_moving()) fig_nav_settle();
+        fig__recent_open();
+    }
     if (on && !top.used && !top.held && tn - top.t0 >= TOP_HOLD) { top.held = true; top.taken = top_hold_to_app(FIG_HOLD_DOWN); }
     // a knob's long press (its board has no reachable bottom button: the CrowPanel's BOOT is on its back): the power
     // menu, when the app in front didn't take the hold
@@ -519,17 +549,11 @@ static void buttons(double tn)
         top.power = true; fig_sfx(FIG_SFX_CLICK); fig_power_menu();
     }
     if (!on && top.was && !top.used) {
-        if (top.held) { if (top.taken) top_hold_to_app(FIG_HOLD_UP); }
-        else if (top.last_up > 0 && tn - top.last_up <= 0.30) {
-            extern void fig__recent_open(void);
-            top.last_up = 0;
-            fig_sfx(FIG_SFX_CLICK);
-            fig__recent_open();
-        } else {
-            top.last_up = tn;
-            top_press();
-        }
+        if (top.held) { if (top.taken) top_hold_to_app(FIG_HOLD_UP); top.presses = 0; }
+        else { top.presses = 1; top.up = tn; top_press(); }
     }
+    if (locked || (!on && top.presses == 1 && tn - top.up > TOP_DOUBLE)) top.presses = 0;
+    if (!on) top.used = false;
     top.was = on;
 
     // bottom
@@ -558,7 +582,7 @@ static void buttons(double tn)
 // ----- the developer kit's board commands (the simulator's words): info, open APP, home -----
 // They run on the console's task; open and home are handed to the frame loop.
 
-static volatile int devReq;                      // 1 open (devApp), 2 home, 3 tour, 4 notify, 5 face, 6 lock, 7 wake, 8 faces
+static volatile int devReq;                      // 1 open (devApp), 2 home, 3 tour, 4 notify, 5 face, 6 lock, 7 wake, 8 faces, 11 and 12 a wrist gesture
 static const fig_app_t *volatile devApp;
 
 static void cmd_info(const char *a, const char *b)
@@ -614,8 +638,15 @@ static bool devHave;
 static void cmd_have(const char *a, const char *b)
 {
     char id[24] = "";
-    if (a) sscanf(a, "%23s", id);
-    if (!b && a) b = strchr(a, ' ');
+    if (!a || !a[0]) {                                   // which there are, and which the user has (IDK Companion's Store)
+        bool on;
+        const fig_app_t *o;
+        for (int i = 0; (o = fig__app_optional(i, &on)); i++) printf("@HAVE %s %s\n", o->id, on ? "on" : "off");
+        printf("@OK have\n");
+        return;
+    }
+    sscanf(a, "%23s", id);
+    if (!b) b = strchr(a, ' ');
     devApp = id[0] ? fig__app_any(id) : NULL;
     if (!devApp || !devApp->optional) { printf("@ERR have: no optional app %s\n", id); return; }
     devHave = !(b && strstr(b, "off"));
@@ -647,6 +678,12 @@ static void cmd_face(const char *a, const char *b)
     snprintf(devFace, sizeof devFace, "%s%s%s", a ? a : "", b ? " " : "", b ? b : "");
     devReq = 5; printf("@OK face %s\n", devFace);
 }
+static void cmd_wrist(const char *a, const char *b)     // wrist turn|shake
+{
+    (void)b;
+    if (!a || (strcmp(a, "turn") && strcmp(a, "shake"))) { printf("@ERR wrist turn|shake\n"); return; }
+    devReq = a[0] == 't' ? 11 : 12; printf("@OK wrist %s\n", a);
+}
 static void cmd_faces(const char *a, const char *b) { (void)a; (void)b; devReq = 8; }
 void fig__face_command(const char *s)
 {
@@ -664,6 +701,10 @@ void fig__face_command(const char *s)
 
 /// The screen on now, as a press turns it on (a board's notification from the phone: boards/wp2)
 void fig__wake_now(void) { devReq = 7; }
+/// The power menu (a board that is told of its button's hold, not of its being down: boards/wp2)
+void fig__power_now(void) { devReq = 10; }
+/// A turn (0) or a shake (1) of the wrist the board read (sys/settings_app.c, Wrist gestures).
+void fig__wrist_now(int which) { if (!devReq) devReq = 11 + (which == 1); }
 
 static void dev_requests(double tn)
 {
@@ -672,9 +713,11 @@ static void dev_requests(double tn)
     devReq = 0;
     if (r == 6) { lock(tn); return; }
     if (r == 9) { bool on; for (int i = 0; fig__app_optional(i, &on); i++) if (fig__app_optional(i, &on) == devApp) { if (on != devHave) fig__app_optional_set(devApp, devHave); break; } return; }
+    if (r >= 11) { extern void fig__wrist(int which); if (!locked && !fig__charge_on()) fig__wrist(r - 11); return; }
     if (r == 8) { extern void fig__face_list(void); fig__face_list(); return; }     // (the screen stays as it is)
     wake(tn);
     if (r == 7) return;
+    if (r == 10) { if (!fig_power_menu_up()) { fig_sfx(FIG_SFX_CLICK); fig_power_menu(); } return; }
     if (r == 5) { fig__face_command(devFace); return; }
     if (r == 4) {
         char *bar = strchr(devNote, '|');
@@ -698,9 +741,11 @@ static void draw_all(void)
     float pa, pt;
     fig_dialog_parent(&pf, &pa, &pt);
     const char *lead = NULL;
+    const int64_t ts = esp_timer_get_time();
     float tta = nav_draw(&pf, pa * fig__menu_parent_alpha(), &lead);
     extern void nav_prof_add(const char *what, int64_t t0);
     int64_t tc = esp_timer_get_time();
+    if (gfx_live_now()) gfx_live_part(GFX_PART_SCREEN, ts);
     fig__menu_draw();                            // an app menu's sheet, over its screen
     fig_dialog_draw();
     fig_xf_t tf;
@@ -716,6 +761,7 @@ static void draw_all(void)
     if (fig_notify_showing()) fig_notify_draw();
     if (fig_tour_on()) fig_tour_draw();
     fig__mic_draw();                             // the live-mic indicator, over everything (fig_perm.h)
+    if (gfx_live_now()) gfx_live_part(GFX_PART_OVER, tc);
     nav_prof_add("over", tc);                    // (the slow-frame log: menus, dialogs, TimeText, the card, the mic)
 }
 
@@ -725,6 +771,22 @@ int fig__retained_frames;             // frames that redrew only a screen's movi
 /// The top screen's moving part, when only it may be drawn: the screen on top and still, nothing over it (a dialog, a
 /// menu or its sheet, a notification card, the tour), drawn at rest (no dialog's transform).
 static bool moving_part_now(int box[4]);
+/// Nothing is drawn over the screens, and no dialog moves them.
+static bool screens_alone(void)
+{
+    if (fig_notify_showing() || fig_tour_on() || fig_menu_up() || fig_dialog_any() || fig__menu_parent_alpha() < 1) return false;
+    fig_xf_t pf; float pa, pt;
+    fig_dialog_parent(&pf, &pa, &pt);
+    return pf.k == 1 && pf.tx == 0 && pf.ty == 0 && pa >= 1 && pt >= 1;
+}
+/// The same, but for a top bar's blind.
+static bool blind_alone(void)
+{
+    if (fig_notify_showing() || fig_tour_on() || fig_dialog_any()) return false;
+    fig_xf_t pf; float pa, pt;
+    fig_dialog_parent(&pf, &pa, &pt);
+    return pf.k == 1 && pf.tx == 0 && pf.ty == 0 && pa >= 1 && pt >= 1;
+}
 /// The same, as the screen's boxes (.moving_boxes; a tool blind's and .moving_box's: one): how many (0: not now).
 static int moving_parts_now(int b[][4], int max)
 {
@@ -833,9 +895,64 @@ static bool background_due(int i, double fn)
 
 
 __attribute__((weak)) bool board_ambient(void) { return false; }
+__attribute__((weak)) float board_touch_age(void) { return 0; }
 
-static void frame(float dt, double tn)
+// A list or the launcher's grid moves on its own or under the finger; said in its step.
+static bool listMoves;
+bool fig__finger(void) { return touchOn; }
+bool fig__fast_scroll;
+void fig__list_moves(bool on) { listMoves |= on; }
+
+uint32_t fig__frame_no;                 // (wasm_apps.c: an app's drawing is kept for one)
+static int64_t frameStartUs, perfStepEndUs;
+static uint32_t perfProbeUs;
+static int perfMv;
+/// The clock a probe is timed by: the pictures drawn in it are their own phase.
+static int64_t probe_clock(void) { extern volatile int64_t gfx__perf_pic_us; return esp_timer_get_time() - gfx__perf_pic_us; }
+
+// A still screen gets the next scroll's pictures ready (gfx.h gfx_sprites_rest), once it has stood a moment.
+#define REST_S 0.03
+static double drawnAt;                   // something was last drawn, or moved
+static bool restAlone;                   // nothing over the screen, nothing on the glass
+/// (boards/wp2, whose loop sleeps while the screen is still) ms till there is some of that to do, at most cap.
+int fig__rest_ms(int cap)
 {
+    if (locked || !restAlone || !gfx_sprites_due()) return cap;
+    const int ms = (int)((REST_S - (fig_now() - drawnAt)) * 1000) + 1;
+    return ms < 1 ? 1 : ms > cap ? cap : ms;
+}
+
+int fig__apps_list(const char **ids, bool *wasm, int cap)
+{
+    int m = napps < cap ? napps : cap;
+    for (int i = 0; i < m; i++) {
+        ids[i] = apps[i]->id;
+        wasm[i] = fig__wasm_is(apps[i]);
+    }
+    return m;
+}
+
+/// A motion the board may show by itself (board.h board_move): mv says so and moves it (1: what it goes to is to be drawn
+/// first, rest does; 2: it is on its way; 0: not one). True: this frame is done.
+static bool board_shows(int (*mv)(bool), void (*rest)(void (*)(void)), bool alone, const char *what)
+{
+    int m = mv(alone);
+    if (m == 1) {
+        phase = what;
+        gfx_move_next();
+        gfx_begin();
+        rest(draw_all);
+        gfx_end();
+        m = mv(true);
+    }
+    if (!m) return false;
+    perfMv = m; gfx_skip(); skippedLast = false;
+    return true;
+}
+
+static void frame_inner(float dt, double tn)
+{
+    fig__frame_no++;
     fig__wall_step();                 // the face's picture, given back when it isn't drawn (sys/wall.c)
     cp_step();                        // the phone's companion: what waits is sent, what got no answer ends (core/companion.c)
     { extern void fig__nav_deferred(void); fig__nav_deferred(); }   // screen changes other tasks asked for (nav.c: logged)
@@ -857,6 +974,8 @@ static void frame(float dt, double tn)
     int px = tpx, py = tpy;
 #endif
     touchOn = on;
+    static double touched;                         // when the finger did that: its speed is by these times
+    touched = fmax(tn - board_touch_age(), touched);
     if (locked) {                     // a touch turns it on and is used up (after a no-touch sample since locking)
         if (!on) touchClear = true;
         else if (touchClear && !swallowTouch) { wake(tn); swallowTouch = true; }
@@ -864,16 +983,18 @@ static void frame(float dt, double tn)
     if (swallowTouch) { if (!on) swallowTouch = false; on = false; }
     static bool was_on, was_on_led;
     bool edge = on != was_on || board_top() != top.was || board_bottom() != bot.was;   // input changed: draw for real
+    if (fig__perf_on) fig__perf_input((board_top() && !top.was) || (board_bottom() && !bot.was), on && !was_on,
+                                      frameStartUs - (int64_t)(board_touch_age() * 1e6));
     if (on && !was_on) { extern volatile int64_t gfx_mark_t0; gfx_mark_t0 = esp_timer_get_time(); }   // touch-to-photon: this frame's send is timed
     was_on = on;
     phase = "input";
-    bool taken = locked || fig__charge_touch(on) || fig_tour_touch(on, px, py) || fig_notify_touch(on, px, py) || fig_dialog_touch(on, px, py, tn) ||
-                 fig__menu_touch(on, px, py, tn);
+    bool taken = locked || fig__charge_touch(on) || fig_tour_touch(on, px, py) || fig_notify_touch(on, px, py) || fig_dialog_touch(on, px, py, touched) ||
+                 fig__menu_touch(on, px, py, touched);
     if (taken && !locked) fig_nav_touch_cancel();                       // a layer over the screens took the finger: its gesture ends
     if (!taken) {
         float hx, hy;
         if (fig_tour_handover(&hx, &hy)) nav_touch(true, hx, hy, tn - 1.0 / 30);   // where the finger went down
-        nav_touch(on, px, py, tn);
+        nav_touch(on, px, py, touched);
     }
     buttons(tn);
     // the knob (fig_hw.h): a turn with the screen off turns it on and is used up; else to whoever takes it (rotary.c)
@@ -888,19 +1009,23 @@ static void frame(float dt, double tn)
     if (lockReq) { lockReq = false; lock(tn); }
     fig_power_step();
     phase = "services";
+    {   // the launcher's kept icons go with it (ui/app_icon.c)
+        extern void fig__app_icon_drop(void);
+        if (!fig_nav_moving() && !fig_nav_on_stack(&FIG_SCREEN_LAUNCHER)) fig__app_icon_drop();
+        extern void fig__recents_idle(void);
+        if (!on && !listMoves && !fig_nav_moving()) fig__recents_idle();       // (sys/recents_ui.c)
+    }
     { extern void fig__clock_step(void); fig__clock_step(); }   // SNTP's word, the last known time (sys/clock.c)
     fig__imu_frame(fig_now());                     // the IMU's readings for the apps that started it (imu.h)
     { extern void fig__watch_frame(double now); fig__watch_frame(fig_now()); fig__health_frame(fig_now()); }   // heart rate, GPS (core/watch.c)
-    {   // on the charger: the screen comes on, the charging motion plays (sys/charge.c), and it goes off again if it was off
+    {   // on the charger: the screen comes on, the charging motion plays and stays (sys/charge.c)
         const bool plays = fig__charge_on();
-        const int c = fig__charge_step(fig_now(), locked);
-        if (c > 0 && !fig_dialog_any() && !fig_notify_showing() && !fig_tour_on() && !fig_mic_live() && !cp_waiting() && !fig_safe_mode()) {
-            const bool dark = locked;
+        const int news = fig__charge_step(fig_now(), locked);
+        if (news && !fig_dialog_any() && !fig_notify_showing() && !fig_tour_on() && !fig_mic_live() && !cp_waiting() && !fig_safe_mode()) {
             if (locked) wake(tn);
-            fig__charge_start(fig_now(), dark);
+            fig__charge_start(fig_now(), news == 2);
         }
         if (plays && !fig__charge_on()) memAgain = true;
-        if (c < 0) lock(tn);
     }
     fig__http_frame();                             // finished HTTPS requests: their callbacks, here on the frame loop (http.h)
     fig__link_frame();                             // figOS Link: its events, the apps' callbacks, which sessions to hold (fig_link.h)
@@ -926,6 +1051,7 @@ static void frame(float dt, double tn)
     }
     phase = "step";
     { extern void fig__rotary_step_begin(void); fig__rotary_step_begin(); }   // what steps now offers itself to the knob
+    listMoves = false;
     nav_step(dt);
     fig__menu_step(dt);
     fig_dialog_step(dt);
@@ -960,14 +1086,98 @@ static void frame(float dt, double tn)
         return;
     }
     if (locked) { gfx_skip(); skippedLast = true; return; }   // nothing drawn or sent while the screen is off
+    fig__gpu_step(tn);
+    if (fig__perf_on) perfStepEndUs = esp_timer_get_time();
+#ifdef FIG_FRAME_HZ
+    static bool wasMoving, settleDraw;
+    static double lastTouch = -1;
+    if (on) lastTouch = tn;
+    const bool inMotion = listMoves || fig_nav_moving();
+    fig__fast_scroll = listMoves && !fig_nav_moving();
+    if (inMotion) { gfx_coarse(); settleDraw = true; }
+    else if (wasMoving || settleDraw) {
+        if (on || (lastTouch >= 0 && tn - lastTouch < 0.25)) settleDraw = true;
+        else { gfx_invalidate(); settleDraw = false; }
+    }
+    wasMoving = inMotion;
+#endif
+    // the pictures of what moved stay while the screen does: the next flick has them (a transition or another screen has
+    // better use for the memory). What they show is looked at again as a finger comes down, or as something moves with none
+    static double movedAt;
+    static bool heldOn, moved;
+    if (listMoves ? !moved && !on : on && !heldOn) gfx_sprites_recheck();
+    if (listMoves) movedAt = fn;
+    else if (fig_nav_moving() || fig_dialog_any()) gfx_sprites_drop();
+    else if (movedAt > 0 && fn - movedAt > 1.2 && !on) { movedAt = 0; gfx_sprites_spare(); }
+    if (moved != listMoves) {
+        extern uint32_t gfx_sprites_late;
+        static uint32_t late;
+        if (moved) ESP_LOGI(TAG, "scrolled %s: %lu pictures drawn on the way", fig_nav_top()->name, (unsigned long)(gfx_sprites_late - late));
+        late = gfx_sprites_late;
+    }
+    heldOn = on; moved = listMoves;
+    if (gfx_sprites_short()) { text_trim(); text_trim(); }      // (the rows are pictures now: their text is not looked at till it stops)
+    // a transition the board shows itself (board.h board_move): the screen it goes to drawn once, then only moved. A top
+    // bar's blind on its way down or up is one too
+    const bool plain = blind_alone() && !fig__charge_on() && !fig_mic_live();
+    const bool clear = !fig_notify_showing() && !fig_tour_on() && !fig_nav_moving() && !fig__menu_settling() && !fig__charge_on() && !fig_mic_live();
+    if (board_shows(fig__dialog_move, fig__dialog_at_rest, clear, "draw (a dialog's end)")) return;
+    if (board_shows(fig__menu_move, fig__menu_at_rest, plain && !fig_nav_moving(), "draw (a blind's end)")) return;
+    if (board_shows(fig__home_move, fig__home_at_rest, plain && screens_alone(), "draw (a page)")) return;
+    int mv = fig__nav_move(plain && screens_alone());
+    perfMv = mv;
+    if (mv == 1) {
+        phase = "draw (a transition's end)";
+        gfx_move_next();
+        gfx_begin();
+        fig__nav_rest(true);
+        draw_all();
+        fig__nav_rest(false);
+        gfx_end();
+        mv = fig__nav_move(true);
+    }
+    if (mv) { gfx_skip(); skippedLast = false; return; }
+    if (listMoves && board_moves()) {                // its frames one after another, no part of them kept
+        gfx_live_next(true);
+        if (gfx_probe_worth()) {                     // (a finger holding it still)
+            phase = "probe (a list)";
+            int64_t pt0 = fig__perf_on ? probe_clock() : 0;
+            gfx_probe_begin();
+            draw_all();
+            bool same = gfx_probe_end();
+            if (pt0) perfProbeUs += (uint32_t)(probe_clock() - pt0);
+            if (same) { gfx_live_next(false); gfx_skip(); skippedLast = false; return; }
+        }
+        phase = "draw (a list)";
+        gfx_begin();
+        draw_all();
+        const int64_t te = esp_timer_get_time();
+        gfx_end();
+        gfx_live_part(GFX_PART_END, te);
+        return;
+    }
+    if (gfx_live()) {
+#ifdef FIG_FRAME_HZ
+        if (on || (lastTouch >= 0 && tn - lastTouch < 0.25)) settleDraw = true;
+        else gfx_invalidate();
+#else
+        gfx_invalidate();
+#endif
+    }                // it stopped: whole, with its dither
     // unchanged frames: when the last frame drawn was the one before it again, draw this one as a probe first (only the
     // hash of what it would draw); the same as the panel shows: nothing is drawn or sent (gfx.h)
     bool probed = false;
     if (!edge && gfx_probe_worth()) {
         phase = "probe";
+        int64_t pt0 = fig__perf_on ? probe_clock() : 0;
+        restAlone = !on && board_moves() && (fig_menu_up() ? fig__menu_still() && plain : screens_alone() && plain);
+        gfx_sprites_rest(restAlone && fn - drawnAt >= REST_S);
         gfx_probe_begin();
         draw_all();
-        if (gfx_probe_end()) { gfx_skip(); skippedLast = true; return; }
+        bool same = gfx_probe_end();
+        gfx_sprites_rest(false);
+        if (pt0) perfProbeUs += (uint32_t)(probe_clock() - pt0);
+        if (same) { gfx_skip(); skippedLast = true; return; }
         probed = true;
     }
     // a screen's moving part (API 1.9, nav.h draw_moving): when nothing but it changed since the last frame (the frame
@@ -983,12 +1193,14 @@ static void frame(float dt, double tn)
     bool retained = false;
     if (part) {
         phase = "probe (still part)";
+        int64_t pt0 = fig__perf_on ? probe_clock() : 0;
         gfx_probe_begin();
         fig__nav_still_only = true;
         draw_all();
         fig__nav_still_only = false;
         bool dirty;
         uint32_t h = gfx_probe_hash(&dirty);
+        if (pt0) perfProbeUs += (uint32_t)(probe_clock() - pt0);
         retained = stillValid && !dirty && h == stillHash && gfx_retain_ok();
         stillHash = h; stillValid = !dirty;
     } else stillValid = false;
@@ -1000,12 +1212,14 @@ static void frame(float dt, double tn)
     if (retained && fig__face_ring(&rr, rb) && !fig_mic_live()) {   // a face's ring: drawn alone over the rest (face.c)
         // (standing between two steps: nothing is drawn or sent, as for any other face)
         phase = "probe (the face's ring)";
+        int64_t pt0 = fig__perf_on ? probe_clock() : 0;
         gfx_probe_begin();
         fig__face_ring_only = true;
         draw_all();
         fig__face_ring_only = false;
         bool dirty;
         const uint32_t h = gfx_probe_hash(&dirty);
+        if (pt0) perfProbeUs += (uint32_t)(probe_clock() - pt0);
         ringShown = !dirty;
         if (ringWas && !dirty && h == ringHash) { gfx_skip(); skippedLast = true; return; }
         ringHash = h;
@@ -1035,7 +1249,7 @@ static void frame(float dt, double tn)
         return;
     }
     if (part) { memcpy(lastBox, mb, sizeof mb[0] * nb); nLast = nb; }
-    if (draw_damage(probed && !part)) return;
+    if (!(listMoves || fig_nav_moving()) && draw_damage(probed && !part)) return;
     phase = "begin (waiting for the frame to be sent)";
     gfx_begin();
     phase = "draw";
@@ -1044,18 +1258,68 @@ static void frame(float dt, double tn)
     gfx_end();
 }
 
+static void frame(float dt, double tn, bool gap_exempt)
+{
+    extern volatile int64_t gfx_begin_wait_us, gfx__perf_dither_us, gfx__perf_pic_us, gfx__perf_send_us;
+    const bool was_locked = locked;
+    frameStartUs = esp_timer_get_time();
+    perfStepEndUs = 0;
+    perfProbeUs = 0;
+    perfMv = 0;
+    if (fig__perf_on) { gfx_begin_wait_us = 0; gfx__perf_dither_us = 0; gfx__perf_pic_us = 0; }
+    frame_inner(dt, tn);
+    if (!skippedLast) {
+        drawnAt = fig_now();
+        // (something else shows, a cover that came from the phone: the pictures are looked at again now, not as the next scroll begins)
+        static uint32_t looked;
+        if (!listMoves && !gfx_moving() && !touchOn && drawnAt * 2 - looked >= 1) { looked = (uint32_t)(drawnAt * 2); gfx_sprites_recheck(); }
+    }
+    if (fig__perf_on) {
+        int64_t endUs = esp_timer_get_time();
+        bool drawn = !skippedLast && !locked;
+        fig_perf_kind_t kind = (fig_nav_moving() || perfMv) ? FIG_PERF_TRANS
+                             : (listMoves || gfx_live()) ? FIG_PERF_LIST : FIG_PERF_REST;
+        // (0: it never got to drawing. The watch's clock turns once a ms: a step under one ends as it began)
+        uint32_t step_us = (uint32_t)((perfStepEndUs ? perfStepEndUs : endUs) - frameStartUs);
+        uint32_t wait_us = drawn && gfx_begin_wait_us > 0 ? (uint32_t)gfx_begin_wait_us : 0;
+        uint32_t pic_us = drawn && gfx__perf_pic_us > 0 ? (uint32_t)gfx__perf_pic_us : 0;
+        uint32_t dit_us = drawn && gfx__perf_dither_us > 0 ? (uint32_t)gfx__perf_dither_us : 0;
+        uint32_t send_us = drawn && gfx__perf_send_us > 0 ? (uint32_t)gfx__perf_send_us : 0;
+        uint32_t tot_draw = perfStepEndUs ? (uint32_t)(endUs - perfStepEndUs) : 0;
+        uint32_t ov = perfProbeUs + pic_us + dit_us + wait_us;
+        uint32_t draw_us = tot_draw > ov ? tot_draw - ov : 0;
+        const char *scr = fig_nav_depth() ? fig_nav_top()->name : "-";
+        fig__perf_record(kind, drawn, scr, frameStartUs, endUs, step_us, perfProbeUs, draw_us, pic_us, dit_us, wait_us, send_us,
+                         gap_exempt || was_locked || locked);
+    }
+}
+
 /// A board that sets its own rate (FIG_FRAME_HZ, boards/wp2): this frame's period in seconds. Twice the rate while the
-/// frames are small: each took under a quarter of the board's period of this thread (work; the stock firmware's
-/// threads keep the rest) and the display was done with it inside the short period (send). *fit counts such frames in
-/// a row: two before the rate doubles, and the first that isn't one ends it. A bare 60 on the watch starved the stock
-/// (boards/wp2/Makefile, FRAME_HZ); both numbers are measured, so a display that is slow for small frames stays at hz.
+/// frames are small: this thread's work leaves the stock firmware's two fifths of the short period (a bare 60 on the watch
+/// starved them: boards/wp2/Makefile, FRAME_HZ), and the display can send it inside one (send: what its pixels take, not
+/// the wait for the refresh before them, which is anything up to a period and flipped the rate at random). Two such frames
+/// in a row before the rate doubles; two in a row that aren't end it, and then it takes twelve: a rate that comes and goes
+/// reads as frames shown twice, worse than the slower one.
 uint32_t fig__fast_frames;              // frames paced at the short period (the watch's console: fps)
 uint32_t fig__work_ms;                  // ms of work in those loops, the waits for a buffer left out (the watch's console: fps)
-double fig__frame_period(int hz, double work, double send, int *fit)
+double fig__frame_period(int hz, double work, double send, fig__pace_t *p)
 {
-    double fast = 0.5 / hz;
-    *fit = work < fast * 0.5 && send < fast * 0.9 ? *fit + 1 : 0;
-    return *fit >= 2 ? fast : 1.0 / hz;
+    const double fast = 0.5 / hz;
+    const bool fits = work < fast * 0.6 && send < fast * 0.85;
+    if (fits == p->fast) p->n = 0;
+    else if (++p->n >= (p->fast ? 2 : p->slowed ? 12 : 2)) { p->slowed = p->fast; p->fast = fits; p->n = 0; }
+    return p->fast ? fast : 1.0 / hz;
+}
+
+double fig__live_period(int hz, double mine, double whole, fig__live_pace_t *p)
+{
+    const double fast = 0.5 / hz, k = p->n < 4 ? 1.0 / (p->n + 1) : 0.15;
+    p->n++;
+    p->mine += (mine - p->mine) * k; p->whole += (whole - p->whole) * k;
+    // (the stock firmware's threads have what is left of the period: a third of it at least, over any dozen frames)
+    if (p->fast) p->fast = p->mine < fast * 0.68 && p->whole < fast * 0.97;
+    else p->fast = p->n >= 2 && p->mine < fast * 0.58 && p->whole < fast * 0.88;
+    return p->fast ? fast : 1.0 / hz;
 }
 
 #ifndef HOST
@@ -1144,6 +1408,27 @@ static double next_due(double fn)
     if (locked && (lockLook == 2 || board_ambient())) due = fmin(due, fn + 60 - (double)(time(NULL) % 60) + 0.05);   // the ambient minute
     { extern bool fig__leds_busy(void); if (fig__leds_busy()) due = fmin(due, fn + 0.05); }   // the lights breathing or ringing              // the tour's lock step counts the time it's been off
     return due;
+}
+
+/// For a board that waits elsewhere with its panel off (boards/wp2): the earliest fig_wake_at (fig_now seconds, INFINITY:
+/// none), and whether the loop has anything to run now.
+double fig__next_wake(void)
+{
+    double at = INFINITY;
+    for (int i = 0; i < napps; i++) if (apps[i]->on_frame && wakeAt[i] >= 0 && wakeAt[i] < at) at = wakeAt[i];
+    return at;
+}
+bool fig__due(void)
+{
+    static double sec;                                   // unlocked with the panel off: an ongoing activity's last second
+    double fn = fig_now();
+    if (locked) return next_due(fn) <= fn;
+    if (fig__next_wake() <= fn) return true;
+    if (fn - sec < 1) return false;
+    bool has = false;
+    for (int i = 0; i < napps && !has; i++) if (apps[i]->on_frame) fig_ongoing_progress(apps[i], &has);
+    if (has) sec = fn;
+    return has;
 }
 
 /// (boards/wp2, whose loop waits in host_pace) ms till the next thing due with the screen off, at most cap.
@@ -1261,11 +1546,14 @@ void fig_run(void)
     audio_init();
     esp_task_wdt_reset();
     fig_device_apply();
+    { extern void fig__wrist_first(void); fig__wrist_first(); }
     audio_tone();                                    // a chime at start: the speaker works
     esp_task_wdt_reset();
     extern const fig_screen_t FIG_SCREEN_SAFE, FIG_SCREEN_RESETTING;
     nav_init(fig_resetting() ? &FIG_SCREEN_RESETTING : fig_safe_mode() ? &FIG_SCREEN_SAFE : &FIG_SCREEN_FACE);
     { extern void hwinfo_init(void); hwinfo_init(); }   // flash, i2c, rtc, flashbench (design/os/foundation.md)
+    fig__perf_init();
+    fig__gpu_start();
     fig_console_add("info", cmd_info);
     fig_console_add("open", cmd_open);
     fig_console_add("home", cmd_home);
@@ -1276,6 +1564,7 @@ void fig_run(void)
     fig_console_add("notify", cmd_notify);
     fig_console_add("face", cmd_face);
     fig_console_add("faces", cmd_faces);
+    fig_console_add("wrist", cmd_wrist);
     { extern void fig__clock_init(void); fig__clock_init(); }   // the time: its zone, a restart's, `clock` and `time` (sys/clock.c)
 #ifndef HOST
     fig_console_add("heap", cmd_heap);
@@ -1337,12 +1626,14 @@ void fig_run(void)
     t0 = last;
     int frames = 0;
     bool slept = false;
+    fig__perf_loop_active(true);
     for (;;) {
+        fig__perf_poll();
         double t = now();
         float dt = t - last;
         if (slept && dt > 1.0f / 30) dt = 1.0f / 30;   // after a sleep with the screen off: one frame's step, not the sleep's
         last = t;
-        frame(dt, t);
+        frame(dt, t, slept);
         loops++;
         {   // a reset under way: a block of flash a frame (then a restart); 60 s healthy: the fault streak cleared
             extern void fig__reset_progress(float p);
@@ -1412,12 +1703,34 @@ void fig_run(void)
         int wait = (int)((1.0 / 50 - spent) * 1000);   // (no refresh edges: 50 a second, the GC9A01's frame is 11.5 ms on the wire)
 #elif defined(FIG_FRAME_HZ)
         // a board with no refresh edges of its own sets its rate (boards/wp2), doubled while frames are small
-        extern volatile int64_t gfx_send_occ_us, gfx_begin_wait_us;
-        static int fit;
-        double period = fig__frame_period(FIG_FRAME_HZ, spent - gfx_begin_wait_us / 1e6, gfx_send_occ_us / 1e6, &fit);
+        extern volatile int64_t gfx_begin_wait_us;
+        extern volatile int gfx_sent_px;
+        static fig__pace_t pc;
+        static fig__live_pace_t pl;                    // a moving list's apart: what draws it is mostly the display's engine
+        static int rests;                              // rounds that drew nothing, in a row
+        double period = 0.5 / FIG_FRAME_HZ;            // (nothing drawn, a transition the board shows: as the panel goes)
+        rests = skippedLast ? rests + 1 : 0;
+        if (rests == 30) { pc = (fig__pace_t){ 0 }; pl = (fig__live_pace_t){ 0 }; } // settled: next flick starts fresh without flapping mid-scroll
+        if (!skippedLast && gfx_live()) {
+            // while the board puts the pictures this thread stands still and starves nobody
+            extern volatile int64_t gfx_pic_wait_us;
+            const double whole = spent - gfx_begin_wait_us / 1e6, mine = whole - gfx_pic_wait_us / 1e6;
+            gfx_race_frame((float)(whole * 1e6));
+            period = fig__live_period(FIG_FRAME_HZ, mine, whole, &pl);
+            gfx_sprites_quick(period < 1.0 / FIG_FRAME_HZ);
+        }
+        else if (!skippedLast && !gfx_moving()) period = fig__frame_period(FIG_FRAME_HZ, spent - gfx_begin_wait_us / 1e6, 0.001 + gfx_sent_px * 83e-9, &pc);
         if (period < 1.0 / FIG_FRAME_HZ) fig__fast_frames++;
         fig__work_ms += (uint32_t)((spent - gfx_begin_wait_us / 1e6) * 1000 + 0.5);
         int wait = (int)((period - spent) * 1000);
+        // on the panel's refreshes when the board can tell: one a round or two, so what moves is as far on in each. A round
+        // that ran over goes on at once, the display takes its frame at its next refresh as it is
+        static uint32_t edge;
+        const uint32_t seen = board_te_count(NULL), to = edge + (period < 1.0 / FIG_FRAME_HZ ? 1 : 2);
+        edge = seen;
+        if ((int32_t)(to - seen) > 2) {}               // (the count began again)
+        else if ((int32_t)(to - seen) <= 0) wait = board_te_period_us() ? 1 : wait;
+        else if (board_te_wait(1, to, 40)) { edge = to; continue; }
 #else
         int wait = (int)((1.0 / 30 - spent) * 1000);
 #endif

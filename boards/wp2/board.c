@@ -1,6 +1,7 @@
 // figOS's board on the Watch Pro 2: the panel is view 16's surface, touch, crown and the button come as events from
 // the stock bridge (firmware/shell), time and battery from the stock. What the watch lacks (LEDs, speaker, mics, a second button) reads
 // as absent. The phone's Bluetooth link and its notifications come from the stock as well.
+#include <malloc.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,7 @@
 #include "phone_apps.h"
 #include "phone_names.h"
 #include "fig_store_int.h"
+#include "gpu_draw.h"
 #include "figos.h"
 #include "freertos/task.h"
 #include "gfx.h"
@@ -32,6 +34,7 @@
 #include "secret.h"
 #include "settings.h"
 #include "voice_clip.h"
+#include "fig_version.h"
 #include "store.h"
 #include "wp2.h"
 #include "wp2_platform.h"
@@ -59,7 +62,7 @@ volatile uint32_t wp2_pauses;   // PAUSEs seen (a stall that spans one isn't one
 static struct {
     // what the finger did, one entry a frame (board_touch), moves merged into one: a lift and the next touch within one
     // slow frame read as the finger jumping there, a scroll where a tap was
-    struct { int16_t x, y; bool on, start; } q[16];
+    struct { int16_t x, y; bool on, start; uint16_t ms; } q[16];
     int qn;
     bool on, cancel;                // what figOS saw last; a pause took the finger, its lift never comes
     int x0, y0;                     // the down point
@@ -67,21 +70,24 @@ static struct {
     bool drag;                      // the finger left TAP_ZONE: points pass as they come
     int knob, crown;                // detents for figOS; crown steps not yet a detent
     uint32_t button_until;          // the button press reads as held until then (the stock sends presses, not holds)
+    uint32_t button_at; bool twice; // the last press not yet one of two; two came (board_top_twice)
     bool paused;
 } in;
 
 #define BUTTON_HOLD_MS 120
+#define BUTTON_TWICE_MS 340     // (the stock tells a press as the crown comes up; os.c acts on one press after 300 ms)
 #define KNOB_DIV 3
 // ponytail: the CST820 drifts 10-20 px under a resting finger and on lift; figOS's slop is 16 px, so a tap read as a
 // small scroll. Till the finger leaves this zone figOS sees the down point. A drag starts with a TAP_ZONE jump.
 #define TAP_ZONE 24
 
 static bool finger(void) { return in.qn ? in.q[in.qn - 1].on : in.on; }   // down, as the stock last said
+static uint16_t touch_ms;       // when the event being read happened (wp2_millis' low half)
 static void touch_push(bool on, bool start, int x, int y)
 {
     if (on && !start && in.qn && in.q[in.qn - 1].on && !in.q[in.qn - 1].start) in.qn--;
     if (in.qn == 16) memmove(in.q, in.q + 1, sizeof in.q[0] * --in.qn);
-    in.q[in.qn].x = (int16_t)x; in.q[in.qn].y = (int16_t)y; in.q[in.qn].on = on; in.q[in.qn++].start = start;
+    in.q[in.qn].x = (int16_t)x; in.q[in.qn].y = (int16_t)y; in.q[in.qn].on = on; in.q[in.qn].ms = touch_ms; in.q[in.qn++].start = start;
 }
 // the last touches, ms down / px away (Diagnostics): what TAP_ZONE is tuned by
 static struct { uint16_t ms, px; } touches[6];
@@ -94,12 +100,34 @@ static void touch_at(int x, int y)
     if (in.drag) touch_push(true, false, x, y);
 }
 
+// `drag X0 Y0 X1 Y1 MS`: a finger of the console's, for a measurement with nobody at the watch
+static struct { int x0, y0, x1, y1; uint32_t t0, ms; bool on; } dragging;
+static void drag_cmd(const char *a, const char *rest)
+{
+    int v[5];
+    if (!a || !rest || sscanf(rest, "%d %d %d %d", v + 1, v + 2, v + 3, v + 4) != 4 || v[4] < 1 || finger()) { printf("@ERR drag X0 Y0 X1 Y1 MS\n"); return; }
+    dragging = (typeof(dragging)){ in.x0 = atoi(a), in.y0 = v[1], v[2], v[3], wp2_millis(), (uint32_t)v[4], true };
+    in.drag = false; in.far = 0;
+    touch_ms = (uint16_t)dragging.t0;
+    touch_push(true, true, in.x0, in.y0);
+}
+static void drag_step(void)
+{
+    if (!dragging.on) return;
+    uint32_t now = wp2_millis(), t = now - dragging.t0;
+    int k = t < dragging.ms ? (int)t : (int)dragging.ms, n = (int)dragging.ms;
+    touch_ms = (uint16_t)(dragging.t0 + k);
+    touch_at(dragging.x0 + (dragging.x1 - dragging.x0) * k / n, dragging.y0 + (dragging.y1 - dragging.y0) * k / n);
+    if (t >= dragging.ms) { dragging.on = false; touch_push(false, false, 0, 0); }
+}
+
 // ----- the phone: its notifications as figOS's own, from the stock's message list (ANCS or the phone app fill it).
 // The stock opens no popup for them in the figOS firmware (firmware.toml no_message_popup): figOS wakes the screen and
 // buzzes itself, not under the stock's do-not-disturb. Never logged: notification contents are personal data -----
 #define NOTE_POLL_MS 250
 #define SLEEP_POLL_MS 2000 // the screen off or on the always-on face: few wakeups, a notification up to 2 s later
 #define SHOCK_POLL_MS 160  // watching for a fall: the accelerometer's batches are 200 ms each
+#define PIC_POLL_MS 4      // a picture's parts are coming: the phone waits for its answer to three before it sends three more
 #define LINK_POLL_MS 20    // the phone sending (an answer, the queue, an install): the stub's inbox holds 4 messages
 #define AUDIO_POLL_MS 10   // while sound plays or the mic records: the shell's rings hold ~190 ms and ~250 ms
 #define WAKE_MS 5000
@@ -122,23 +150,15 @@ static void utf8_cut(char *s, size_t n)
 
 // The app a message came from. One the stock doesn't know (type 0xFF) carries its bundle id at its end, e[3] bytes up to
 // e[251] (firmware/stub message()): it gets that app's name, with the bell. The notifications keep the pointer.
-// ponytail: 32 names in one run, the apps after them are "Notification"; reuse the ones no notification has if it fills
 static const fig_app_t *note_app(const uint8_t *e)
 {
-    static fig_app_t named[32];
-    static char names[32][24];
     const fig_app_t *app = phone_app(e[1]);
     char id[64], name[24];
     if (e[1] != 0xFF || !e[3] || e[3] >= sizeof id) return app;
     memcpy(id, e + 251 - e[3], e[3]);
     id[e[3]] = 0;
     phone_name(id, name, sizeof name);
-    if (!name[0]) return app;
-    for (int i = 0; i < 32; i++) {
-        if (!names[i][0]) { strcpy(names[i], name); named[i] = *app; named[i].name = names[i]; }
-        if (!strcmp(names[i], name)) return &named[i];
-    }
-    return app;
+    return phone_named(app, name);
 }
 
 static void post(uint8_t *e, bool live)
@@ -146,7 +166,7 @@ static void post(uint8_t *e, bool live)
     e[0x43] = e[251] = 0;
     char *title = (char *)e + 8, *text = (char *)e + 0x44;
     utf8_cut(title, 0x3C);
-    utf8_cut(text, sizeof ((fig_note_t *)0)->text);
+    utf8_cut(text, 184);
     const fig_app_t *app = e[0] ? note_app(e) : NULL;   // (a goal's, goal_note: the watch's own)
     if (!title[0]) snprintf(title, 0x3C, "%s", app ? app->name : "Notification");
     if (live) { extern void fig__wake_now(void); fig__wake_now(); fig_notify(app, title, text, NULL, NULL); }   // (figOS's own screen-off too)
@@ -200,11 +220,29 @@ static int32_t shock_step(void);
 static void shock_poll(void);
 static bool asleep_now(void) { return (in.paused || wp2_ambient()) && !woke && !link_awake() && !audio_busy(); }
 
+// The companion's own (R1K, core/companion.c) need no app of the maker's on the phone. They wake the panel as the stock's do.
+bool board_notes(void) { return true; }
+#define WAKE_LOCK() ((void (*)(uint32_t))0x101B59A9)(0x105)
+
+// On the charger with the panel dark: the stock's own charging view opens no more (pack.py CHARGE_POPUPS), figOS's motion
+// does (sys/charge.c), and it needs the panel on
+static bool plugged_now(void)
+{
+    static int8_t was = -1;
+    bool usb = false, chg = false;
+    int pct = wp2_battery(&usb, &chg);
+    if (pct < 0) return false;
+    bool on = usb || chg, came = on && was == 0;
+    was = on;
+    return came;
+}
+
 // true when it posted a card (the frame loop should draw it)
 static bool notes_poll(void)
 {
     static uint32_t at;
-    static bool started, pending;
+    static bool started, pending, asked;
+    cp_note_t phone;
     static uint8_t e[252];
     // the lock goes once the card is up, or after WAKE_MS whatever happened (a stock view on top): never held for good
     // From the AOD figOS isn't paused: it waits for the wake as well (late-resume clears the AOD flag). Posted before
@@ -212,9 +250,21 @@ static bool notes_poll(void)
     bool awake = !in.paused && !wp2_ambient();
     if (woke && (awake || wp2_millis() - woke > WAKE_MS)) { woke = 0; ((void (*)(uint32_t))0x100C1859)(0x105); }
     if (pending && !in.paused && (awake || !woke)) { pending = false; post(e, true); return true; }   // the card
+    if (!pending && cp_note_next(&phone)) {
+        extern bool fig__dnd_now(void);
+        if (!phone.silent && !fig__dnd_now()) {
+            if (!asked) { asked = true; WAKE_LOCK(); woke = wp2_millis() | 1; }
+            if (in.paused || (!awake && woke)) return false;   // (the wake is on its way; past WAKE_MS it's shown as figOS runs)
+        }
+        asked = false;
+        fig_note_phone(&phone, true);
+        cp_note_done();
+        return true;
+    }
     const bool slow = asleep_now();
     if (wp2_millis() - at < (slow ? SLEEP_POLL_MS - 50 : NOTE_POLL_MS)) return false;
     at = wp2_millis();
+    if (plugged_now() && !awake && !woke) { WAKE_LOCK(); woke = wp2_millis() | 1; }
     filter_open();
     if (!started) {                                     // what came before figOS: in the list, oldest first, quietly
         started = true;
@@ -223,11 +273,17 @@ static bool notes_poll(void)
     bool got = !pending && wp2_note(e);
     if (!pending && !got && slow) { wp2_sleep(20); got = wp2_note(e); }   // (it wants the same bytes twice: not a second later)
     if (pending || !((got && e[1] != HEALTH) || goal_note(e))) return false;
+    if (e[0]) {                                         // the companion has brought it already: not twice
+        char title[0x3C], text[184];
+        memcpy(title, e + 8, sizeof title); memcpy(text, e + 0x44, sizeof text);
+        title[sizeof title - 1] = text[sizeof text - 1] = 0;
+        if (fig_note_twin(title, text)) return false;
+    }
     extern bool fig__dnd_now(void);
     if (fig__dnd_now()) { post(e, false); return false; }
     // the panel on: a full wake lock under the message box's id 0x105 (0x101B59A8, as wp2_keep_screen_on;
     // its release 0x100C1858 restarts the auto-sleep time), the stock's late-resume then RESUMEs figOS
-    ((void (*)(uint32_t))0x101B59A9)(0x105);
+    WAKE_LOCK();
     woke = wp2_millis() | 1;
     pending = true;                                     // posted once figOS runs again (now, or at the wake's RESUME)
     return notes_poll();
@@ -482,6 +538,7 @@ void fig_console_add(const char *name, fig_console_fn fn)
 // frame loop, which a paused wait never let run (the answer to `app list` with the screen off never came)
 #define LINK_AWAKE_MS 2000
 static void phone_time(const uint8_t *m);
+static uint32_t pic_until;                                  // a part came just now
 static bool link_poll(void)
 {
     char line[129];
@@ -489,6 +546,14 @@ static bool link_poll(void)
     int n;
     while ((n = wp2_link_recv(line, sizeof line - 1)) > 0) {
         line[n] = 0;
+        // a part of a picture that isn't whole yet: no frame for it (one after every three parts took longer than the parts)
+        if (n > 4 && !memcmp(line, "R1J\x10", 4) && cp_msg(line, n)) {
+            const uint32_t t = wp2_millis();
+            const bool more = cp_pic_arriving();
+            link_until = t + LINK_AWAKE_MS; pic_until = more ? (t + 200) | 1 : 0;
+            any |= !more;
+            continue;
+        }
         any = true;
         if (n >= 2 && line[0] == 'R' && line[1] == '1') {   // the phone's services answering an app: no console line
             if (n == 11 && line[2] == 'T') phone_time((const uint8_t *)line + 3);
@@ -685,34 +750,219 @@ static void awake_cmd(const char *a, const char *rest)
 // console's `de on|off`; `de`: what it took since the last `de`. On at boot, with a guard, since it has not been measured
 // in real frames yet: the setting de.try counts the boots that used it and did not stay up 5 minutes (a crash or a
 // hang in the engine restarts the watch), and after two of them it stays off until `de on`. Off in safe mode -----
-#define DE_HEALTHY_MS 300000u
+#define DE_HEALTHY_MS 15000u
 bool fig_safe_mode(void);                   // (sys/recovery.h)
 static bool de_on;
 static int8_t de_state = -1;                 // −1 not decided this boot, 0 off, 1 on and counted, 2 on and proved
-static uint32_t de_calls, de_px, de_refused;
+static uint32_t de_calls, de_px, de_refused, blend_calls, blend_refused;
 static void de_tick(void)                    // the event loop: up long enough, the count is cleared
 {
     if (de_state == 1 && de_on && wp2_millis() > DE_HEALTHY_MS) { settings_set("de.try", "0"); de_state = 2; }
 }
-static bool de_cov(uint8_t *px, int w, int h, const uint8_t *cov, uint32_t rgb, int alpha)
+static bool de_ready(void)
 {
     if (de_state < 0) {
-        char v[4] = "";
-        settings_get("de.try", v, sizeof v);
+        char fw[16] = "", cur_fw[16] = "", v[4] = "";
+        snprintf(cur_fw, sizeof cur_fw, "%lu", (unsigned long)FIG_FW_BUILD);
+        if (!settings_get("de.fw", fw, sizeof fw) || strcmp(fw, cur_fw)) {
+            settings_set("de.try", "0");
+            settings_set("de.fw", cur_fw);
+        } else {
+            settings_get("de.try", v, sizeof v);
+        }
         const int tries = atoi(v);
         de_on = !fig_safe_mode() && tries < 2;
+        if (!de_on && !fig_safe_mode()) {                    // said once a firmware
+            char told[16] = "";
+            settings_get("de.told", told, sizeof told);
+            if (strcmp(told, cur_fw)) { settings_set("de.told", cur_fw); fig__gpu_note("Went down twice with the Display Engine. The CPU draws now.", true); }
+        }
         if (de_on) { v[0] = (char)('1' + tries); v[1] = 0; settings_set("de.try", v); }
         de_state = de_on;
     }
-    if (!de_on) return false;
+    return de_on;
+}
+static bool de_cov(uint8_t *px, int w, int h, const uint8_t *cov, uint32_t rgb, int alpha)
+{
+    if (!de_ready()) return false;
     // ponytail: only what deblend proved on the watch: an even width, the mask's address a multiple of 4. A text layer of
     // an odd width (most are) stays the loop's until deblend runs odd widths and offset masks on a watch.
-    // Skip DE DMA for small icons/badges (<= 64x64): CPU blend avoids PSRAM/D-cache coherency races on list icons.
-    if ((w <= 64 && h <= 64) || (w & 1) || ((uintptr_t)cov & 3)) return false;
+    // Skip DE DMA for small icons/badges (<= 48x48): CPU blend breaks even or beats DMA at tiny sizes.
+    if ((w <= 48 && h <= 48) || (w & 1) || ((uintptr_t)cov & 3)) return false;
     const uint32_t a = alpha >= 256 ? 255 : (uint32_t)alpha;
     if (wp2_de_blend(px, FIG_W * 3, (uint32_t)w, (uint32_t)h, a << 24 | rgb, (uint8_t *)(uintptr_t)cov, (uint32_t)w)) { de_refused++; return false; }
     de_calls++;
     de_px += (uint32_t)(w * h);
+    return true;
+}
+static bool de_blend(uint8_t *px, int w, int h, uint32_t argb)
+{
+    if (!de_ready()) return false;
+    if (w < 4 || h < 4 || w > FIG_W || h > FIG_H) return false;
+    if (wp2_de_blend(px, FIG_W * 3, (uint32_t)w, (uint32_t)h, argb, NULL, 0)) { blend_refused++; return false; }
+    blend_calls++;
+    return true;
+}
+// ----- RGB565 pictures stretched and blended by the engine (gfx_hw_img565: a transition's two screens, the phone's
+// pictures), and a frame turned into one (gfx_hw_to565). What the engine calls the format, and whether it gets it right,
+// is tried once a boot on a small picture; else the CPU does it. `de` says how it went -----
+static uint32_t img565_fmt, img565_calls, img565_refused, img565_px, img565_ms;
+static int8_t img565_state;                    // 0 not tried, 1 right, -1 wrong or refused
+static int32_t img565_said;
+static uint32_t to565_calls;
+static int8_t to565_state;
+static int32_t img565(uint8_t *dst, int dw, int dh, const uint16_t *src, int spitch_px, int sw, int sh, uint32_t fmt, int alpha, bool over, bool fresh)
+{
+    const struct wp2_de_px to = { dst, FIG_W * 3, (uint32_t)dw, (uint32_t)dh, 1 }, from = { (void *)(uintptr_t)src, (uint32_t)spitch_px * 2, (uint32_t)sw, (uint32_t)sh, fmt };
+    return wp2_de_copy(&to, &from, (uint32_t)alpha, over, fresh, 0);
+}
+static void img565_try(void);
+// a moving list's row or icon, scaled by the engine as the stock's own; the picture goes to memory once
+bool board_picture(uint8_t *px, int pitch, int w, int h, const uint16_t *src, int spitch, int sw, int sh, int alpha, bool fresh)
+{
+    if (!de_ready()) return false;
+    if (!img565_state) img565_try();
+    if (img565_state <= 0) return false;
+    const struct wp2_de_px to = { px, (uint32_t)pitch, (uint32_t)w, (uint32_t)h, 1 }, from = { (void *)(uintptr_t)src, (uint32_t)spitch * 2, (uint32_t)sw, (uint32_t)sh, img565_fmt };
+    return !wp2_de_put(&to, &from, (uint32_t)alpha, fresh, fig__picture_back(alpha));
+}
+void board_pictures_begin(uint8_t *px, size_t n) { wp2_de_begin(px, (uint32_t)n); }
+bool board_pictures_done(void) { return !wp2_de_done(); }
+bool board_pictures_room(void) { return wp2_de_room(); }
+static void img565_try(void)
+{
+    enum { SW = 24, SH = 24, DW = 32, DH = 28, RW = 48, RH = 36, PITCH = FIG_W * 3 };
+    static const uint32_t FMTS[4] = { 0x20u, 0x10u, 0x04u, 0x02u };
+    uint16_t *src = heap_caps_malloc(SW * SH * 2, MALLOC_CAP_SPIRAM);
+    uint8_t *dst = heap_caps_malloc(PITCH * RH, MALLOC_CAP_SPIRAM);
+    if (!src || !dst) { heap_caps_free(src); heap_caps_free(dst); return; }
+    for (int y = 0; y < SH; y++) {
+        for (int x = 0; x < SW; x++) {
+            uint16_t c = (y < SH / 2) ? (x < SW / 2 ? 0xF800u : 0x07E0u) : (x < SW / 2 ? 0x001Fu : 0xFFFFu);
+            src[y * SW + x] = c;
+        }
+    }
+    int32_t last_e = -1;
+    int best_worst = 255;
+    uint32_t found = 0;
+    for (size_t k = 0; k < sizeof FMTS / sizeof FMTS[0]; k++) {
+        memset(dst, 0x40, PITCH * RH);
+        uint8_t *at = dst + 4 * PITCH + 8 * 3;
+        int32_t e = img565(at, DW, DH, src, SW, SW, SH, FMTS[k], 255, false, true);
+        last_e = e;
+        if (e == -5) { img565_state = -1; img565_said = e; ESP_LOGI("de", "rgb565 picture timeout"); return; }
+        if (e) continue;
+        int guard_bad = 0;
+        for (int y = 0; y < RH; y++) {
+            for (int x = 0; x < RW; x++) {
+                bool in = (x >= 8 && x < 8 + DW && y >= 4 && y < 4 + DH);
+                if (in) continue;
+                const uint8_t *p = dst + y * PITCH + x * 3;
+                if (p[0] != 0x40 || p[1] != 0x40 || p[2] != 0x40) guard_bad++;
+            }
+        }
+        static const struct { int x, y; uint8_t r, g, b; } PTS[4] = {
+            { 8 + 7, 4 + 6, 255, 0, 0 },
+            { 8 + 24, 4 + 6, 0, 255, 0 },
+            { 8 + 7, 4 + 21, 0, 0, 255 },
+            { 8 + 24, 4 + 21, 255, 255, 255 },
+        };
+        int worst = guard_bad ? 255 : 0;
+        for (int i = 0; i < 4; i++) {
+            const uint8_t *p = dst + PTS[i].y * PITCH + PTS[i].x * 3;
+            int dr = abs((int)p[0] - PTS[i].r), dg = abs((int)p[1] - PTS[i].g), db = abs((int)p[2] - PTS[i].b);
+            if (dr > worst) worst = dr;
+            if (dg > worst) worst = dg;
+            if (db > worst) worst = db;
+        }
+        if (worst < best_worst) best_worst = worst;
+        if (!guard_bad && worst <= 16) { found = FMTS[k]; break; }
+    }
+    static int8_t tries;
+    img565_said = found ? best_worst : last_e;
+    if (!found && (last_e == -3 || last_e == -4) && ++tries < 6) {
+        heap_caps_free(src); heap_caps_free(dst); return;
+    }
+    img565_fmt = found;
+    img565_state = found ? 1 : -1;
+    ESP_LOGI("de", "rgb565 picture through the engine: fmt 0x%lx (%ld)", (unsigned long)found, (long)img565_said);
+    heap_caps_free(src);
+    heap_caps_free(dst);
+}
+// How many rows of a picture, from its first, the engine has read since the CPU wrote them (by address and version; the last
+// few pictures): those are in the memory, not only in the CPU's cache
+static struct { const void *base; uint32_t ver; int rows; } seen[8];
+static uint8_t seen_at;
+static int seen_i(const void *base, uint32_t ver)
+{
+    for (int i = 0; i < 8; i++) if (seen[i].base == base && seen[i].ver == ver) return i;
+    return -1;
+}
+static bool de_img565(uint8_t *dst, int dw, int dh, const uint16_t *src, int spitch_px, int sw, int sh, int alpha, bool over_bg, const void *base, uint32_t ver)
+{
+    if (!de_ready()) return false;
+    if (!img565_state) img565_try();
+    if (img565_state <= 0 || !src || !dst) return false;
+    if (dw < 8 || dh < 8 || sw < 4 || sh < 4 || sw > 512 || sh > 512 || spitch_px < sw || ((uintptr_t)src & 1)) return false;
+    if (alpha <= 0) return true;
+    const int off = (int)(src - (const uint16_t *)base), end = off / spitch_px + sh, i = seen_i(base, ver);
+    const bool fresh = i < 0 || end > seen[i].rows;
+    const uint32_t t = wp2_millis();
+    const int32_t e = img565(dst, dw, dh, src, spitch_px, sw, sh, img565_fmt, alpha > 255 ? 255 : alpha, over_bg, fresh);
+    if (e) { img565_refused++; if (e == -1 || e == -5) { img565_state = -1; img565_said = e; } return false; }
+    if (fresh && !off && sw == spitch_px) {
+        int at = i;
+        for (int j = 0; at < 0 && j < 8; j++) if (seen[j].base == base) at = j;
+        if (at < 0) at = seen_at++ & 7;
+        seen[at].base = base; seen[at].ver = ver; seen[at].rows = end;
+    }
+    img565_calls++; img565_px += (uint32_t)(dw * dh); img565_ms += wp2_millis() - t;
+    return true;
+}
+static int32_t to565(uint16_t *dst, int dw, int dh, const uint8_t *src, int sw, int sh)
+{
+    const struct wp2_de_px to = { dst, (uint32_t)dw * 2, (uint32_t)dw, (uint32_t)dh, img565_fmt }, from = { (void *)(uintptr_t)src, FIG_W * 3, (uint32_t)sw, (uint32_t)sh, 1 };
+    return wp2_de_copy(&to, &from, 255, false, true, 0);
+}
+static void to565_try(void)                    // the same four squares the other way, at one size and shrunk
+{
+    enum { N = 48, PITCH = FIG_W * 3 };
+    static const uint16_t WANT[4] = { 0xF800u, 0x07E0u, 0x001Fu, 0xFFFFu };
+    uint8_t *src = heap_caps_malloc(PITCH * N, MALLOC_CAP_SPIRAM);
+    uint16_t *dst = heap_caps_malloc(N * (N + 2) * 2, MALLOC_CAP_SPIRAM);
+    if (!src || !dst) { heap_caps_free(src); heap_caps_free(dst); return; }
+    memset(src, 0, PITCH * N);
+    for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+        const uint16_t c = WANT[(y >= N / 2) * 2 + (x >= N / 2)];
+        uint8_t *q = src + y * PITCH + x * 3;
+        q[0] = c >> 11 ? 255 : 0; q[1] = c >> 5 & 63 ? 255 : 0; q[2] = c & 31 ? 255 : 0;
+    }
+    int32_t e = 0;
+    bool right = true;
+    for (int k = 0; k < 2 && right; k++) {
+        const int w = k ? 36 : N;
+        for (int i = 0; i < N * (N + 2); i++) dst[i] = 0x1234;
+        if ((e = to565(dst + N, w, w, src, N, N)) != 0) break;
+        for (int q = 0; q < 4; q++) right &= dst[N + (q / 2 ? w * 3 / 4 : w / 4) * w + (q & 1 ? w * 3 / 4 : w / 4)] == WANT[q];
+        for (int i = 0; i < N; i++) right &= dst[i] == 0x1234 && dst[N + w * w + i] == 0x1234;
+    }
+    static int8_t tries;
+    if ((e == -3 || e == -4) && ++tries < 6) { heap_caps_free(src); heap_caps_free(dst); return; }     // (busy: again later)
+    to565_state = !e && right ? 1 : -1;
+    ESP_LOGI("de", "a frame into rgb565: %s (%ld)", to565_state > 0 ? "right" : e ? "refused" : "wrong", (long)e);
+    if (e == -5) return;                       // (it may still write there: they stay)
+    heap_caps_free(src);
+    heap_caps_free(dst);
+}
+static bool de_to565(uint16_t *dst, int dw, int dh, const uint8_t *src)
+{
+    if (!de_ready()) return false;
+    if (!img565_state) img565_try();
+    if (img565_state > 0 && !to565_state) to565_try();
+    if (img565_state <= 0 || to565_state <= 0) return false;
+    const int32_t e = to565(dst, dw, dh, src, FIG_W, FIG_H);
+    if (e) { if (e == -1 || e == -5) to565_state = -1; return false; }
+    to565_calls++;
     return true;
 }
 static void de_cmd(const char *a, const char *rest)
@@ -723,8 +973,15 @@ static void de_cmd(const char *a, const char *rest)
         de_state = de_on ? 2 : 0;
         if (de_on) settings_set("de.try", "0");
     }
-    printf("@DE %s: %lu layers, %lu px, %lu refused\n", de_on ? "on" : "off", (unsigned long)de_calls, (unsigned long)de_px, (unsigned long)de_refused);
-    de_calls = de_px = de_refused = 0;
+    printf("@DE %s: %lu layers, %lu px, %lu refused; %lu rect blends (%lu refused)\n", de_on ? "on" : "off", (unsigned long)de_calls, (unsigned long)de_px, (unsigned long)de_refused,
+           (unsigned long)blend_calls, (unsigned long)blend_refused);
+    printf("@DE img565 %s (fmt 0x%lx, %ld): %lu, %lu px, %lu ms, %lu refused\n", img565_state > 0 ? "right" : img565_state ? "off" : "not tried",
+           (unsigned long)img565_fmt, (long)img565_said, (unsigned long)img565_calls, (unsigned long)img565_px, (unsigned long)img565_ms, (unsigned long)img565_refused);
+    int under, top;
+    gfx_pics_sizes(&under, &top);
+    printf("@DE to565 %s: %lu; the last transition's pictures %d and %d px\n", to565_state > 0 ? "right" : to565_state ? "off" : "not tried", (unsigned long)to565_calls, under, top);
+    de_calls = de_px = de_refused = blend_calls = blend_refused = 0;
+    img565_calls = img565_px = img565_ms = img565_refused = 0;
 }
 // ----- temporary (-DFIG_SPAN_PROF): the console's `spans on`, a motion, `spans`: the time in the span loops by span length
 // against the frame loop's work. The core's cycle counter is turned on by the command, not at boot -----
@@ -794,6 +1051,19 @@ static int put_addr(char *out, int n, uint32_t a)
 // 0x380445B0 current +8, k_thread 0x118), which it does have
 #define TRAIL 0x4C415254u
 #define TRAIL_MAX 14
+// and what the frame loop was doing (os.c phase), kept there all along: a fault of another making leaves no trail. The
+// words are the image's own, read again after the restart if it loaded at the same place
+#define DOING 0x4E494F44u
+#define DOING_AT (4 * (2 + TRAIL_MAX))         // after the trail
+static void doing_keep(void)
+{
+    const uint32_t t = *(volatile uint32_t *)0x380445B8u;
+    if (t < IMAGE_BASE || t >= IMAGE_BASE + IMAGE_MAX) return;
+    volatile uint32_t *at = (volatile uint32_t *)(uintptr_t)(t + 0x118 + DOING_AT);
+    extern void fig__phase_to(volatile const char **at);
+    fig__phase_to((volatile const char **)(uintptr_t)(at + 1));
+    at[0] = DOING;
+}
 void wp2_abort_trail(const uint32_t *sp)
 {
     uint32_t t = *(volatile uint32_t *)0x380445B8u, n = 0;
@@ -811,6 +1081,7 @@ static bool dump_line(const uint8_t *d, uint32_t n, char *out, int cap)
     uint32_t r[9] = { 0 };
     char name[17] = "?";
     const uint8_t *stack = NULL, *end = NULL, *rec = NULL, *trail = NULL;
+    char doing[28] = "";
     for (uint32_t at = 12; at + 5 <= n;) {
         if (d[at] == 'A') {
             uint32_t len = d[at + 3] | d[at + 4] << 8;
@@ -821,6 +1092,15 @@ static bool dump_line(const uint8_t *d, uint32_t n, char *out, int cap)
             uint32_t a = rd32(d + at + 3), b = rd32(d + at + 7);
             const uint8_t *m = d + at + 11;
             if (b < a || b - a > n - at - 11) break;
+            if (b - a >= DOING_AT + 8 && rd32(m + DOING_AT) == DOING) {
+                const uint32_t w = rd32(m + DOING_AT + 4);
+                if (w >= IMAGE_BASE && w < IMAGE_BASE + IMAGE_MAX - sizeof doing) {
+                    const char *s = (const char *)(uintptr_t)w;
+                    int i = 0;
+                    for (; i < (int)sizeof doing - 1 && s[i] >= 32 && s[i] < 127; i++) doing[i] = s[i];
+                    doing[i] = 0;
+                }
+            }
             if (a == FAULT_REC && b - a >= 0xC4) rec = m;
             else if (b - a >= 0x88 && b - a < 0x200) {                        // the thread
                 int i = 0;
@@ -835,7 +1115,7 @@ static bool dump_line(const uint8_t *d, uint32_t n, char *out, int cap)
             at += 11 + (b - a);
         } else break;
     }
-    int k = snprintf(out, cap, "Crash %lu in %s:", (unsigned long)rd32(d + 8), name);
+    int k = snprintf(out, cap, "Crash %lu in %s%s%s:", (unsigned long)rd32(d + 8), name, doing[0] ? ", " : "", doing);
     int found = 0;
     if (trail) {
         k += snprintf(out + k, k < cap ? cap - k : 0, " gave up");
@@ -877,8 +1157,20 @@ bool board_diag(char *out, int n)
     if (k < n) k += snprintf(out + k, n - k, "Stock memory %lu KB, lowest %lu. ", (unsigned long)rd32((const uint8_t *)0x3804382C) / 1024,
                              (unsigned long)rd32((const uint8_t *)0x38043830) / 1024);
     extern uint32_t wp2_frames_lost(void);
-    if (k < n) k += snprintf(out + k, n - k, "Frames lost %lu. Touches", (unsigned long)wp2_frames_lost());
-    for (int i = 0; i < 6 && k < n; i++) k += snprintf(out + k, n - k, " %u/%u", touches[i].ms, touches[i].px);
+    int under, top;
+    gfx_pics_sizes(&under, &top);
+    if (k < n) k += snprintf(out + k, n - k, "DE:%s c%lu i%ld/%lu t%ld/%lu b%lu, %d+%d px. ", de_ready() ? "on" : "off",
+                             (unsigned long)de_calls, (long)img565_state, (unsigned long)img565_calls, (long)to565_state, (unsigned long)to565_calls, (unsigned long)blend_calls, under, top);
+    extern uint32_t gfx_sprites_made, gfx_sprites_missed;
+    uint32_t mv[3];
+    wp2_move_stats(mv);                                  // transitions and lists since the last look: how fast they went
+    if (k < n) k += snprintf(out + k, n - k, "Moves %.1f fps, gap %lu ms, %lu kept. Rows %lu/%lu. ", mv[1] ? mv[0] * 1000.0 / mv[1] : 0.0, (unsigned long)mv[2],
+                             (unsigned long)wp2_holds_lost(), (unsigned long)gfx_sprites_made, (unsigned long)gfx_sprites_missed);
+    extern uint32_t wp2_frames_refused(void), wp2_covers(bool passed_over);
+    if (k < n) k += snprintf(out + k, n - k, "Heap %lu KB, stack %lu. Frames lost %lu/%lu, palms %lu/%lu. Touches", (unsigned long)(heap_caps_get_free_size(0) + mallinfo().fordblks) / 1024,
+                             (unsigned long)uxTaskGetStackHighWaterMark(NULL), (unsigned long)wp2_frames_lost(), (unsigned long)wp2_frames_refused(),
+                             (unsigned long)wp2_covers(false), (unsigned long)wp2_covers(true));
+    for (int i = 3; i < 6 && k < n; i++) k += snprintf(out + k, n - k, " %u/%u", touches[i].ms, touches[i].px);
     if (k < n) k += snprintf(out + k, n - k, ". ");
     if (k >= n) return true;
     int (*const read)(uint32_t, void *, uint32_t, void *, void *) = (int (*)(uint32_t, void *, uint32_t, void *, void *))0x10106B2D;
@@ -890,12 +1182,38 @@ bool board_diag(char *out, int n)
     heap_caps_free(d);
     return true;
 }
+bool board_motion_stats(bool clear, uint32_t out[2][4]) { wp2_move_kinds(clear, out); return true; }
+void board_hw_parts(board_hw_parts_t *out)
+{
+    memset(out, 0, sizeof *out);
+    uint32_t mhz = 0;
+    memcpy(&mhz, (const uint8_t *)(uintptr_t)rd32((const uint8_t *)0x3802A24C + 0x20) + 14 * peek8(0x3802A24C + 0x18) + 2, 2);
+    out->soc = "ATS3089C";
+    out->cpu = "Leopard-M33";
+    out->cpu_mhz = (int)mhz;
+    out->de_state = de_ready() ? "on" : "off";
+    out->de_formats = "RGB888+BGR565+A8";
+    // (no spaces: the phone takes it as one word. ms a frame with the GPU, with the Display Engine; who has the rows; since boot: rows drawn
+    // in a moving frame, rows with no memory for a picture)
+    static char gpu[56];
+    extern uint32_t gfx_sprites_late, gfx_sprites_missed;
+    const float g = gfx_race.n[1] ? gfx_race.us[1] / gfx_race.n[1] / 1000 : 0, e = gfx_race.n[0] ? gfx_race.us[0] / gfx_race.n[0] / 1000 : 0;
+    snprintf(gpu, sizeof gpu, "VG-Lite(%s,%.1f/%.1fms,%lulate,%lunomem)", !shape_gpu ? "off" : !gfx_gpu_pics ? "norows" : !gfx_race.done ? "trying" : gfx_race.gpu ? "rows" : "DErows",
+             (double)g, (double)e, (unsigned long)gfx_sprites_late, (unsigned long)gfx_sprites_missed);
+    out->gpu = gpu;
+    int p = board_te_period_us();
+    out->te_ms = p ? (p + 500) / 1000 : 17;
+    out->build_code = FIG_FW_BUILD;
+    out->fw_ver = fig_os_commit();
+    out->stock_free_kb = rd32((const uint8_t *)0x3804382C) / 1024;
+    out->stock_min_kb = rd32((const uint8_t *)0x38043830) / 1024;
+}
 static void diag_cmd(const char *a, const char *rest)
 {
     (void)a; (void)rest;
-    char s[400];
+    char s[640];
     board_diag(s, sizeof s);
-    printf("@DIAG %s\n", s);
+    for (size_t i = 0, n = strlen(s); i < n; i += 100) printf("@DIAG %.100s\n", s + i);   // (a console message is 128 bytes)
 }
 // `fps` twice: the frames figOS sent between the two (swipe, open the launcher meanwhile)
 static void fps_cmd(const char *a, const char *rest)
@@ -916,6 +1234,10 @@ static void fps_cmd(const char *a, const char *rest)
     if (t0 && s[0]) printf("@SEND per frame ms: queued %.1f, cache sync %.1f, post %.1f, composer %.1f (%lu posts)\n",
                            (double)s[1] / s[0], (double)s[2] / s[0], (double)(s[3] - s[2]) / s[0], (double)s[4] / s[0],
                            (unsigned long)s[0]);
+    uint32_t m[3];                                   // transitions and lists the composer ran: frames, ms, the longest gap
+    wp2_move_stats(m);
+    if (t0 && m[1]) printf("@MOVE %.1f fps (%lu frames in %lu ms, longest gap %lu ms)\n", m[0] * 1000.0 / m[1], (unsigned long)m[0],
+                           (unsigned long)m[1], (unsigned long)m[2]);
     extern uint32_t fig__work_ms;                    // (os.c: ms of figOS's work in its frame loop, the waits for a buffer left out)
     static uint32_t w0;
     if (t0 && f != f0) printf("@WORK %.1f ms a frame sent\n", (double)(fig__work_ms - w0) / (f - f0));
@@ -1021,12 +1343,31 @@ static void phone_time(const uint8_t *m)
 static void audio_pump(void);
 static uint32_t rtw_pauses, rtw_resumes, rtw_resumed_at;   // console rtw
 static uint32_t bright_restore_at;
+static int last_bright = -1;
+// The glass still for SETTLE_MS after a big change: that picture once more, whole, with the engine and the panel at rest.
+// One frame, so one that went wrong on its way (nobody can ask the panel) stays half a second, not till the next touch
+#define SETTLE_MS 500
+// ----- the panel off: the time slept added to figOS's clock, and the watch asked to wake for the next alarm (fig_wake_at)
+// or not any more. Without it nothing of figOS's ran until the panel came on: an alarm waited for the user -----
+static void sleep_tick(bool off)
+{
+    extern double fig__next_wake(void);
+    static double armed = INFINITY;
+    wp2_clock_sync();
+    double at = off ? fig__next_wake() : INFINITY;
+    if (at == armed || fabs(at - armed) < 2) return;                 // (an alarm's is made of whole seconds: it wavers by one)
+    armed = at;
+    double ms = (at - fig_now()) * 1000;
+    wp2_wake_in(isinf(at) ? 0 : ms < 1 ? 1 : ms > 2e9 ? 2000000000u : (uint32_t)ms);
+}
+static uint32_t settle_at, acted_at;            // acted: a touch, a key or the crown; what moves by itself asks for none
+static bool settling;
 void wp2_input_poll(uint32_t timeout_ms)
 {
     struct wp2_event ev;
     extern uint32_t vib_until;                  // stubs.c fig_sfx
-    // ponytail: paused (a stock popup on top, the screen off) every figOS task waits here till RESUME; a figOS
-    // timer due meanwhile runs late. Drawing on into a dropped frame took the CPU from the stock popup.
+    // Paused (a stock popup on top, the screen off) every figOS task waits here till RESUME, or till an app's time comes
+    // (fig__due: an alarm, a timer). Drawing on into a dropped frame took the CPU from the stock popup.
     // The wait is cut into NOTE_POLL_MS steps so a notification shows within a step, paused too.
     uint32_t until = wp2_millis() + timeout_ms;
     for (;;) {
@@ -1038,11 +1379,20 @@ void wp2_input_poll(uint32_t timeout_ms)
             if (!fig__screen_dimmed() && board_autobright_get() <= 0) board_brightness(fig_brightness() * 100 / 8);
         }
         audio_pump();
+        drag_step();
         zone_poll();
         pkg_poll();
         shock_poll();
         if (awake_until) screen_apply();
+        if (wp2_ambient()) settle_at = 0;
+        if (settle_at && !in.paused && !in.on && !gfx_moving() && !gfx_live() && (int32_t)(wp2_millis() - settle_at) >= 0) {
+            settle_at = 0;
+            settling = true;
+            gfx_invalidate();
+            break;
+        }
         de_tick();
+        sleep_tick(in.paused || wp2_ambient());
         bool came = notes_poll() | link_poll();
         cp_step();
         if (came) break;
@@ -1050,15 +1400,18 @@ void wp2_input_poll(uint32_t timeout_ms)
         extern int64_t wp2_waited_us;
         int64_t t0 = esp_timer_get_time();
         bool paused = in.paused && !link_awake();
-        int32_t step = audio_busy() ? AUDIO_POLL_MS : link_awake() || cp_sending() ? LINK_POLL_MS : asleep_now() ? SLEEP_POLL_MS : NOTE_POLL_MS;
+        int32_t step = audio_busy() ? AUDIO_POLL_MS : pic_until && (int32_t)(pic_until - wp2_millis()) > 0 ? PIC_POLL_MS : link_awake() || cp_sending() ? LINK_POLL_MS : asleep_now() ? SLEEP_POLL_MS : NOTE_POLL_MS;
         if (shock_on() && step > shock_step()) step = shock_step();
         bool got = wp2_event(paused || left > step ? (uint32_t)step : left < 0 ? 0 : (uint32_t)left, &ev);
         wp2_waited_us += esp_timer_get_time() - t0;
         if (!got) {
-            if (paused || left > step) continue;
+            extern bool fig__due(void);
+            if (paused ? !fig__due() : left > step) continue;
             break;
         }
         until = wp2_millis();                           // one came: the rest without waiting
+        if (ev.kind != WP2_MOTION) acted_at = until;
+        touch_ms = (uint16_t)ev.delta;                  // (the touch's kinds)
         switch (ev.kind) {
         case WP2_TOUCH_DOWN:
             if (finger()) touch_push(false, false, 0, 0);           // its lift was lost
@@ -1080,16 +1433,24 @@ void wp2_input_poll(uint32_t timeout_ms)
             break;
         // ponytail: the crown sends several steps a notch; KNOB_DIV of them make one figOS detent (watch-tuned guess)
         case WP2_CROWN: in.crown += ev.delta; in.knob += in.crown / KNOB_DIV; in.crown %= KNOB_DIV; break;
-        case WP2_BUTTON: in.button_until = wp2_millis() + BUTTON_HOLD_MS; break;
+        case WP2_BUTTON: {                                          // (two may come within one frame, or within the first's hold)
+            const uint32_t now = wp2_millis() | 1;
+            in.button_until = now + BUTTON_HOLD_MS;
+            if (in.button_at && now - in.button_at <= BUTTON_TWICE_MS) { in.twice = true; in.button_at = 0; } else in.button_at = now;
+            break;
+        }
+        case WP2_GESTURE: { extern void fig__wrist_now(int which); fig__wrist_now(ev.x); } break;
         case WP2_COVER: { extern void fig__lock_now(void); fig__lock_now(); } break;
         case WP2_REPAINT: gfx_invalidate(); break;
-        case WP2_PAUSE: bright_restore_at = 0; in.paused = true; in.cancel = in.on; in.qn = 0; in.on = false; wp2_pauses++; rtw_pauses++; break;
+        case WP2_HOLD: { extern void fig__power_now(void); in.button_until = 0; fig__power_now(); } break;
+        case WP2_PAUSE: bright_restore_at = 0; last_bright = -1; in.paused = true; in.cancel = in.on; in.qn = 0; in.on = false; wp2_pauses++; rtw_pauses++; break;
         // the stock drew over the panel meanwhile (or LVGL refreshed the view): every pixel again, nothing kept
         // the panel on again: a raise of the wrist (with the AOD on, figOS wakes as the AOD ends), a tap or the button
         // the stock read, a popup gone; figOS's own lock ends with it, or the stock's lit panel shows its black
         // (unlocked, the stock asleep without the AOD: the screen-off timer counts from now, not from before it slept)
         case WP2_RESUME: { extern void fig__wake_glance(void); extern void fig__screen_timer_reset(double);
                            fig__wake_glance(); fig__screen_timer_reset(fig_now()); }
+                           last_bright = -1;
                            bright_restore_at = (wp2_millis() + 180) | 1;
                            rtw_resumes++; rtw_resumed_at = wp2_millis(); in.paused = false; gfx_invalidate(); { extern void fig__wake_now(void); fig__wake_now(); } break;
         }
@@ -1107,7 +1468,6 @@ void wp2_input_poll(uint32_t timeout_ms)
 // 0x380445B0, list head +0x2C, k_thread next +0x74, name +0x78, s8 prio +0xE, u64 run time +0xC0). Read only; shares
 // of the run time between two samples, so its unit doesn't matter. Console `threads` (since the last `threads`) and
 // `mem`; a figOS loop that didn't come round for STALL_MS with the screen on logs the threads that ran meanwhile -----
-#include <malloc.h>
 #define THR_MAX 64
 #define STALL_MS 1500
 typedef struct { int n; uint32_t at; uint32_t t[THR_MAX]; uint64_t rt[THR_MAX]; } thr_snap_t;
@@ -1225,17 +1585,28 @@ bool host_pace(double t_start)
     // task of figOS's runs, and an animation froze till the next touch, a second at most)
     if (!still || in.on || in.qn || board_top() || vib_until || !gfx_wait_idle(0)) return false;
     extern int fig__due_ms(int cap);
-    wp2_input_poll(asleep_now() ? (uint32_t)fig__due_ms(SLEEP_POLL_MS) : IDLE_MS);
+    extern int fig__rest_ms(int cap);                   // (the next scroll's pictures are drawn meanwhile: sys/os.c)
+    wp2_input_poll(asleep_now() ? (uint32_t)fig__due_ms(SLEEP_POLL_MS) : (uint32_t)fig__rest_ms(IDLE_MS));
     return false;
 }
 
+static uint16_t touch_age;
+float board_touch_age(void) { return touch_age / 1000.0f; }
 bool board_touch(int *x, int *y)
 {
     static int16_t lx, ly;
+    touch_age = 0;
+    // (a hand over the watch: on the bare face no finger has a button at the rim to tap, main.rs a_finger)
+    extern bool fig__face_editing(void), fig__face_chip(void);
+    extern int fig__home_page(void);
+    extern const fig_screen_t FIG_SCREEN_FACE;
+    wp2_rim_free(fig_nav_top() == &FIG_SCREEN_FACE && !fig_nav_moving() && !fig__face_editing() && fig__home_page() == 1 /* FIG_PAGE_FACE */ && !fig__face_chip() &&
+                 !fig_dialog_any() && !fig_menu_up());
     if (in.cancel) { in.cancel = false; fig_nav_touch_cancel(); }
     if (in.qn) {
         in.on = in.q[0].on;
         if (in.on) { lx = in.q[0].x; ly = in.q[0].y; }
+        touch_age = (uint16_t)(wp2_millis() - in.q[0].ms);
         memmove(in.q, in.q + 1, sizeof in.q[0] * --in.qn);
     }
     if (in.on) { *x = lx; *y = ly; }
@@ -1243,6 +1614,7 @@ bool board_touch(int *x, int *y)
 }
 int board_knob_take(void) { int n = in.knob; in.knob = 0; return n; }
 bool board_knob_pressed(void) { return false; }
+bool board_top_twice(void) { bool t = in.twice; in.twice = false; return t; }
 bool board_top(void) { return (int32_t)(in.button_until - wp2_millis()) > 0; }
 bool board_bottom(void) { return false; }
 
@@ -1253,7 +1625,7 @@ uint32_t board_caps(void)
 {
     return BOARD_CAP_TOUCH | BOARD_CAP_KNOB | BOARD_CAP_TOP | BOARD_CAP_BATTERY | BOARD_CAP_EMISSIVE | BOARD_CAP_IMU |
            BOARD_CAP_HEART | BOARD_CAP_GPS | BOARD_CAP_HEALTH | BOARD_CAP_PHONE | BOARD_CAP_VIBRATE |
-           BOARD_CAP_SPEAKER | BOARD_CAP_MIC;
+           BOARD_CAP_SPEAKER | BOARD_CAP_MIC | BOARD_CAP_POWER_OFF;
 }
 const char *board_name(void) { return "CMF Watch Pro 2"; }
 // ----- emoji: the stock's emoji font, or the pack installed over it (cmf-watch-sdk docs/emoji.md: /NAND:/wp2apps/M.new
@@ -1339,8 +1711,14 @@ void board_init(void)
     fig_console_add("detest", detest_cmd);
     fig_console_add("deblend", deblend_cmd);
     fig_console_add("awake", awake_cmd);
+    fig_console_add("drag", drag_cmd);
     fig_console_add("de", de_cmd);
+    fig_console_add("proof", wp2_proof_cmd);
     gfx_hw_cov = de_cov;
+    gfx_hw_blend = de_blend;
+    gfx_hw_img565 = de_img565;
+    gfx_hw_to565 = de_to565;
+    doing_keep();
 #ifdef FIG_SPAN_PROF
     fig_console_add("spans", spans_cmd);
 #endif
@@ -1369,20 +1747,52 @@ static uint32_t bright_panel(int pct)              // the panel value: figOS's 1
 void board_brightness(int pct)
 {
     if (board_autobright_get() == 1) return;
-    uint32_t v = 0x1000u | bright_panel(pct);
+    int panel = (int)bright_panel(pct);
+    if (panel == last_bright) return;
+    last_bright = panel;
+    uint32_t v = 0x1000u | (uint32_t)panel;
     ((int (*)(uint32_t *))0x101B9A8B)(&v);
 }
 void board_brightness_save(int pct)                // the user's own choice: automatic is over
 {
     uint32_t v = bright_level(pct);
     ((int (*)(uint32_t *))0x101B9A85)(&v);
+    if (auto_bright != 0) last_bright = -1;
     auto_bright = 0;
     board_brightness(pct);
 }
-void board_screen(bool on) { screen_want = on; screen_apply(); }
-uint32_t board_te_count(int64_t *t_rise) { if (t_rise) *t_rise = 0; return 0; }
-bool board_te_wait(int waiter, uint32_t n, int timeout_ms) { (void)waiter; (void)n; (void)timeout_ms; return false; }
-int board_te_period_us(void) { return 0; }
+void board_screen(bool on)
+{
+    screen_want = on;
+    screen_apply();
+    // figOS's own wish (an alarm) with the panel off: lit as for a notification, notes_poll lets the lock go
+    if (on && (in.paused || wp2_ambient()) && !woke) { WAKE_LOCK(); woke = wp2_millis() | 1; }
+}
+// The panel's refreshes, as the stock's composer counts them (its TE handler 0x101010BC: a byte at its state 0x30027CEC
+// +0x104F). A count that stands still (the panel off) is no clock: a second by the timer then.
+static uint32_t te_n, te_off;
+uint32_t board_te_count(int64_t *t_rise)
+{
+    static uint8_t was;
+    const uint8_t is = peek8(0x30027CEC + 0x104F);
+    te_n += (uint8_t)(is - was);
+    was = is;
+    if (t_rise) *t_rise = 0;
+    return te_n;
+}
+int board_te_period_us(void) { return te_off && (int32_t)(wp2_millis() - te_off) < 0 ? 0 : 16683; }
+bool board_te_wait(int waiter, uint32_t n, int timeout_ms)
+{
+    (void)waiter;
+    if (!board_te_period_us()) return false;
+    const uint32_t t0 = wp2_millis();
+    do {
+        if ((int32_t)(board_te_count(NULL) - n) >= 0) return true;
+        vTaskDelay(1);
+    } while (wp2_millis() - t0 < (uint32_t)timeout_ms);
+    te_off = (wp2_millis() + 1000) | 1;
+    return false;
+}
 void board_pmu_longpress(bool on) { (void)on; }
 // the AOD: figOS locks and draws its ambient face
 bool board_ambient(void)
@@ -1390,6 +1800,7 @@ bool board_ambient(void)
     bool a = wp2_ambient();
     static bool was;
     if (a != was) {
+        last_bright = -1;
         if (a) {
             bright_restore_at = 0;
             gfx_invalidate();
@@ -1404,7 +1815,13 @@ bool board_ambient(void)
     return a;
 }
 void board_pmu_guard(void) {}
-void board_power_off(void) {}
+// The stock's own request to turn off ("ux2sys shutdown", what its power menu's button posts): its system task saves what
+// it has and cuts the power. The crown turns the watch on again.
+void board_power_off(void)
+{
+    fflush(stdout);
+    ((void (*)(void))0x100E0DB1)();
+}
 int board_battery(bool *usb, bool *charging)
 {
     bool charger = false, chg = false;
@@ -1434,6 +1851,14 @@ int board_raise_wake(int set)
     if (set >= 0) prop_set(0x77, set ? 1 : 0);
     return prop_u32(0x77) ? 1 : 0;
 }
+// the stock's wrist gestures: ux2sys 0x98 (setter 0x100E18CC → 0x100C7698: user block +0x37, the algorithms 51 "handwrist"
+// and 50 "handshake" on or off). What each does in the stock's own screens stays as set there (0x8F the turn's, 0x90 the
+// shake's: a bit each), and reaches figOS as keys 0x2000_0036 and 0x1000_0036 (firmware/shell/src/main.rs)
+int board_gestures(int set)
+{
+    if (set >= 0) prop_set(0x98, set ? 1 : 0);
+    return prop_u32(0x98) ? 1 : 0;
+}
 // the stock's AOD mode: ux2sys 0x6D (0 Off, 1 Scheduled 0x6F..0x70, 2 Smart); 0x6F=0x70=0 means all-day when scheduled
 int board_aod_get(void)
 {
@@ -1459,6 +1884,7 @@ int board_autobright_set(bool on)
 {
     extern int fig_brightness(void);
     int pct = fig_brightness() * 100 / 8;
+    last_bright = -1;
     if (on) {
         uint32_t v = 0x100u;
         ((int (*)(uint32_t *))0x101B9A85)(&v);
@@ -1830,15 +2256,42 @@ esp_err_t esp_lcd_panel_io_tx_param(esp_lcd_panel_io_handle_t io, int cmd, const
     return ESP_OK;
 }
 
+static bool post_frame(const uint8_t *f, int x0, int y0, int x1, int y1)
+{
+    int rc;
+    while ((rc = wp2_present_rgb(f, x0, y0, x1 - 1, y1 - 1)) == 1) vTaskDelay(1);
+    while (rc == 0 && wp2_rgb_busy()) vTaskDelay(1);
+    return true;
+}
 // returns once the frame may be written again; paused, it is dropped (the resume repaints)
 bool board_lcd_frame(const uint8_t *f, int x0, int y0, int x1, int y1)
 {
     extern uint32_t wp2_frames;
     wp2_frames++;
     hold_clock();
-    int rc;
-    while ((rc = wp2_present_rgb(f, x0, y0, x1 - 1, y1 - 1)) == 1) vTaskDelay(1);
-    while (rc == 0 && wp2_rgb_busy()) vTaskDelay(1);
+    if ((x1 - x0) * (y1 - y0) <= FIG_W * FIG_H / 2) return post_frame(f, x0, y0, x1, y1);
+    if (settling) settling = false;                      // (this is it)
+    else if (wp2_millis() - acted_at < 3000) settle_at = (wp2_millis() + SETTLE_MS) | 1;
+    return post_frame(f, x0, y0, x1, y1);
+}
+
+// a transition: the composer moves the two pictures at each vsync (firmware/motion.rs, stub/src/fx.rs)
+bool board_moves(void) { return true; }
+void board_move(uint8_t *top, uint8_t *under, board_move_t how, float out, float speed, const float from[3])
+{
+    hold_clock();
+    wp2_move(top, under, how, (int32_t)(out * 65536), (int32_t)(speed * 65536), (int32_t[3]){ (int32_t)from[0], (int32_t)from[1], (int32_t)from[2] });
+}
+// frames one after another (the same hooks). The waits end by themselves when a popup takes the glass; 300 ms: the panel off
+bool board_live_frame(const uint8_t *f)
+{
+    extern uint32_t wp2_frames;
+    uint32_t t = wp2_millis();
+    hold_clock();
+    while (wp2_live_due() && wp2_millis() - t < 300) vTaskDelay(1);
+    if (!wp2_live_frame(f)) return false;
+    wp2_frames++;
+    while (wp2_live_read() && wp2_millis() - t < 300) vTaskDelay(1);
     return true;
 }
 

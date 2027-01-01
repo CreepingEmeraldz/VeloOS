@@ -1,0 +1,17 @@
+# the display's own count of transitions, through the console as the phone asks
+console perf start
+wait 0.5
+open alarm
+wait 1.5
+swipe back
+wait 1.5
+open sleep
+wait 1.5
+home
+wait 1
+console perf stop
+wait 0.3
+console perf 0
+console perf 7
+console perf 8
+wait 0.3

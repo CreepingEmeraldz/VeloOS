@@ -37,7 +37,10 @@ CFLAGS += -Dgfx_trunc=1
 # opt-in span profiler (SPAN_PROF=1): disabled by default to avoid per-span cycle-counter overhead on the watch
 CFLAGS += $(if $(SPAN_PROF),-DFIG_SPAN_PROF)
 # the text layers' cache: 256 KB on WP2 to preserve contiguous PSRAM for WAMR linear memory and avoid OOM
-CFLAGS += -D'TEXT_LAYER_BUDGET=(256 * 1024)'
+CFLAGS += -D'TEXT_LAYER_BUDGET=(192 * 1024)'
+# the glyphs' cache: 2 × 96 KB and 1024 places (elsewhere 2 × 192 and 2048). A tour of ten screens begins a half anew three times in place of one,
+# and a moving list's pictures have the 224 KB
+CFLAGS += -D'ARENA_HALF=(96 * 1024)' -DGSLOTS=1024
 # the log ring: 24 KB of the 2.7 MB (figOS's 64 elsewhere)
 CFLAGS += -D'LOGRING_SIZE=(24 * 1024)'
 # the image's version code (firmware/build --version-code): Settings > About shows it, and the phone reads it (R1H 12) to
@@ -53,12 +56,12 @@ OS_SRCS = core/gfx.c core/imu.c core/watch.c core/companion.c core/voice_clip.c 
           ui/dot_dial.c ui/wheels.c ui/mode_dial.c ui/thermo.c ui/ring.c ui/slices.c ui/pad.c ui/dialog.c ui/sheet.c ui/talkbar.c \
           ui/text_edit.c ui/textview.c ui/link_status.c ui/loading.c ui/phone_ui.c ui/menu.c ui/top_bar.c ui/app_icon.c \
           sys/nav.c sys/rotary.c sys/leds.c sys/os.c sys/home.c sys/qs.c sys/settings_app.c sys/clock.c sys/datetime_ui.c \
-          sys/notify.c sys/voice_ui.c sys/type_ui.c sys/power.c sys/launcher.c sys/tour.c sys/face.c sys/settings_icon.c sys/perm.c sys/recovery.c \
-          sys/recovery_ui.c sys/storage_ui.c sys/recents_ui.c sys/usage.c sys/battery_ui.c sys/charge.c sys/wall.c sys/health_set.c ui/health_menu.c ui/health_page.c sys/store_api.c sys/fig_err.c sys/wasm_apps.c \
+          sys/notify.c sys/voice_ui.c sys/type_ui.c sys/power.c sys/launcher.c sys/groups.c sys/tour.c sys/face.c sys/settings_icon.c sys/perm.c sys/recovery.c \
+          sys/recovery_ui.c sys/storage_ui.c sys/recents_ui.c sys/usage.c sys/perf_rec.c sys/gpu_draw.c sys/battery_ui.c sys/charge.c sys/wall.c sys/health_set.c ui/health_menu.c ui/health_page.c sys/store_api.c sys/fig_err.c sys/wasm_apps.c \
           core/recstore.c core/store.c core/logring.c core/hwinfo.c core/cdinfo.c
 # the apps that need nothing the watch lacks (Controller and apps/weather need Wi-Fi, Lamp the LEDs; forecast has the
 # phone's weather)
-APPS = timer alarm calendar gemini level memo flashlight heart activity stress oxygen sleep media dialer workout forecast storage camera shop
+APPS = timer alarm calendar gemini level memo whatsapp flashlight heart activity stress oxygen sleep media dialer workout forecast storage camera shop
 APP_DIRS = $(addprefix $(FIGOS)/apps/,$(APPS))
 APP_SRCS = $(foreach d,$(APP_DIRS),$(wildcard $(d)/*.c))
 PLATFORM_SRCS = $(wildcard $(CURDIR)/*.c)
@@ -82,12 +85,13 @@ FONT_ALIASES = \
   $(GSF)-w560-wd110-op60-tnum:$(GSF)-w550-wd100-op24-tnum $(GSF)-w760-wd110-op60-tnum:$(GSF)-w750-wd100-op24-tnum \
   MonaSans-Medium:$(GSF)-w500-wd110-op18 MonaSans-SemiBold:$(GSF)-w650-wd110-op16
 FONTS = $(addprefix $(OS)/,$(shell sed -n 's/^ *"\(assets\/[^"]*\)".*/\1/p' $(OS)/assets/fonts/fonts.cmake))
-# the platform's objects first: the linker takes the first member that defines a symbol, so with qs.o before findphone.o
-# the OS's weak board_find_phone stayed and findphone.c was never linked
-OBJS = $(patsubst $(CURDIR)/%.c,$(OUT)/platform/%.o,$(PLATFORM_SRCS)) \
-       $(addprefix $(OUT)/os/,$(notdir $(OS_SRCS:.c=.o))) \
+# the platform's objects in an archive of their own, which shell/build.rs links whole: out of an ordinary one the linker takes a member only
+# for a symbol nothing has defined yet, and the OS's weak board_* defaults (core/watch.c) define them. gpudraw.c was left out
+# that way in 0x10039 ("This watch has no GPU"), findphone.c before it. firmware/build checks the image for it
+PLATFORM_OBJS = $(patsubst $(CURDIR)/%.c,$(OUT)/platform/%.o,$(PLATFORM_SRCS))
+OBJS = $(addprefix $(OUT)/os/,$(notdir $(OS_SRCS:.c=.o))) \
        $(foreach a,$(APPS),$(patsubst $(FIGOS)/apps/$(a)/%.c,$(OUT)/apps/$(a)/%.o,$(wildcard $(FIGOS)/apps/$(a)/*.c))) \
-       $(OUT)/cJSON.o \
+       $(OUT)/cJSON.o $(OUT)/monocypher.o \
        $(patsubst $(WAMR_DIR)/%,$(OUT)/wamr/%.o,$(WAMR_SRCS) $(WAMR_INVOKE)) $(OUT)/wamr/wamr_wp2.o
 
 # Installed apps (sys/wasm_apps.c, design/os/installable-apps.md): WAMR with the options every board uses (wamr.mk),
@@ -104,7 +108,11 @@ WAMR_INC = -I$(CURDIR)/wamr -I$(WAMR_CORE) -I$(WAMR_CORE)/iwasm/include -I$(WAMR
            -I$(WAMR_CORE)/shared/platform/include
 CFLAGS += -I$(WAMR_CORE)/iwasm/include
 
-all: $(OUT)/libfigos.a $(OUT)/fonts.txt
+all: $(OUT)/libfigos.a $(OUT)/libwp2board.a $(OUT)/fonts.txt
+
+$(OUT)/libwp2board.a: $(PLATFORM_OBJS) Makefile
+	rm -f $@
+	$(AR) rcs $@ $(PLATFORM_OBJS)
 
 $(OUT)/libfigos.a: $(OBJS) Makefile
 	rm -f $@
@@ -125,8 +133,17 @@ $(OUT)/os/%.o: %.c $(HDRS) Makefile
 $(OUT)/build.stamp: FORCE
 	@mkdir -p $(@D)
 	@echo $(FIGOS_BUILD) | cmp -s - $@ || echo $(FIGOS_BUILD) > $@
-$(OUT)/os/settings_app.o $(OUT)/platform/board.o: $(OUT)/build.stamp
-$(OUT)/os/settings_app.o $(OUT)/platform/board.o: CFLAGS += -DFIG_FW_BUILD=$(FIGOS_BUILD)
+# proof.c's key (firmware/proof.key, store/tools/proof-key.js makes it): without the file the build can't prove itself to the store
+$(OUT)/proof_key.h: FORCE
+	@mkdir -p $(@D)
+	@echo "#define WP2_PROOF_KEY \"$$(tr -d '\r\n' < $(CURDIR)/firmware/proof.key 2>/dev/null)\"" > $@.new; cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+$(OUT)/platform/proof.o: $(OUT)/proof_key.h
+$(OUT)/platform/proof.o: CFLAGS += -I$(OUT)
+$(OUT)/monocypher.o: $(OS)/third_party/monocypher/monocypher.c Makefile
+	@mkdir -p $(@D)
+	$(CC) $(ARCH) -std=gnu11 -Os -ffunction-sections -fdata-sections -c $< -o $@
+$(OUT)/os/settings_app.o $(OUT)/platform/board.o $(OUT)/platform/proof.o: $(OUT)/build.stamp
+$(OUT)/os/settings_app.o $(OUT)/platform/board.o $(OUT)/platform/proof.o: CFLAGS += -DFIG_FW_BUILD=$(FIGOS_BUILD)
 $(OUT)/apps/%.o: $(FIGOS)/apps/%.c $(HDRS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c $< -o $@

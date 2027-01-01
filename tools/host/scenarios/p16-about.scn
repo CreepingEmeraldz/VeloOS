@@ -1,0 +1,28 @@
+# Settings › About on the CMF Watch Pro 2: the system's name, and what it is based on.
+wait 1
+swipe down
+wait 1.2
+tap 233 271
+wait 1.2
+expect screen settings
+drag 233 380 233 40 0.12
+wait 1
+drag 233 380 233 40 0.12
+wait 1
+drag 233 380 233 40 0.12
+wait 1.5
+down 233 150
+move 233 200
+wait 0.1
+move 233 440
+wait 0.3
+up
+wait 1
+shot 01-settings-end
+tap 233 140
+wait 1.2
+expect screen about
+drag 233 380 233 120 0.6
+wait 1
+shot 02-about
+expect text Based on figOS

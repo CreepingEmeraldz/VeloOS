@@ -1,0 +1,64 @@
+# The watch's welcome (Settings › Gestures, and the first start): its pages by the button, a swipe and the crown; left
+# early; then the gestures, with the crown in their words. (The CMF Watch Pro 2.)
+tour
+wait 1.5
+expect screen welcome
+expect text Welcome to VeloOS
+expect text Based on figOS
+expect text Ported by IDK
+shot 01-welcome
+tap 233 420
+wait 1.5
+expect text The crown
+shot 02-crown
+swipe left
+wait 1.5
+expect text Four swipes
+shot 03-swipes
+knob +1
+wait 1.5
+expect text Your phone, here
+shot 04-phone
+film turning 6 3
+tap 233 420
+wait 1.5
+expect text Make it yours
+shot 05-face
+tap 233 420
+wait 1.5
+shot 06-health
+tap 233 420
+wait 1.5
+shot 07-store
+swipe right
+wait 1.5
+expect text It looks after you
+press top
+wait 1.5
+expect screen face
+expect setting tour.done 1
+tour
+wait 1
+knob +1
+wait 0.6
+knob +1
+wait 0.6
+knob +1
+wait 0.6
+knob +1
+wait 0.6
+knob +1
+wait 0.6
+knob +1
+wait 0.6
+knob +1
+wait 1.5
+expect text Now you try
+shot 08-try
+tap 233 420
+wait 2
+expect screen face
+shot 09-gestures
+press top
+wait 2
+shot 10-turn

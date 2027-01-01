@@ -1,3 +1,5 @@
 target/
 stub/target/
 shell/target/
+# the firmware's private key (store/tools/proof-key.js): whoever has it can fetch firmware as a watch
+proof.key

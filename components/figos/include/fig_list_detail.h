@@ -79,6 +79,7 @@ typedef struct {
     float last_y, t;
     fig_spring_t nudge;            // a scroll by buttons, as an animated distance
     float nudged;
+    int nudge_at;                  // the item it brings to the middle, + 1 (0: none)
 
     sl_frame_t vis[SL_MAX_VISIBLE];
     int nvis;
@@ -97,8 +98,11 @@ void sl_init(scaling_list_t *l, int count, sl_height_fn height, void *ctx, float
 void sl_touch_down(scaling_list_t *l, float y, double t);
 void sl_touch_move(scaling_list_t *l, float y, double t);
 void sl_touch_up(scaling_list_t *l, double t);
+extern float fig__drag_v;               // px/s, the finger's as a drag ends (nav.c, menu.c → fig_list_drag)
 /// A side button: scroll by items (+1 down the list, -1 up), animated.
 void sl_step_items(scaling_list_t *l, int items);
+/// Glide until item i is in the middle (or the list ends).
+void sl_step_to(scaling_list_t *l, int i);
 /// Moves the content by dy px (positive: content moves down). Returns what it took; the rest is past an end.
 float sl_scroll_by(scaling_list_t *l, float dy);
 

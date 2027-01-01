@@ -34,22 +34,25 @@ static const char *brief(char *b, size_t n, long s)            // in a figure's 
     else snprintf(b, n, "%ld d", (s + 43200) / 86400);
     return b;
 }
+#define HERO_R 138.0f
+#define HERO_CY 218.0f
+#define HERO_H 390                         // what is after it begins on the first screen: there is more
 static void hero(const fig_xf_t *f, float a, float h)
 {
     (void)h;
     const fig_theme_t *th = fig_theme();
-    // the ring: a 60° gap at the top for TimeText
-    const float r = 217 * f->k, a0 = -FIG_PI / 2 + FIG_PI / 6, sweep = 2 * FIG_PI * (1 - 60.0f / 360);
+    // the ring: open at the bottom, clear of the scroll indicator at the glass's edge and of the figures under it
+    const float cy = HERO_CY, r = HERO_R * f->k, a0 = FIG_PI / 2 + FIG_PI / 5, sweep = 2 * FIG_PI * (1 - 72.0f / 360);
     const fig_color_t c = B->charging ? th->success : B->bat <= 15 ? th->error : th->primary;
     float p = B->lvl.value < 0 ? 0 : B->lvl.value > 1 ? 1 : B->lvl.value;
-    fig_gfx_arc(FIG_X(f, FIG_REF_C), FIG_Y(f, FIG_REF_C), r, FIG_STROKE_RING_L * f->k, a0 + sweep * p, a0 + sweep, th->surfaceContainer, a);
-    if (p > 0.002f) fig_gfx_arc(FIG_X(f, FIG_REF_C), FIG_Y(f, FIG_REF_C), r, FIG_STROKE_RING_L * f->k, a0, a0 + sweep * p, c, a);
-    fig_icon(f, B->charging ? FIG_ICON_BOLT : FIG_ICON_BATTERY, FIG_REF_C, 140, FIG_ICON_SIZE_L, B->charging ? c : th->onSurfaceVariant, a);
+    fig_gfx_arc(FIG_X(f, FIG_REF_C), FIG_Y(f, cy), r, FIG_STROKE_RING * f->k, a0, a0 + sweep, th->surfaceContainerHigh, a);
+    if (p > 0.002f) fig_gfx_arc(FIG_X(f, FIG_REF_C), FIG_Y(f, cy), r, FIG_STROKE_RING * f->k, a0, a0 + sweep * p, c, a);
+    fig_icon(f, B->charging ? FIG_ICON_BOLT : FIG_ICON_BATTERY, FIG_REF_C, cy - 78, FIG_ICON_SIZE_M, B->charging ? c : th->onSurfaceVariant, a);
     char b[16];
     snprintf(b, sizeof b, "%d%%", B->bat < 0 ? 0 : B->bat);
-    fig_text_mid(&FIG_TYPE_NUMERAL_LARGE, b, f, FIG_REF_C, 214, th->onSurface, a);
-    fig_text_mid(&FIG_TYPE_BODY_MEDIUM, B->charging ? "Charging" : B->usb ? "On USB power" : "On battery", f, FIG_REF_C, 284, th->onSurface, a);
-    if (B->left[0]) fig_text_mid(&FIG_TYPE_BODY_SMALL, B->left, f, FIG_REF_C, 322, th->onSurfaceVariant, a);
+    fig_text_mid(&FIG_TYPE_NUMERAL_MEDIUM, b, f, FIG_REF_C, cy - 10, th->onSurface, a);
+    fig_text_mid(&FIG_TYPE_BODY_MEDIUM, B->charging ? "Charging" : B->usb ? "On USB power" : "On battery", f, FIG_REF_C, cy + 58, th->onSurfaceVariant, a);
+    if (B->left[0]) fig_text_mid(&FIG_TYPE_BODY_SMALL, B->left, f, FIG_REF_C, cy + HERO_R + 12, th->onSurface, a);
 }
 static void build(bool top)
 {
@@ -63,7 +66,7 @@ static void build(bool top)
     B->left[0] = 0;
     if (left) snprintf(B->left, sizeof B->left, "About %s left", span(t, sizeof t, left));
 
-    fig__hp_begin(p, hero, FIG_REF_H - (int)FIG_SPACE_L);
+    fig__hp_begin(p, hero, HERO_H);
     char f0[14], f1[14], f2[14];
     brief(f0, sizeof f0, (long)secs);
     snprintf(f1, sizeof f1, "%d%%", (int)(lost + 0.5f));
@@ -106,7 +109,7 @@ static void build(bool top)
     snprintf(v[1], sizeof v[1], "%d", cycles);
     snprintf(v[2], sizeof v[2], "%s", health >= 90 ? "Good" : health >= 80 ? "Fair" : "Worn");
     fig__hp_table(p, "Battery health", 3, (const char *const[]){ "Condition", "Capacity", "Full cycles" }, (const char *const[]){ v[2], v[0], v[1] });
-    fig__hp_note(p, "Worked out from the cycles counted since figOS came to this watch: it has no meter of its own for it");
+    fig__hp_note(p, "Worked out from the cycles counted since VeloOS came to this watch: it has no meter of its own for it");
     fig__hp_end(p, 0, top);
 }
 static void enter(void)
@@ -119,7 +122,8 @@ static void enter(void)
 static void step(float dt)
 {
     if (!B) return;
-    if (fig_now() - B->builtAt >= 5) { build(false); fig_spring_to(&B->lvl, B->bat / 100.0f); }
+    if (fig_now() - B->builtAt >= 5 && B->p.L.idle > 0.3f) {   // (not under a scroll)
+        build(false); fig_spring_to(&B->lvl, B->bat / 100.0f); }
     fig_spring_step(&B->lvl, dt);
     fig_list_step(&B->p.L, dt);
 }

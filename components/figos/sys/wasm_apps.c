@@ -23,6 +23,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "companion.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_rom_crc.h"
@@ -34,6 +35,7 @@
 #include "figos.h"
 #include "fig_icons.h"
 #include "fig_wasm.h"
+#include "face.h"
 #include "recovery.h"
 #include "settings.h"
 #include "store.h"
@@ -147,8 +149,9 @@ static fig_color_t role(int c)
 {
     const fig_theme_t *t = theme_of(cur);
     if (c >> 24 == 1) {                            // FIG_RGB, as the panel shows it (kept: the search is some 100 steps)
-        static struct { int c; fig_color_t v; } kept[32];
+        static struct { int c; fig_color_t v; } *kept;
         static int at;
+        if (!kept && !(kept = heap_caps_calloc(32, sizeof *kept, MALLOC_CAP_SPIRAM))) return fig__panel_true((uint32_t)c & 0xFFFFFF);
         for (int i = 0; i < 32; i++) if (kept[i].c == c) return kept[i].v;
         at = (at + 1) % 32;
         kept[at].c = c; kept[at].v = fig__panel_true((uint32_t)c & 0xFFFFFF);
@@ -195,47 +198,158 @@ static int icon_of(int i) { return i >= 0 && i < NICONS ? ICONS[i].icon : FIG_IC
 
 static bool drawing(wasm_exec_env_t e) { return curF && !late(e); }
 static bool num_ok(float v) { return v == v && v > -1e5f && v < 1e5f; }   // (NaN and far-off coordinates: nothing drawn)
+static void cstr(char *out, int cap, const char *s, int n) { if (n < 0) n = 0; if (n > cap - 1) n = cap - 1; memcpy(out, s, (size_t)n); out[n] = 0; }
+static float unit(float a) { return a < 0 ? 0 : a > 1 ? 1 : a; }
+
+// What a draw() drew, kept for the frame: the frame loop asks a screen for its drawing up to five times a frame (what
+// changed, what stands still, then each part that changed), and an interpreter is slow at saying the same again. The
+// first time the app says it and each call is written down; the others of that frame read it back. Its drawing is a
+// function of its state (as AGENTS.md has it), and nothing of the app runs between them.
+typedef enum { D_RRECT, D_CIRCLE, D_ARC, D_LINE, D_TEXT, D_TEXT_ARC, D_SLOT, D_RING, D_WEDGE, D_BOX, D_ICON, D_PALETTE } draw_kind_t;
+typedef struct { uint8_t kind; uint16_t text; int16_t t, lines, align; int c, c2, c3; float x, y, w, h, r, lo, a; } draw_op_t;   // text: bytes after it: a string and its 0, a palette
+static struct kept {
+    const slot_t *of; int x; uint32_t frame; fig_xf_t f; float a;
+    uint8_t *ops; int n, cap;
+    bool whole;
+} *kept;                                   // [KEPT], PSRAM: a face and its moving part, or two faces side by side
+#define KEPT 2
+#define KEPT_CAP 65536
+static struct kept *keeping;               // being written by the draw() that runs now
+extern uint32_t fig__frame_no;             // os.c
+static void kept_drop(const slot_t *of)    // (NULL: all, and their memory)
+{
+    for (int i = 0; kept && i < KEPT; i++) if (!of || kept[i].of == of) { kept[i].of = NULL; if (!of) { heap_caps_free(kept[i].ops); kept[i].ops = NULL; kept[i].cap = 0; } }
+}
+static float draw_op(const draw_op_t *o, const char *s)
+{
+    const float a = curA * unit(o->a), k = curF->k, rad = 3.14159265f / 180, x = o->x, y = o->y;
+    const fig_color_t c = role(o->c);
+    switch ((draw_kind_t)o->kind) {
+    case D_RRECT: fig_rrect(curF, x, y, o->w, o->h, o->r, c, a); break;
+    case D_CIRCLE: fig_circle(curF, x, y, o->r, c, a); break;
+    case D_ARC: fig_gfx_arc(FIG_X(curF, x), FIG_Y(curF, y), o->r * k, o->w * k, o->h * rad, o->lo * rad, c, a); break;
+    case D_LINE: fig_gfx_line(FIG_X(curF, x), FIG_Y(curF, y), FIG_X(curF, o->w), FIG_Y(curF, o->h), o->r * k, c, a); break;
+    case D_TEXT: {
+        const fig_text_style_t *st = type_role(o->t);
+        if (o->align == 3) { fig_text_mid(st, s, curF, x, y, c, a); return fig_text_width(st, s); }
+        if (o->align == 1) return fig_text_c(st, s, curF, x, y, c, a);
+        if (o->align == 2) { float w = fig_text_width(st, s); fig_text(st, s, curF, x - w, y, c, a); return w; }
+        return fig_text(st, s, curF, x, y, c, a);
+    }
+    case D_TEXT_ARC: fig_text_arc(type_role(o->t), s, curF, FIG_REF_C, FIG_REF_C, o->r, o->h, c, a); break;
+    case D_SLOT: return fig_face_slot(curF, curA, o->t, x, y, o->w, s, c, role(o->c2), role(o->c3));
+    case D_RING: fig_face_ring(o->r, x, y, o->w, o->h); break;
+    case D_WEDGE: {
+        if (o->lo - o->h >= 359.9f) { fig_circle(curF, x, y, o->r, c, a); break; }
+        float xy[2 * 124];
+        int n = 0, steps = 2 + (int)((o->lo - o->h) / 3);
+        xy[n++] = FIG_X(curF, x); xy[n++] = FIG_Y(curF, y);
+        for (int i = 0; i <= steps; i++) {
+            float t = (o->h + (o->lo - o->h) * i / steps) * rad;
+            xy[n++] = FIG_X(curF, x + o->r * cosf(t)); xy[n++] = FIG_Y(curF, y + o->r * sinf(t));
+        }
+        fig_gfx_fill_poly(xy, n / 2, c, a);
+        break;
+    }
+    case D_BOX: {
+        const fig_text_layer_t *l = fig_text_layer(type_role(o->t), s, o->w, o->lines, o->align == 1 ? FIG_TEXT_CENTER : o->align == 2 ? FIG_TEXT_RIGHT : FIG_TEXT_LEFT);
+        if (!l) return 0;
+        fig_layer(l, curF, x, y, c, a);
+        return l->box_h;
+    }
+    case D_PALETTE: {
+        fig_color_t v[8];
+        int32_t rgb[8];
+        memcpy(rgb, s, (size_t)o->t * 4);
+        for (int i = 0; i < o->t; i++) v[i] = role(rgb[i]);
+        return (float)fig_face_palette(v, o->t);
+    }
+    case D_ICON: fig_icon(curF, icon_of(o->t), x, y, o->r, c, a); break;
+    }
+    return 0;
+}
+static float put_op(draw_op_t o, const char *s)
+{
+    o.text = !s ? 0 : o.kind == D_PALETTE ? (uint16_t)(o.t * 4) : (uint16_t)(strlen(s) + 1);
+    struct kept *k = keeping;
+    if (k && k->whole) {
+        const int need = k->n + (int)sizeof o + ((o.text + 3) & ~3);
+        if (need > k->cap) {
+            const int cap = k->cap ? 2 * k->cap : 4096;
+            uint8_t *p = cap <= KEPT_CAP && need <= cap ? heap_caps_realloc(k->ops, (size_t)cap, MALLOC_CAP_SPIRAM) : NULL;
+            if (p) { k->ops = p; k->cap = cap; } else k->whole = false;   // (this one is asked again as ever)
+        }
+        if (k->whole) {
+            memcpy(k->ops + k->n, &o, sizeof o);
+            if (o.text) memcpy(k->ops + k->n + sizeof o, s, o.text);
+            k->n = need;
+        }
+    }
+    return draw_op(&o, s);
+}
+static bool call(slot_t *s, int x, int argc, uint32_t *args);
+/// The app's draw() (x: or its face's) through f at a: run, or read back when it ran in this frame.
+static bool draw_call(slot_t *s, int x, const fig_xf_t *f, float a)
+{
+    const fig_xf_t *was = curF; const float wasA = curA;
+    struct kept *const outer = keeping, *k = NULL;
+    bool ok = true;
+    if (!kept) kept = heap_caps_calloc(KEPT, sizeof *kept, MALLOC_CAP_SPIRAM);
+    curF = f; curA = a;
+    for (int i = 0; kept && i < KEPT; i++) if (kept[i].of == s && kept[i].x == x && kept[i].whole && kept[i].frame == fig__frame_no && kept[i].a == a && !memcmp(&kept[i].f, f, sizeof *f)) k = &kept[i];
+    if (k && s->inst && !s->trapped) {
+        slot_t *const c = cur;
+        cur = s; keeping = NULL;
+        for (int at = 0; at < k->n; ) {
+            draw_op_t o;
+            memcpy(&o, k->ops + at, sizeof o);
+            draw_op(&o, o.text ? (const char *)k->ops + at + sizeof o : NULL);
+            at += (int)sizeof o + ((o.text + 3) & ~3);
+        }
+        cur = c;
+    } else {
+        for (int i = 0; kept && i < KEPT; i++) if (&kept[i] != outer && (!k || kept[i].frame != fig__frame_no)) k = &kept[i];
+        if (k) { k->of = s; k->x = x; k->frame = fig__frame_no; k->f = *f; k->a = a; k->n = 0; k->whole = true; }
+        keeping = k;
+        ok = call(s, x, 0, NULL);
+        if (!ok && k) k->of = NULL;
+    }
+    keeping = outer; curF = was; curA = wasA;
+    return ok;
+}
 static void h_fill_rrect(wasm_exec_env_t e, float x, float y, float w, float h, float r, int c, float a)
 {
     if (!drawing(e) || !num_ok(x) || !num_ok(y) || !num_ok(w) || !num_ok(h) || !num_ok(r)) return;
-    fig_rrect(curF, x, y, w, h, r, role(c), curA * (a < 0 ? 0 : a > 1 ? 1 : a));
+    put_op((draw_op_t){ .kind = D_RRECT, .x = x, .y = y, .w = w, .h = h, .r = r, .c = c, .a = a }, NULL);
 }
 static void h_fill_circle(wasm_exec_env_t e, float x, float y, float r, int c, float a)
 {
     if (!drawing(e) || !num_ok(x) || !num_ok(y) || !num_ok(r)) return;
-    fig_circle(curF, x, y, r, role(c), curA * (a < 0 ? 0 : a > 1 ? 1 : a));
+    put_op((draw_op_t){ .kind = D_CIRCLE, .x = x, .y = y, .r = r, .c = c, .a = a }, NULL);
 }
 static void h_arc(wasm_exec_env_t e, float x, float y, float r, float w, float d0, float d1, int c, float a)
 {
     if (!drawing(e) || !num_ok(x) || !num_ok(y) || !num_ok(r) || !num_ok(w) || !num_ok(d0) || !num_ok(d1)) return;
-    const float k = curF->k, rad = 3.14159265f / 180;
-    fig_gfx_arc(FIG_X(curF, x), FIG_Y(curF, y), r * k, w * k, d0 * rad, d1 * rad, role(c), curA * (a < 0 ? 0 : a > 1 ? 1 : a));
+    put_op((draw_op_t){ .kind = D_ARC, .x = x, .y = y, .r = r, .w = w, .h = d0, .lo = d1, .c = c, .a = a }, NULL);
 }
 static void h_line(wasm_exec_env_t e, float x0, float y0, float x1, float y1, float w, int c, float a)
 {
     if (!drawing(e) || !num_ok(x0) || !num_ok(y0) || !num_ok(x1) || !num_ok(y1) || !num_ok(w)) return;
-    fig_gfx_line(FIG_X(curF, x0), FIG_Y(curF, y0), FIG_X(curF, x1), FIG_Y(curF, y1), w * curF->k, role(c), curA * (a < 0 ? 0 : a > 1 ? 1 : a));
+    put_op((draw_op_t){ .kind = D_LINE, .x = x0, .y = y0, .w = x1, .h = y1, .r = w, .c = c, .a = a }, NULL);
 }
-static void cstr(char *out, int cap, const char *s, int n) { if (n < 0) n = 0; if (n > cap - 1) n = cap - 1; memcpy(out, s, (size_t)n); out[n] = 0; }
 static float h_text(wasm_exec_env_t e, int t, const char *s, int n, float x, float y, int align, int c, float a)
 {
     if (!drawing(e) || !num_ok(x) || !num_ok(y)) return 0;
     char b[128];
     cstr(b, sizeof b, s, n);
-    const fig_text_style_t *st = type_role(t);
-    fig_color_t col = role(c);
-    float al = curA * (a < 0 ? 0 : a > 1 ? 1 : a);
-    if (align == 3) { fig_text_mid(st, b, curF, x, y, col, al); return fig_text_width(st, b); }
-    if (align == 1) return fig_text_c(st, b, curF, x, y, col, al);
-    if (align == 2) { float w = fig_text_width(st, b); fig_text(st, b, curF, x - w, y, col, al); return w; }
-    return fig_text(st, b, curF, x, y, col, al);
+    return put_op((draw_op_t){ .kind = D_TEXT, .t = (int16_t)(t < 0 || t > 99 ? 99 : t), .align = (int16_t)(align < 0 || align > 3 ? 0 : align), .x = x, .y = y, .c = c, .a = a }, b);
 }
 static void h_text_arc(wasm_exec_env_t e, int t, const char *s, int n, float r, float deg, int c, float a)
 {
     if (!drawing(e) || !num_ok(r) || !num_ok(deg) || r < 1 || r > FIG_REF_W) return;
     char b[32];
     cstr(b, sizeof b, s, n);
-    fig_text_arc(type_role(t), b, curF, FIG_REF_C, FIG_REF_C, r, deg, role(c), curA * (a < 0 ? 0 : a > 1 ? 1 : a));
+    put_op((draw_op_t){ .kind = D_TEXT_ARC, .t = (int16_t)(t < 0 || t > 99 ? 99 : t), .r = r, .h = deg, .c = c, .a = a }, b);
 }
 /// A complication's slot on the app's watch face (fig_face_slot).
 static int h_face_slot(wasm_exec_env_t e, int i, float x, float y, float d, const char *def, int n, int accent, int disc, int ring)
@@ -243,31 +357,20 @@ static int h_face_slot(wasm_exec_env_t e, int i, float x, float y, float d, cons
     if (!drawing(e) || !num_ok(x) || !num_ok(y) || !num_ok(d) || d > FIG_REF_W) return 0;
     char b[32];
     cstr(b, sizeof b, def, n);
-    return fig_face_slot(curF, curA, i, x, y, d, b, role(accent), role(disc), role(ring));
+    return (int)put_op((draw_op_t){ .kind = D_SLOT, .t = (int16_t)(i < 0 || i > 99 ? 99 : i), .x = x, .y = y, .w = d, .c = accent, .c2 = disc, .c3 = ring }, b);
 }
-static void h_face_ring(wasm_exec_env_t e, float r, float x, float y, float w, float h) { if (drawing(e)) fig_face_ring(r, x, y, w, h); }
+static void h_face_ring(wasm_exec_env_t e, float r, float x, float y, float w, float h) { if (drawing(e)) put_op((draw_op_t){ .kind = D_RING, .r = r, .x = x, .y = y, .w = w, .h = h }, NULL); }
 /// The palettes of the app's watch face (fig_face_palette).
 static int h_face_palette(wasm_exec_env_t e, const int32_t *c, int bytes)
 {
     if (!drawing(e)) return 0;
-    fig_color_t v[8];
-    int n = bytes / 4 > 8 ? 8 : bytes / 4;
-    for (int i = 0; i < n; i++) v[i] = role(c[i]);
-    return fig_face_palette(v, n);
+    const int n = bytes / 4 > 8 ? 8 : bytes / 4;
+    return n < 1 ? 0 : (int)put_op((draw_op_t){ .kind = D_PALETTE, .t = (int16_t)n }, (const char *)c);
 }
 static void h_wedge(wasm_exec_env_t e, float x, float y, float r, float d0, float d1, int c, float a)
 {
     if (!drawing(e) || !num_ok(x) || !num_ok(y) || !num_ok(r) || !num_ok(d0) || !num_ok(d1) || d1 <= d0 || r <= 0) return;
-    a = curA * (a < 0 ? 0 : a > 1 ? 1 : a);
-    if (d1 - d0 >= 359.9f) { fig_circle(curF, x, y, r, role(c), a); return; }
-    float xy[2 * 124];
-    int n = 0, steps = 2 + (int)((d1 - d0) / 3);
-    xy[n++] = FIG_X(curF, x); xy[n++] = FIG_Y(curF, y);
-    for (int i = 0; i <= steps; i++) {
-        float t = (d0 + (d1 - d0) * i / steps) * (3.14159265f / 180);
-        xy[n++] = FIG_X(curF, x + r * cosf(t)); xy[n++] = FIG_Y(curF, y + r * sinf(t));
-    }
-    fig_gfx_fill_poly(xy, n / 2, role(c), a);
+    put_op((draw_op_t){ .kind = D_WEDGE, .x = x, .y = y, .r = r, .h = d0, .lo = d1, .c = c, .a = a }, NULL);
 }
 /// A text wrapped in a box (in draw(): drawn; anywhere: measured). Its height.
 static float h_text_box(wasm_exec_env_t e, int t, const char *s, int n, float x, float y, float w, int lines, int align, int c, float a)
@@ -280,17 +383,13 @@ static float h_text_box(wasm_exec_env_t e, int t, const char *s, int n, float x,
         const fig_text_box_t box = { 0, w, NULL, NULL, lines > 8 ? 8 : lines };
         return fig_text_wrap(type_role(t), b, 0, &box, line, 8) * type_role(t)->line;
     }
-    const fig_text_layer_t *l = fig_text_layer(type_role(t), b, w, lines > 8 ? 8 : lines,
-                                               align == 1 ? FIG_TEXT_CENTER : align == 2 ? FIG_TEXT_RIGHT : FIG_TEXT_LEFT);
-    if (!l) return 0;
-    fig_layer(l, curF, x, y, role(c), curA * (a < 0 ? 0 : a > 1 ? 1 : a));
-    return l->box_h;
+    return put_op((draw_op_t){ .kind = D_BOX, .t = (int16_t)(t < 0 || t > 99 ? 99 : t), .lines = (int16_t)(lines > 8 ? 8 : lines), .align = (int16_t)align, .x = x, .y = y, .w = w, .c = c, .a = a }, b);
 }
 static float h_text_width(wasm_exec_env_t e, int t, const char *s, int n) { if (late(e)) return 0; char b[128]; cstr(b, sizeof b, s, n); return fig_text_width(type_role(t), b); }
 static void h_icon(wasm_exec_env_t e, int i, float x, float y, float sz, int c, float a)
 {
     if (!drawing(e) || !num_ok(x) || !num_ok(y) || !num_ok(sz) || sz < 0 || sz > 466) return;
-    fig_icon(curF, icon_of(i), x, y, sz, role(c), curA * (a < 0 ? 0 : a > 1 ? 1 : a));
+    put_op((draw_op_t){ .kind = D_ICON, .t = (int16_t)(i < 0 || i > 999 ? 999 : i), .x = x, .y = y, .r = sz, .c = c, .a = a }, NULL);
 }
 static void h_edge_button(wasm_exec_env_t e, const char *s, int n, int icon)
 {
@@ -580,7 +679,10 @@ static void h_top_bar(wasm_exec_env_t e, const char *t, int n, int icon, int tim
 }
 #define MENUS 8                                      // its menus: 0 the button's own, 1… submenus
 #define MROWS 32
-static struct { char label[28], sub[28]; int icon; } (*mrow)[MROWS], *mcur;   // [MENUS], PSRAM
+typedef struct { char label[28], sub[28]; int icon; } mrow_t;
+static struct { fig_menu_t menus[MENUS]; char title[MENUS][28]; mrow_t row[MENUS][MROWS]; } *wm;   // PSRAM
+static mrow_t *mcur;
+static bool wm_init(void) { return wm || (wm = heap_caps_calloc(1, sizeof *wm, MALLOC_CAP_SPIRAM)) != NULL; }
 static void h_menu_row(wasm_exec_env_t e, const char *l, int ln, const char *t, int tn, int icon)
 {
     if (late(e) || !mcur) return;
@@ -891,6 +993,7 @@ static void unload(slot_t *s);
 static bool call(slot_t *s, int x, int argc, uint32_t *args)
 {
     if (!s->inst || s->trapped || !s->fn[x]) return false;
+    if (x != X_DRAW && x != X_FACE_DRAW && x != X_FACE_AOD && x != X_FACE_MOVING && x != X_LIST_ROW) kept_drop(s);   // (it may draw another thing now)
     uint32_t argv[8] = { 0 };                        // (room for the arguments and any result: never NULL)
     for (int i = 0; i < argc && i < 8; i++) argv[i] = args[i];
     slot_t *was = cur;
@@ -925,17 +1028,23 @@ static bool load_room(slot_t *s);
 
 static slot_t *slot_scr(const fig_screen_t *c) { for (int i = 0; S && i < FIG_WASM_MAX; i++) if (S[i].used && c == &S[i].scr) return &S[i]; return NULL; }
 static void t_enter(slot_t *s) { s->edge[0] = 0; s->edgeIcon = -1; if (!s->inst) load_room(s); call(s, X_ENTER, 0, NULL); }
-static void t_step(slot_t *s, float dt) { uint32_t a[1] = { fbits(dt) }; call(s, X_STEP, 1, a); if (s->list) fig_list_step(s->list, dt); }
+static void t_step(slot_t *s, float dt)
+{
+    if (!s->inst && s->noMem && fig_now() >= s->retryAt) {   // (memory comes back as other things end: it opens by itself then)
+        s->retryAt = fig_now() + 3;
+        if (load_room(s)) call(s, X_ENTER, 0, NULL);
+    }
+    uint32_t a[1] = { fbits(dt) }; call(s, X_STEP, 1, a);
+    if (s->list) fig_list_step(s->list, dt);
+}
 static void t_draw(slot_t *s, const fig_xf_t *f, float a)
 {
     if (!s->inst || s->trapped) {                     // (a damaged module, or the frame before it closes)
-        const char *why = s->damaged ? "This app is damaged. Install it again." : s->noMem ? "Not enough memory. Try again later." : NULL;
+        const char *why = s->damaged ? "This app is damaged. Install it again." : s->noMem ? "Making room for it" : NULL;
         if (why) fig_layer(fig_text_layer(&FIG_TYPE_BODY_MEDIUM, why, 340, 3, FIG_TEXT_CENTER), f, 63, 200, fig_theme()->onSurfaceVariant, a);
         return;
     }
-    curF = f; curA = a;
-    call(s, s->fn[X_DRAW] ? X_DRAW : X_FACE_DRAW, 0, NULL);   // (only a face, installed before m.face 2: opened, it shows that)
-    curF = NULL;
+    draw_call(s, s->fn[X_DRAW] ? X_DRAW : X_FACE_DRAW, f, a);   // (only a face, installed before m.face 2: opened, it shows that)
     if (s->list) fig_list_draw(s->list, f, a);        // over what draw() drew
 }
 /// Its watch face (x: X_FACE_DRAW, or X_FACE_AOD), loaded when it's first drawn (on the home, or in the picker). false: the
@@ -953,10 +1062,7 @@ static bool t_face_draw(slot_t *s, int x, const fig_xf_t *f, float a)
     if (!s->inst || s->trapped) return false;
     s->room = 0;
     s->goneAt = -1;
-    const fig_xf_t *was = curF; const float wasA = curA;
-    curF = f; curA = a;
-    bool ok = call(s, x, 0, NULL);
-    curF = was; curA = wasA;
+    const bool ok = draw_call(s, x, f, a);
     if (s->trapped) s->badFace = true;                // (t_frame says so, and it's the face no more)
     return ok;
 }
@@ -986,15 +1092,13 @@ static const char *t_edge_action(slot_t *s, int *icon, bool *tonal) { if (!s->ed
 static void t_edge_tap(slot_t *s) { call(s, X_EDGE_TAP, 0, NULL); }
 // its top bar and the menu under it, for the slot whose screen is on top (one blind at a time)
 static slot_t *front(void) { for (int i = 0; S && i < FIG_WASM_MAX; i++) if (S[i].used && fig_nav_top() == &S[i].scr) return &S[i]; return NULL; }
-static fig_menu_t menus[MENUS];
-static char mtitle[MENUS][28];
 static int m_count(int m) { uint32_t a[1] = { (uint32_t)m }; slot_t *s = front(); int n = s && call(s, X_MENU_COUNT, 1, a) ? (int)a[0] : 0; return n < 0 ? 0 : n > MROWS ? MROWS : n; }
 static void m_item(int m, int i, fig_menu_item_t *o)
 {
     slot_t *s = front();
-    if (!mrow && !(mrow = heap_caps_calloc(MENUS, sizeof *mrow, MALLOC_CAP_SPIRAM))) return;
+    if (!wm_init()) return;
     if (!s || i < 0 || i >= MROWS) return;
-    mcur = &mrow[m][i];
+    mcur = &wm->row[m][i];
     memset(mcur, 0, sizeof *mcur); mcur->icon = -1;
     uint32_t a[2] = { (uint32_t)m, (uint32_t)i };
     int f = call(s, X_MENU_ITEM, 2, a) ? (int)a[0] : 4, to = f >> 8 & 7;
@@ -1003,7 +1107,7 @@ static void m_item(int m, int i, fig_menu_item_t *o)
     o->kind = K[f & 7]; o->checked = o->on = f & 8; o->apart = f & 16;
     if (o->kind == FIG_MENU_SUBMENU) {
         if (to <= m) o->kind = FIG_MENU_INFO;         // (deeper only: no menu inside itself)
-        else { snprintf(mtitle[to], sizeof mtitle[to], "%s", mcur->label); o->submenu = &menus[to]; }
+        else { snprintf(wm->title[to], sizeof wm->title[to], "%s", mcur->label); o->submenu = &wm->menus[to]; }
     }
     mcur = NULL;
 }
@@ -1015,12 +1119,12 @@ static const fig_top_bar_t *t_bar(void)
     slot_t *s = front();
     static fig_top_bar_t b;
     if (!s) s = slot_scr(fig_nav_current());          // (under a transition: the screen being drawn)
-    if (!s || !s->bar[0] || !s->fn[X_MENU_COUNT] || !s->fn[X_MENU_ITEM] || !s->fn[X_MENU_PICK]) return NULL;
+    if (!s || !s->bar[0] || !s->fn[X_MENU_COUNT] || !s->fn[X_MENU_ITEM] || !s->fn[X_MENU_PICK] || !wm_init()) return NULL;
     static int (*const C[MENUS])(void) = { mc0, mc1, mc2, mc3, mc4, mc5, mc6, mc7 };
     static void (*const I[MENUS])(int, fig_menu_item_t *) = { mi0, mi1, mi2, mi3, mi4, mi5, mi6, mi7 };
     static void (*const P[MENUS])(int) = { mp0, mp1, mp2, mp3, mp4, mp5, mp6, mp7 };
-    for (int m = 0; m < MENUS; m++) menus[m] = (fig_menu_t){ .app = &s->app, .title = m ? mtitle[m] : s->m.name, .count = C[m], .item = I[m], .pick = P[m] };
-    b = (fig_top_bar_t){ .n = s->barTime ? 2 : 1, .slot = { { .kind = FIG_SLOT_BLIND, .icon = s->barIcon, .label = s->bar, .menu = &menus[0] }, { .kind = FIG_SLOT_TIME } } };
+    for (int m = 0; m < MENUS; m++) wm->menus[m] = (fig_menu_t){ .app = &s->app, .title = m ? wm->title[m] : s->m.name, .count = C[m], .item = I[m], .pick = P[m] };
+    b = (fig_top_bar_t){ .n = s->barTime ? 2 : 1, .slot = { { .kind = FIG_SLOT_BLIND, .icon = s->barIcon, .label = s->bar, .menu = &wm->menus[0] }, { .kind = FIG_SLOT_TIME } } };
     return &b;
 }
 static bool t_rotary(int d) { slot_t *s = front(); uint32_t a[1] = { (uint32_t)d }; return s && call(s, X_ROTARY, 1, a) && a[0] != 0; }
@@ -1034,10 +1138,10 @@ static bool t_comp(slot_t *s, fig_comp_data_t *d)
     return true;
 }
 static void t_open(slot_t *s) { fig_nav_push(&s->scr, FIG_ENTER_PUSH); }
-static void make_room(void);
+static void make_room(int step);
 static void t_frame(slot_t *s, float dt)
 {
-    if (s->room == 1) { make_room(); s->room = 2; }
+    if (s->room == 1) { make_room(0); make_room(1); s->room = 2; }
     if (s->trapped || s->closeReq) {                 // close it here, on the frame loop (never inside a draw)
         if (fig_nav_moving()) return;                 // (a transition: nav takes no back now; the next frame)
         bool trapped = s->trapped;
@@ -1162,6 +1266,7 @@ static uint8_t *module_read(const manifest_t *m, bool *nomem)
 
 static void unload(slot_t *s)
 {
+    kept_drop(s);
     if (s->env) wasm_runtime_destroy_exec_env(s->env);
     fig_hr_stop(&s->app); fig_gps_stop(&s->app); imu_off(s); ongoing_off(s);
     heap_caps_free(s->list); s->list = NULL;
@@ -1282,23 +1387,33 @@ static bool load(slot_t *s)
 /// drawn). Never inside a draw: a layer being drawn may be in that cache.
 void fig__wasm_screen_off(void)
 {
+    kept_drop(NULL);
     for (int i = 0; S && i < FIG_WASM_MAX; i++) {
         slot_t *s = &S[i];
         if (s->used && s->inst && !s->trapped && !s->fn[X_FRAME] && !fig_nav_on_stack(&s->scr) && fig_face_app() != &s->app && !(s->drewAt && fig_now() - s->drewAt <= 1)) unload(s);
     }
 }
-static void make_room(void)
+/// Asked for only when a load found none, the quickest to make again first: pictures (the launcher's icons, the recent apps',
+/// covers), then all the text drawn so far, which takes a screen a tenth of a second to draw again.
+static void make_room(int step)
 {
+    extern void fig__app_icon_drop(void), fig__recents_drop(void);
     fig__wasm_screen_off();
-    text_flush();
+    if (step == 0) {
+        fig__app_icon_drop();
+        fig__recents_drop();
+        gfx_sprites_drop();
+        fig__face_pictures_free();
+        for (cp_pic_kind_t k = CP_PIC_COVER; k <= CP_PIC_SHOT; k++) if (k != CP_PIC_CAMERA) cp_pic_drop(k);
+    } else text_flush();
 }
 static bool load_room(slot_t *s)
 {
     bool was = s->inst != NULL;
-    if (!was) make_room();       // proactively reclaim idle WASM + text cache before allocating module & linear memory
     board_mem_stats_t a = { 0 }, b = { 0 };
     board_mem_stats(&a);
-    if (!load(s) && s->noMem) { make_room(); board_mem_stats(&a); load(s); }
+    if (!was) fig__wasm_screen_off();                    // (the installed apps only waiting to be let go)
+    for (int step = 0; !load(s) && s->noMem && step < 2; step++) make_room(step);
     if (!was && s->inst) { board_mem_stats(&b); s->kb = (uint16_t)(a.free_kb > b.free_kb ? a.free_kb - b.free_kb : 0); }
     return s->inst != NULL;
 }
@@ -1306,6 +1421,24 @@ static bool load_room(slot_t *s)
 // ----- the list: manifests at boot, the sweep -----
 static slot_t *slot_find(const char *id) { for (int i = 0; S && i < FIG_WASM_MAX; i++) if (S[i].used && !strcmp(S[i].m.id, id)) return &S[i]; return NULL; }
 static slot_t *slot_free(void) { for (int i = 0; S && i < FIG_WASM_MAX; i++) if (!S[i].used) return &S[i]; return NULL; }
+bool fig__wasm_face_load(const fig_app_t *a, bool chosen)
+{
+    if (!fig__wasm_is(a)) return true;
+    slot_t *s = slot_find(a->id);
+    if (!s || s->damaged) return false;
+    if (chosen) { s->badFace = false; s->retryAt = 0; }
+    if (s->badFace || (!chosen && fig_now() < s->retryAt)) return false;
+    bool ok = load_room(s);
+    if (!ok && s->noMem) s->retryAt = fig_now() + 30;
+    return ok;
+}
+void fig__wasm_face_rest(const fig_app_t *a)
+{
+    if (!fig__wasm_is(a)) return;
+    slot_t *s = slot_find(a->id);
+    if (!s || !s->inst || s->trapped || s->fn[X_FRAME] || fig_nav_on_stack(&s->scr) || fig_face_app() == &s->app) return;
+    unload(s);
+}
 
 typedef struct { char (*keys)[FSTORE_KEY]; int n, cap; } keylist_t;
 static void collect(const char *key, uint32_t len, void *ctx)
@@ -1453,7 +1586,7 @@ const char *fig__wasm_install(const uint8_t *bytes, uint32_t size, uint32_t vers
         t.m = m;
         const char *bad = NO_MEM;
         for (int k = 0; k < 2 && bad == NO_MEM; k++) {
-            if (k) make_room();
+            if (k) { make_room(0); make_room(1); }
             uint8_t *c = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
             if (!c) continue;
             memcpy(c, bytes, size);
@@ -1512,6 +1645,7 @@ const char *fig__wasm_install(const uint8_t *bytes, uint32_t size, uint32_t vers
         face_fill(old);
         old->app.name = old->m.name; old->app.icon = old->m.icon; old->app.seed = old->m.seed;
         art_set(old, bytes, size);
+        fig__face_picture_drop(&old->app);
         ESP_LOGI(TAG, "%s: updated (%lu bytes, v%lu)", m.id, (unsigned long)size, (unsigned long)version);
         if (m.bg) { if (fig_nav_on_stack(&old->scr)) old->loadReq = true; else load_room(old); }
         return NULL;

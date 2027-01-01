@@ -1,8 +1,9 @@
-<h1 align="center">figOS</h1>
+<h1 align="center">VeloOS</h1>
 
 <p align="center">
-An open-source operating system for ESP32-S3 devices with a round touchscreen.<br>
-It runs on two boards, and the whole OS also runs in a simulator on your computer.
+A Wear OS-inspired smartwatch operating system for the <b>CMF Watch Pro 2</b> (Actions ATS3089C), built on <a href="https://github.com/fmctools/figOS">figOS</a>.<br>
+Companion app and web store live in their own repositories (<code>VeloOS-Companion</code> and <code>VeloOS-Store</code>).<br>
+Code license: <a href="LICENSE">Apache 2.0</a> · Brand &amp; trademarks: <a href="BRAND_LICENSE.md">BRAND_LICENSE.md</a>.
 </p>
 
 <p align="center">

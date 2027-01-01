@@ -1,6 +1,7 @@
 // Fast antialiased shapes as spans (see shapes.h for the method). gfx.c's shape functions call these.
 #include "fig_os.h"
 #include "shapes.h"
+#include "esp_heap_caps.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -572,9 +573,164 @@ static void circ_part(ctx_t *c, int y, float py, const circ_t *k, float cx, floa
 #define MAXR 8000.0f   // radii past this (16 000 px shapes) aren't drawn: E's fixed point has the room up to here
 #define MAXW 2000.0f   // the same for a stroke's half width (its distance across is in 1/2²⁰ px)
 
+// ----- a board's GPU (shapes.h): a solid shape as closed contours of straight lines -----
+
+// Each call costs about 0.3 ms before it draws anything (the cache, the commands, the end of it waited for), what the CPU
+// takes for about GPU_LEAST pixels of a filled shape: a smaller one is the CPU's. Plain rectangles too: a row of them is
+// a copy, or the Display Engine's.
+#define GPU_LEAST 6000.0f
+bool (*shape_gpu)(uint8_t *, const float *, const int *, int, bool, uint8_t, uint8_t, uint8_t, uint8_t, int, int, int, int);
+bool shape_gpu_alpha;
+uint32_t shape_gpu_done, shape_gpu_missed;
+
+#define TAU 6.28318531f
+#define GPU_POINTS 1024
+#define GPU_CONTOURS 128
+static struct { float xy[2 * GPU_POINTS], cut[2 * GPU_POINTS]; int ends[GPU_CONTOURS], n, nc; bool over; } *gp;
+
+static bool gpu_begin(const ctx_t *c, const paint_t *p, float px)
+{
+    if (!(px >= GPU_LEAST)) return false;
+    if ((p->aq < 65280 && !shape_gpu_alpha) || c->rx0 || !gfx__on_frame() || gfx_board_busy()) return false;
+    if (!gp) gp = heap_caps_malloc(sizeof *gp, MALLOC_CAP_SPIRAM);
+    if (!gp) return false;
+    gp->n = gp->nc = 0; gp->over = false;
+    return true;
+}
+static void gpu_point(float x, float y)
+{
+    if (gp->n >= GPU_POINTS) { gp->over = true; return; }
+    gp->xy[2 * gp->n] = x; gp->xy[2 * gp->n + 1] = y; gp->n++;
+}
+static void gpu_close(void)
+{
+    if (gp->nc >= GPU_CONTOURS) { gp->over = true; return; }
+    gp->ends[gp->nc++] = gp->n;
+}
+// lines a quarter turn of radius r, to stay within about an eighth of a pixel of the curve
+static int gpu_quarter(float r) { return r > 0 ? (int)ceilf(1.5f * sqrtf(r)) + 1 : 1; }
+// points from angle a0 to a1 (either way round) of the ellipse, both ends included
+static void gpu_curve(float cx, float cy, float rx, float ry, float a0, float a1)
+{
+    int k = (int)ceilf(fabsf(a1 - a0) / (TAU / 4) * gpu_quarter(fmaxf(rx, ry)));
+    if (k < 1) k = 1;
+    for (int i = 0; i <= k; i++) {
+        const float t = a0 + (a1 - a0) * i / k;
+        gpu_point(cx + rx * cosf(t), cy + ry * sinf(t));
+    }
+}
+// every contour cut to one side of a line x = at (axis 0) or y = at (axis 1): the side `keep` (+1 above, -1 below).
+// Cutting each contour by itself keeps its winding, so both fill rules still hold
+static void gpu_cut(int axis, float at, float keep)
+{
+    int n = 0, nc = 0;
+    for (int c = 0, a = 0, next = 0; c < gp->nc; a = next, c++) {
+        const int b = next = gp->ends[c], from = n;
+        for (int i = a; i < b; i++) {
+            const float *u = gp->xy + 2 * i, *v = gp->xy + 2 * (i + 1 < b ? i + 1 : a);
+            const float du = (u[axis] - at) * keep, dv = (v[axis] - at) * keep;
+            if (n + 2 > GPU_POINTS) { gp->over = true; return; }
+            if (du >= 0) { gp->cut[2 * n] = u[0]; gp->cut[2 * n + 1] = u[1]; n++; }
+            if ((du >= 0) != (dv >= 0)) {
+                const float t = du / (du - dv);
+                gp->cut[2 * n] = u[0] + (v[0] - u[0]) * t; gp->cut[2 * n + 1] = u[1] + (v[1] - u[1]) * t; n++;
+            }
+        }
+        if (n - from < 3) n = from;
+        else gp->ends[nc++] = n;
+    }
+    memcpy(gp->xy, gp->cut, (size_t)n * 2 * sizeof(float));
+    gp->n = n; gp->nc = nc;
+}
+static bool gpu_send(ctx_t *c, bool even_odd, const paint_t *p)
+{
+    if (gp->over || !gp->n) return false;
+    float lx = 1e9f, ly = 1e9f, hx = -1e9f, hy = -1e9f;
+    for (int i = 0; i < gp->n; i++) {
+        const float x = gp->xy[2 * i], y = gp->xy[2 * i + 1];
+        lx = fminf(lx, x); hx = fmaxf(hx, x); ly = fminf(ly, y); hy = fmaxf(hy, y);
+    }
+    int x0 = ifloor(lx), x1 = iceil(hx) - 1, y0 = ifloor(ly), y1 = iceil(hy) - 1;
+    if (x0 < c->cx0 || x1 >= c->cx1 || y0 < c->cy0 || y1 >= c->cy1) {        // partly outside the clip: cut to it
+        gpu_cut(0, c->cx0, 1); gpu_cut(0, c->cx1, -1); gpu_cut(1, c->cy0, 1); gpu_cut(1, c->cy1, -1);
+        if (gp->over) return false;
+        if (!gp->n) return true;                                            // none of it shows
+        x0 = x0 > c->cx0 ? x0 : c->cx0; x1 = x1 < c->cx1 ? x1 : c->cx1 - 1;
+        y0 = y0 > c->cy0 ? y0 : c->cy0; y1 = y1 < c->cy1 ? y1 : c->cy1 - 1;
+    }
+    if (x0 > x1 || y0 > y1) return true;
+    if (!shape_gpu(c->fb, gp->xy, gp->ends, gp->nc, even_odd, p->r, p->g, p->b, (uint8_t)(p->aq >> 8), x0, y0, x1, y1)) return false;
+    for (int y = y0; y <= y1; y++) mark(c, y, x0, x1 + 1);
+    shape_gpu_done++;
+    return true;
+}
+
+static bool gpu_ellipse(ctx_t *c, float cx, float cy, float rx, float ry, const paint_t *p)
+{
+    if (!gpu_begin(c, p, TAU / 2 * rx * ry)) return false;
+    gpu_curve(cx, cy, rx, ry, 0, TAU);
+    gpu_close();
+    return gpu_send(c, true, p);
+}
+static bool gpu_rrect(ctx_t *c, float x, float y, float w, float h, float r, const paint_t *p)
+{
+    if (!gpu_begin(c, p, w * h)) return false;
+    if (r > 0) {
+        gpu_curve(x + w - r, y + r, r, r, -TAU / 4, 0);
+        gpu_curve(x + w - r, y + h - r, r, r, 0, TAU / 4);
+        gpu_curve(x + r, y + h - r, r, r, TAU / 4, TAU / 2);
+        gpu_curve(x + r, y + r, r, r, TAU / 2, TAU * 3 / 4);
+    } else {
+        gpu_point(x, y); gpu_point(x + w, y); gpu_point(x + w, y + h); gpu_point(x, y + h);
+    }
+    gpu_close();
+    return gpu_send(c, true, p);
+}
+static bool gpu_arc(ctx_t *c, float cx, float cy, float r, float hw, float a0, float a1, bool full, const paint_t *p)
+{
+    if (r < hw || !gpu_begin(c, p, 3 * fabsf(full ? TAU : a1 - a0) * r * 2 * hw)) return false;   // (its edges cost the CPU most)
+    if (full) {
+        gpu_curve(cx, cy, r + hw, r + hw, 0, TAU); gpu_close();
+        gpu_curve(cx, cy, r - hw, r - hw, 0, TAU); gpu_close();
+        return gpu_send(c, true, p);
+    }
+    gpu_curve(cx, cy, r + hw, r + hw, a0, a1);
+    gpu_curve(cx + r * cosf(a1), cy + r * sinf(a1), hw, hw, a1, a1 + TAU / 2);      // the cap
+    gpu_curve(cx, cy, r - hw, r - hw, a1, a0);
+    gpu_curve(cx + r * cosf(a0), cy + r * sinf(a0), hw, hw, a0 + TAU / 2, a0 + TAU);
+    gpu_close();
+    return gpu_send(c, false, p);
+}
+// every segment its own capsule, all the same way round: filled by the non-zero rule, so joins don't cancel
+static bool gpu_stroke(ctx_t *c, const float *xy, int n, float hw, const paint_t *p)
+{
+    float px = 0;
+    for (int i = 0; i + 1 < n; i++) px += hypotf(xy[2 * i + 2] - xy[2 * i], xy[2 * i + 3] - xy[2 * i + 1]) * 2 * hw;
+    if (!gpu_begin(c, p, 3 * px)) return false;
+    for (int i = 0; i + 1 < n && !gp->over; i++) {
+        const float ax = xy[2 * i], ay = xy[2 * i + 1], bx = xy[2 * i + 2], by = xy[2 * i + 3];
+        const float t = atan2f(by - ay, bx - ax);
+        gpu_curve(bx, by, hw, hw, t - TAU / 4, t + TAU / 4);
+        gpu_curve(ax, ay, hw, hw, t + TAU / 4, t + TAU * 3 / 4);
+        gpu_close();
+    }
+    return gpu_send(c, false, p);
+}
+static bool gpu_poly(ctx_t *c, const float *xy, int n, const paint_t *p)
+{
+    float lx = 1e9f, ly = 1e9f, hx = -1e9f, hy = -1e9f;
+    for (int i = 0; i < n; i++) { lx = fminf(lx, xy[2 * i]); hx = fmaxf(hx, xy[2 * i]); ly = fminf(ly, xy[2 * i + 1]); hy = fmaxf(hy, xy[2 * i + 1]); }
+    if (!gpu_begin(c, p, (hx - lx) * (hy - ly))) return false;
+    for (int i = 0; i < n && !gp->over; i++) gpu_point(xy[2 * i], xy[2 * i + 1]);
+    gpu_close();
+    return gpu_send(c, true, p);
+}
+#define TRY_GPU(call) do { if (shape_gpu) { if (call) return; if (shape_gpu) shape_gpu_missed++; } } while (0)
+
 static void ellipse(ctx_t *c, float cx, float cy, float rx, float ry, const paint_t *p)
 {
     if (!(rx > 0) || !(ry > 0) || !okf(cx) || !okf(cy) || !(rx <= MAXR) || !(ry <= MAXR) || !p->aq) return;
+    TRY_GPU(gpu_ellipse(c, cx, cy, rx, ry, p));
     circ_t k;
     circ_init(&k, rx, ry);
     // gfx.c drew within cx ± (rx + 1), cy ± (ry + 1); a long thin ellipse's coverage ramp can reach past that
@@ -595,6 +751,7 @@ static void rrect(ctx_t *c, float x, float y, float w, float h, float r, const p
     if (r > hm) r = hm;
     if (!(r > 0)) r = 0;
     if (r > MAXR) r = MAXR;
+    TRY_GPU(gpu_rrect(c, x, y, w, h, r, p));
     float cx = x + w / 2, cy = y + h / 2, hx = w / 2 - r, hy = h / 2 - r;
     // columns: some coverage [s0, s1], inside [f0, f1]; a straight edge's ramp is at most one pixel
     int s0 = ifloor(x), s1 = iceil(x + w) - 1, f0 = iceil(x), f1 = ifloor(x + w) - 1;
@@ -614,6 +771,21 @@ static void rrect(ctx_t *c, float x, float y, float w, float h, float r, const p
         v = hw1 - fabsf(s1 + 0.5f - cx);
         cr = v <= 0 ? 0 : v >= 1 ? 4096 : (uint32_t)(v * 4096 + 0.5f);
     }
+    int mid_y0 = iceil(cy - hy), mid_y1 = ifloor(cy + hy);
+    if (mid_y0 < y0) mid_y0 = y0;
+    if (mid_y1 > y1) mid_y1 = y1;
+    bool hw_mid = false;
+    if (gfx_hw_blend && !c->round && !c->rx0 && p->a8 > 0 && p->a8 < 255 && f0 <= f1 && mid_y0 <= mid_y1) {
+        int bx0 = f0 > c->cx0 ? f0 : c->cx0, bx1 = (f1 + 1) < c->cx1 ? (f1 + 1) : c->cx1;
+        if ((bx1 - bx0) * (mid_y1 - mid_y0 + 1) >= 8192) {
+            uint32_t argb = ((uint32_t)p->a8 << 24) | ((uint32_t)p->r << 16) | ((uint32_t)p->g << 8) | p->b;
+            if (!gfx_board_busy() && gfx_hw_blend(at(c, bx0, mid_y0), bx1 - bx0, mid_y1 - mid_y0 + 1, argb)) {
+                mark(c, mid_y0, bx0, bx1);
+                mark(c, mid_y1, bx0, bx1);
+                hw_mid = true;
+            }
+        }
+    }
     for (int yy = y0; yy <= y1; yy++) {
         float py = yy + 0.5f, qy = fabsf(py - cy) - hy;
         if (qy <= 0) {
@@ -622,7 +794,8 @@ static void rrect(ctx_t *c, float x, float y, float w, float h, float r, const p
             uint32_t cy8 = v >= 1 ? 4096 : (uint32_t)(v * 4096 + 0.5f);
             if (f0 <= f1) {
                 if (s0 < f0) span_cov(c, yy, s0, f0, p, cl < cy8 ? cl : cy8);
-                span_cov(c, yy, f0, f1 + 1, p, cy8);
+                if (!(hw_mid && yy >= mid_y0 && yy <= mid_y1 && cy8 >= 4096))
+                    span_cov(c, yy, f0, f1 + 1, p, cy8);
                 if (s1 > f1) span_cov(c, yy, f1 + 1, s1 + 1, p, cr < cy8 ? cr : cy8);
             } else {
                 // narrower than a pixel or two: each column on its own
@@ -648,7 +821,6 @@ static void rrect(ctx_t *c, float x, float y, float w, float h, float r, const p
 // ----- arcs and rings: per row, the outer and inner circles, the two caps and the sweep's two rays cut the row
 // into at most 19 pieces; each is inside, outside or on an edge as a whole -----
 
-#define TAU 6.28318531f
 
 enum { OUT, EDGE, IN };
 static inline int klass(int x, bool on, int s0, int s1, int f0, int f1)
@@ -664,6 +836,7 @@ static void arc(ctx_t *c, float cx, float cy, float r, float w, float a0, float 
     bool full = a1 - a0 >= TAU;
     float hw = w / 2, ro = r + hw, ri = r - hw;
     bool wide = a1 - a0 > TAU / 2;
+    TRY_GPU(gpu_arc(c, cx, cy, r, hw, a0, a1, full, p));
     circ_t ko, ki, kc;
     circ_init(&ko, ro, ro);
     bool has_in = ri > -0.5f;
@@ -894,6 +1067,7 @@ static void stroke(ctx_t *c, const float *xy, int n, float w, const paint_t *p)
 {
     if (n < 2 || !(w > 0) || !(w <= 2 * MAXW) || !p->aq) return;
     for (int i = 0; i < 2 * n; i++) if (!okf(xy[i])) return;
+    TRY_GPU(gpu_stroke(c, xy, n, w / 2, p));
     float hw = w / 2, rs = hw + 0.5f, rf = hw - 0.5f;
     seg_t local[32], *sg = n - 1 <= 32 ? local : malloc((n - 1) * sizeof(seg_t));
     if (!sg) return;
@@ -1016,6 +1190,7 @@ static void poly(ctx_t *c, const float *xy, int n, const paint_t *p)
     if (y0 < c->cy0) y0 = c->cy0;
     if (y1 > c->cy1 - 1) y1 = c->cy1 - 1;
     if (x0 > x1) return;
+    TRY_GPU(gpu_poly(c, xy, n, p));
     uint8_t lut[17];
     for (int i = 0; i <= 16; i++) lut[i] = alpha_of(p, i * 256);
     float local[64], *xs = n <= 64 ? local : malloc(n * sizeof(float));

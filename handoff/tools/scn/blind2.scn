@@ -1,0 +1,41 @@
+# a blind as tall as its rows (Weather's places) and one with a submenu (Heart's alerts); a card over one on its way
+wait 1
+console watch phone on
+console watch weather 21 1 Cairo
+open forecast
+wait 1
+shot fc
+tap 233 26
+film fit 12
+wait 1
+shot fit
+swipe up
+wait 1
+shot fit-gone
+home
+wait 1
+console watch hr 72
+open heart
+wait 1
+tap 233 26
+wait 1
+tap 233 246
+wait 1
+shot sub
+drag 233 330 233 180 0.25
+wait 1
+shot sub-scrolled
+swipe right
+wait 1
+shot sub-back
+press top
+wait 1
+open heart
+wait 1
+tap 233 26
+frames 3
+notify timer Hello|there
+frames 4
+shot card
+wait 6
+shot after-card

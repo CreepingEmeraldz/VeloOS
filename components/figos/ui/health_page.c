@@ -9,7 +9,8 @@
 enum { HERO, BUTTON, HOURS, WEEK, FIGURES, TABLE, NOTE, CUSTOM };
 #define PLOT_TOP 64.0f
 #define PLOT_H 100.0f
-#define TABLE_LINE 44
+#define TABLE_LINE 52
+#define TABLE_TOP 64                       // its title's
 
 static fig_color_t color_of(int c)
 {
@@ -41,7 +42,7 @@ static int height(const fig__hp_t *p, int i)
     case HOURS: case WEEK: return FIG_HP_WEEK_H;
     case FIGURES: return 112;
     case CUSTOM: return r->base;
-    case TABLE: return 68 + r->n * TABLE_LINE;
+    case TABLE: return TABLE_TOP + r->n * TABLE_LINE + (int)FIG_SPACE_M;
     default: {
         const fig_text_layer_t *l = fig_text_layer(&FIG_TYPE_BODY_MEDIUM, r->note, FIG_ROW_W - 2 * FIG_SPACE_XL, 6, FIG_TEXT_CENTER);
         return (l ? (int)l->box_h : 120) + 2 * (int)FIG_SPACE_M;
@@ -169,7 +170,7 @@ void fig__hp_row_draw(const fig__hp_row_t *r, const fig_xf_t *f, float a, float 
     if (r->kind == TABLE) {
         fig_text_mid(&FIG_TYPE_LABEL_MEDIUM, r->title, f, w / 2, 36, th->onSurface, a);
         for (int i = 0; i < r->n; i++) {
-            const float y = 56 + (i + 0.5f) * TABLE_LINE, wv = fig_text_width(&FIG_TYPE_LABEL_MEDIUM, r->b[i]), wl = fig_text_width(&FIG_TYPE_BODY_MEDIUM, r->a[i]);
+            const float y = TABLE_TOP + (i + 0.5f) * TABLE_LINE, wv = fig_text_width(&FIG_TYPE_LABEL_MEDIUM, r->b[i]), wl = fig_text_width(&FIG_TYPE_BODY_MEDIUM, r->a[i]);
             fig_text_mid(&FIG_TYPE_BODY_MEDIUM, r->a[i], f, FIG_SPACE_XL + wl / 2, y, th->onSurfaceVariant, a);
             fig_text_mid(&FIG_TYPE_LABEL_MEDIUM, r->b[i], f, w - FIG_SPACE_XL - wv / 2, y, th->onSurface, a);
         }
@@ -196,7 +197,7 @@ void fig__hp_end(fig__hp_t *p, float pad_top, bool top)
         p->L.w[i] = k == HERO ? FIG_REF_W : FIG_ROW_W;
         p->L.r0[i] = k == HERO || k == NOTE ? 0 : k == HOURS || k == WEEK || k == TABLE || k == CUSTOM ? FIG_RADIUS_M : FIG_RADIUS_L;
     }
-    p->L.n = p->n; p->L.draw = item; p->L.ctx = p;
+    p->L.n = p->n; p->L.draw = item; p->L.ctx = p; p->L.gap = FIG_SPACE_M;
     if (top || !same) fig_list_reset(&p->L, pad_top, FIG_LIST_PAD_BOTTOM, false);
 }
 void fig__hp_draw(fig__hp_t *p, const fig_xf_t *f, float a) { p->hseen = false; fig_list_draw(&p->L, f, a); }

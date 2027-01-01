@@ -209,6 +209,7 @@ Reference apps:
 | `apps/stress`, `apps/oxygen` | a measurement the user starts (`fig_measure_*`): an EdgeButton that is Measure or Stop, the loading indicator while it runs, off the wrist and no answer as their own words, stopped when the screen goes; the last value, and scrolled, the day by hour, the week and what the numbers mean (`ui/health_page.h`: every health app's page of cards; `fig_health_past`: the last seven days), and as a complication |
 | `apps/calendar`, `apps/gemini`, `apps/media` (Media and Music), `apps/camera`, `apps/dialer`, `apps/shop` | what the phone gives through IDK Companion (`core/companion.h`, docs/r1-extensions.md; the CMF Watch Pro 2 only): each state of the link as a screen, answers that come later, pictures (`cp_pic`) asked for while their screen shows and given back after; all of a screen's memory taken on enter and freed once it left the stack |
 | `apps/memo` | Notes on the CMF Watch Pro 2: an optional app (`fig_app_t.optional`), got from the watch's Store |
+| `apps/whatsapp` | the phone's chats from their notifications (`cp_chats`, `cp_lines`): a list with unread counts, a chat's messages, a reply by voice or a short answer; each state of the phone as words; optional |
 | `apps/weather` | the HTTPS client and the place: a JSON API, refresh and backoff, stale data shown as "--" (`valid_until`), a scenario that plays the network (`http reply`), a tile, a complication; one reading and a forecast row (calm, no ring); the top bar: the place as its one button, no clock; its blind: the places, then Settings (a switch, an action, a fact) |
 
 ## The API
@@ -333,7 +334,7 @@ countdown) and `stopwatch.time` (a count-up), the OS's `sys.battery` and `sys.da
   handle does nothing; progress is kept in ½° steps).
 - **Hero** (`fig_face_hero_t`: `draw(f, a, x, y, w, h)` inside its clipped 196 × 146 box, `caption(&tint)`,
   `animating()`; a still hero is drawn once: say `fig_comp_changed("<app>.hero")` when its look changes).
-- **The picker** (the face held): the faces side by side; one thrown up is taken out of it (setting `faces.off`), "Add" puts
+- **The picker** (the face held): the faces side by side (a swipe, or the knob, a face a detent); one thrown up is taken out of it (setting `faces.off`), "Add" puts
   it back; Edit goes through the face's style (`STYLES` in `sys/face.c`), its colours and its slots. IDK Companion does the
   same from the phone (`R1B`).
 - **A watch face of the app's**: `.face_draw = draw` (`bool draw(const fig_xf_t *f, float a)`, the whole glass): in the
@@ -393,7 +394,8 @@ static const fig_top_bar_t *bar(void)                   // built each call, from
 static const fig_screen_t MAIN = { …, .top_bar = bar };  // the OS draws, presses, opens it and places TimeText
 ```
 
-**The blind** grows out of its button (from a side slot the capsule first runs along the rim to 12 o'clock), the
+**The blind** grows out of its button (from a side slot the capsule first runs along the rim to 12 o'clock; on the CMF Watch
+Pro 2, whose display moves it, it comes down as a sheet instead), the
 screen behind dimmed to 35 %, the other slots and TimeText faded. Its height (`.height`): `FIG_BLIND_FIT` (0: as tall
 as its rows plus the 44 px handle strip; past y `FIG_BLIND_FIT_CAP` (372) the whole screen), `FIG_BLIND_FULL` (the whole
 screen), or a cap in px (more rows scroll inside). **Every blind keeps its handle at every height**, full included: the
@@ -505,7 +507,7 @@ list, the only control on the screen. Lists and every toolkit control (pill, rim
 wheels, mode dial, thermostat, ring, slices) offer themselves as they step: no app code needed. A control of an app's
 own: `fig_rotary_offer(ctl, turn)` in its screen's `.step`, `fig_rotary_focus(ctl)` on its press, `fig_rotary_level(v)`
 (0…1) after a turn, and after a tap that changes it, for the gauge on the lights (Sample UI's stepper). The system's screens: the launcher moves a focus ring app to app (its
-name under it) and the knob's press opens it; on the face it pages as a Galaxy Watch's bezel (clockwise the tiles,
+name under it; Settings › Display › Crown picks apps, setting `launcher.crown` 0: a turn only scrolls) and the knob's press opens it; on the face it pages as a Galaxy Watch's bezel (clockwise the tiles,
 anticlockwise the notifications, whose cards it then moves through); in quick settings it sets brightness.
 
 **The knob's press is home** on a board whose one button is the knob (as a Wear crown): an app gets its turn and its
@@ -655,6 +657,10 @@ fig_vibrate(40, 0.5f);                    // one buzz (≤ 2 s); a pattern is th
   apps always ask); the user turns it off in Settings › Apps, so draw that state (`FIG_PERM_DENIED`).
 - Heart rate, the records and location are personal data: never log them, never send them off the device without the
   user saying so. Settings › Apps › the app shows each answer with its switch; a revoked one stops the sensor.
+- Wrist gestures (Settings › Wrist gestures; the CMF Watch Pro 2, `board_gestures`): turning and shaking the wrist, as the stock's algorithms
+  tell them, each with an action (`wrist.turn`, `wrist.shake`: nothing, play or pause, next song, recent apps, flashlight). The switch is the
+  stock's own setting; VeloOS turns it off once, on its first start. Console: `wrist turn|shake`. Not for apps.
+- Brightness has Auto below its lowest step on a board with a light sensor (Settings › Display, its page, quick settings).
 - A reading comes about once a second; bpm 0 is "none yet or off the wrist". Each read is cheap (cached a second).
 - Weather `code`s are the phone app's own (1…26), not mapped yet: an icon of your own or nothing, never as text. Sleep
   stages are `kind` 0…3, not yet named. Steps, their goal,
@@ -752,6 +758,7 @@ This is the current contract. design/round-shell/nav-model.md, section 1, has th
 | Input | What it does | Owner |
 | --- | --- | --- |
 | Top button press | over the power menu, quick settings or a dialog: puts it away (goes no further); else the screen's `.top_press`, else the app's `.on_top_press`; not taken: in an app → the watch face; on the face (and its notifications / tiles) → the launcher; on the launcher → the face | the app, then the OS |
+| Top button, two presses | the recent apps, on the second press going down within 0.34 s of the first release. A single press acts immediately on release, and a second press settles any running transition from the first before opening the recent apps | the OS |
 | Top button hold (360 ms) | the screen's `.top_hold`, else the app's `.on_hold`; not taken: nothing | the app |
 | Bottom button, one press | the launcher, 250 ms after the release (the wait for a second press), from everywhere (closes dialogs; back from it is the face, not your app) | the OS |
 | Bottom button, two presses | lock (screen off): a second press within 250 ms of the first's release turns the screen off; the launcher never shows | the OS |
@@ -802,6 +809,10 @@ interrupts, Wi-Fi is in modem sleep, and a button, a touch or an event (Link, th
 `fig_wake_at(&APP, t)` (fig_now seconds: a timer's end, an alarm's next ring; one per app, a later call replaces it, it's
 used up when on_frame runs at or after it; `apps/timer`, `apps/pomodoro`). `on_lock` still comes first: stop what
 mustn't go on unseen. Link's and the HTTPS client's callbacks still run while it's off. Never poll in a loop of your own.
+
+**On its charger** (`sys/charge.c`; Settings › Display › Charging screen): the charging motion plays, and what it ends in (the
+battery, the time, the date) stays while the device charges, dimmed after 10 s. A touch or a press puts it away and gives the screen
+back as it was; left alone for the screen-off time it is there again in place of a dark screen. A dialog or a notification takes it away.
 
 **The screen goes off by itself**: after the user's Settings › Display › Screen off after (10 s, 15 s by
 default as on Wear, 30 s, 1 min, 5 min) with no touch or press, dimming to 40 % for its last 3 s (a touch puts it
@@ -1261,7 +1272,7 @@ supports them, `bin/figos dev --target board`.
 | `battery N [charging]`, `tilt G`, `accel X Y Z`, `shake`, `seed N` | the board's inputs |
 | `ambient on\|off` (host) | an always-on display: the screen off, the panel lit, the face drawn once a minute |
 | `aod 0\|1\|2` (host) | the watch's always-on setting: off, all day, smart (`tools/host/scenarios/p13-aod-faces.scn`) |
-| `companion on\|off\|deaf`, `companion playing\|paused TITLE\|ARTIST [POS DUR]`, `companion nothing\|noaccess`, `companion queue N\|none\|drop`, `companion gemini HEARD\|ANSWER`, `companion gemini error 1…4`, `companion write WORDS`, `companion weather TEMP WMO CITY\|off\|error E`, `companion wallpaper NAME\|bad\|none`, `companion calendar N\|denied\|off`, `companion found N\|error E`, `companion player NAME`, `companion handsfree on\|off` (the watch can call by itself: `board_call`), `companion camera ok\|touch\|denied\|off`, `companion store N\|off\|error E`, `companion get ok\|error E`, `companion update none\|VERSION\|NOTES`, `companion update error E`, `companion reply ok\|fail`, `companion call ok\|denied\|fail`, `companion sos call\|alarm\|dial\|fail`, `expect companion WORDS` (host) | the phone with IDK Companion (docs/r1-extensions.md; `tools/host/src/companion_host.c`): its link (deaf: nothing answers), its player and queue, what Gemini answers, what becomes of a reply, a call, an SOS; and what it was asked |
+| `companion on\|off\|deaf`, `companion playing\|paused TITLE\|ARTIST [POS DUR]`, `companion nothing\|noaccess`, `companion queue N\|none\|drop`, `companion gemini HEARD\|ANSWER`, `companion gemini error 1…4`, `companion write WORDS`, `companion weather TEMP WMO CITY\|off\|error E`, `companion wallpaper NAME\|bad\|none\|moving`, `companion calendar N\|denied\|off`, `companion found N\|error E`, `companion player NAME`, `companion handsfree on\|off` (the watch can call by itself: `board_call`), `companion camera ok\|touch\|denied\|off`, `companion store N\|off\|error E`, `companion get ok\|error E`, `companion update none\|VERSION\|NOTES`, `companion update error E`, `companion reply ok\|fail`, `companion call ok\|denied\|fail`, `companion sos call\|alarm\|dial\|fail`, `companion note\|silent PKG\|APP\|TITLE\|TEXT`, `companion clear`, `companion chats N\|denied`, `expect companion WORDS` (host) | the phone with IDK Companion (docs/r1-extensions.md; `tools/host/src/companion_host.c`): its link (deaf: nothing answers), its player and queue, what Gemini answers, what becomes of a reply, a call, an SOS; and what it was asked |
 | `knob +N\|-N [S]`, `knob press\|hold [S]\|down\|up` (host) | a board with a knob (the CrowPanel): N detents over S s / its press (the top button); the window: wheel or `[` `]` turn it, `\` or Enter press it |
 | `leds`, `leds on\|off`, `expect leds lit N\|dark` (host) | a board with LEDs: what they were sent (`ok leds RRGGBB …`, as the board's console) / shots also as `NAME.leds.png` (the LEDs glowing round the glass at their places; the contact sheet and films too; on by default, `--no-leds` from the start) / how many are lit now; the window shows them always |
 | `alloc fail internal\|psram\|any N` (host) | the next N allocations from that pool return NULL, as when the board's memory runs out |

@@ -35,6 +35,11 @@ float nav_time_xf(fig_xf_t *f);
 bool fig__nav_moving_box(int box[4]);
 extern bool fig__nav_still_only;
 extern bool fig__nav_dark;
+/// (the OS's) The transition running now as the board moves it (board.h board_move), `alone`: nothing is drawn over the
+/// screens. 0: not so, draw it; 1: draw the frame it goes to (between fig__nav_rest(true) and (false), kept back by
+/// gfx_move_next) and ask again; 2: it is on its way, nothing to draw.
+int fig__nav_move(bool alone);
+void fig__nav_rest(bool on);
 
 /// Draws the stack through f (a dialog shrinks it) at alpha a; returns TimeText's alpha and the lead to show.
 float nav_draw(const fig_xf_t *f, float a, const char **lead);

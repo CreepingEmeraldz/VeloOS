@@ -6,3 +6,5 @@
 
 /// The app of the stock's app type (its message list entry's byte 1); one it doesn't name: "Notification", a bell.
 const fig_app_t *phone_app(uint8_t type);
+/// base with another name (phone_pkgs.c: the same pointer for the same name).
+const fig_app_t *phone_named(const fig_app_t *base, const char *name);

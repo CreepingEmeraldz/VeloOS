@@ -1,0 +1,113 @@
+home
+wait 1
+press bottom
+wait 1.5
+shot g0
+drag 233 400 233 60 0.15
+wait 0.1
+drag 233 400 233 60 0.15
+wait 0.1
+drag 233 400 233 60 0.15
+wait 0.1
+drag 233 400 233 60 0.15
+wait 2
+shot g1
+tap 233 440
+frames 1
+shot g2
+wait 0.1
+shot g3
+wait 2
+shot g4
+drag 233 120 233 380 0.2
+wait 0.05
+shot g5
+wait 2
+shot g6
+knob +1
+wait 0.1
+shot k1
+knob +1
+wait 0.1
+shot k2
+knob -3
+wait 0.1
+shot k3
+wait 2
+shot k4
+wait 4
+shot k5
+# the button at the grid's end is there again once the crown rests, and works at once after a scroll
+home
+wait 0.5
+set launcher grid
+press bottom
+wait 1
+knob +3 0.1
+wait 0.5
+shot e1
+knob +40 0.6
+wait 0.3
+shot e2
+wait 2
+shot e3
+tap 233 440
+frames 2
+shot e4
+wait 1
+expect text Grid view
+tap 233 440
+wait 0.6
+expect text List view
+drag 233 200 233 400 0.1
+wait 0.5
+drag 233 400 233 60 0.08
+frames 6
+shot e5
+frames 6
+tap 233 440
+frames 1
+shot e6
+wait 1
+shot e7
+# the crown only scrolls
+home
+wait 0.5
+set launcher grid
+set launcher.crown 0
+press bottom
+wait 1
+knob +2 0.1
+frames 2
+shot s0
+wait 1
+shot s1
+knob +40 0.5
+wait 1
+shot s2
+knob +1
+frames 3
+shot s3
+wait 0.6
+tap 233 440
+wait 0.6
+expect text Grid view
+knob -4 0.2
+wait 1
+shot s4
+home
+wait 0.5
+set launcher.crown 1
+# the picker: a face a detent
+face picker
+wait 1.5
+shot f0
+knob +1
+wait 0.6
+shot f1
+knob +2 0.2
+wait 0.6
+shot f2
+knob -1
+wait 0.6
+shot f3

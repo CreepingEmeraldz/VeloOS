@@ -1,0 +1,259 @@
+# the Store's app page and About, mid-scroll: their long texts are all there
+console gpu on
+wait 5
+companion on
+companion store 7
+open shop
+wait 2
+drag 233 380 233 60 0.2
+wait 2.5
+tap 233 220
+wait 2
+expect screen shop-page
+shot page-0
+down 233 380
+move 233 360
+frames 1
+shot page-1
+move 233 330
+frames 1
+shot page-2
+move 233 290
+frames 1
+shot page-3
+move 233 250
+frames 1
+shot page-4
+move 233 210
+frames 1
+shot page-5
+move 233 170
+frames 1
+shot page-6
+move 233 130
+frames 1
+shot page-7
+move 233 100
+frames 1
+shot page-8
+up
+frames 3
+shot page-f1
+frames 3
+shot page-f2
+wait 1.5
+shot page-rest
+down 233 380
+move 233 360
+frames 1
+shot page2-1
+move 233 330
+frames 1
+shot page2-2
+move 233 290
+frames 1
+shot page2-3
+move 233 250
+frames 1
+shot page2-4
+move 233 210
+frames 1
+shot page2-5
+move 233 170
+frames 1
+shot page2-6
+move 233 130
+frames 1
+shot page2-7
+move 233 100
+frames 1
+shot page2-8
+up
+frames 3
+shot page2-f1
+frames 3
+shot page2-f2
+wait 1.5
+shot page2-rest
+down 233 380
+move 233 360
+frames 1
+shot page3-1
+move 233 330
+frames 1
+shot page3-2
+move 233 290
+frames 1
+shot page3-3
+move 233 250
+frames 1
+shot page3-4
+move 233 210
+frames 1
+shot page3-5
+move 233 170
+frames 1
+shot page3-6
+move 233 130
+frames 1
+shot page3-7
+move 233 100
+frames 1
+shot page3-8
+up
+frames 3
+shot page3-f1
+frames 3
+shot page3-f2
+wait 1.5
+shot page3-rest
+home
+wait 1
+swipe down
+wait 1.2
+tap 233 271
+wait 1.2
+drag 233 380 233 40 0.12
+wait 1
+drag 233 380 233 40 0.12
+wait 1
+drag 233 380 233 40 0.12
+wait 1
+down 233 150
+move 233 200
+wait 0.1
+move 233 440
+wait 0.3
+up
+wait 1
+tap 233 140
+wait 1.2
+expect screen about
+down 233 380
+move 233 360
+frames 1
+shot about-1
+move 233 330
+frames 1
+shot about-2
+move 233 290
+frames 1
+shot about-3
+move 233 250
+frames 1
+shot about-4
+move 233 210
+frames 1
+shot about-5
+move 233 170
+frames 1
+shot about-6
+move 233 130
+frames 1
+shot about-7
+move 233 100
+frames 1
+shot about-8
+up
+frames 3
+shot about-f1
+frames 3
+shot about-f2
+wait 1.5
+shot about-rest
+down 233 380
+move 233 360
+frames 1
+shot about2-1
+move 233 330
+frames 1
+shot about2-2
+move 233 290
+frames 1
+shot about2-3
+move 233 250
+frames 1
+shot about2-4
+move 233 210
+frames 1
+shot about2-5
+move 233 170
+frames 1
+shot about2-6
+move 233 130
+frames 1
+shot about2-7
+move 233 100
+frames 1
+shot about2-8
+up
+frames 3
+shot about2-f1
+frames 3
+shot about2-f2
+wait 1.5
+shot about2-rest
+down 233 380
+move 233 360
+frames 1
+shot about3-1
+move 233 330
+frames 1
+shot about3-2
+move 233 290
+frames 1
+shot about3-3
+move 233 250
+frames 1
+shot about3-4
+move 233 210
+frames 1
+shot about3-5
+move 233 170
+frames 1
+shot about3-6
+move 233 130
+frames 1
+shot about3-7
+move 233 100
+frames 1
+shot about3-8
+up
+frames 3
+shot about3-f1
+frames 3
+shot about3-f2
+wait 1.5
+shot about3-rest
+down 233 380
+move 233 360
+frames 1
+shot about4-1
+move 233 330
+frames 1
+shot about4-2
+move 233 290
+frames 1
+shot about4-3
+move 233 250
+frames 1
+shot about4-4
+move 233 210
+frames 1
+shot about4-5
+move 233 170
+frames 1
+shot about4-6
+move 233 130
+frames 1
+shot about4-7
+move 233 100
+frames 1
+shot about4-8
+up
+frames 3
+shot about4-f1
+frames 3
+shot about4-f2
+wait 1.5
+shot about4-rest

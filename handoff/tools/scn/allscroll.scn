@@ -1,0 +1,129 @@
+# every app's first screen scrolled, to see which scroll without their rows' pictures
+wait 5
+press bottom
+wait 1
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+open timer
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+open alarm
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+open heart
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+open activity
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+open stress
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+open oxygen
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+wait 0.5
+wait 0.5
+open media
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+open forecast
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+wait 0.5
+open shop
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+open dialer
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+wait 0.5
+wait 0.5
+wait 0.5
+open workout
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+open sleep
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+wait 0.5
+wait 0.5
+open camera
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5
+open gemini
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+home
+wait 0.5

@@ -135,7 +135,7 @@ static void draw(const fig_xf_t *f, float a)
     cp_state_t s = phone(&how);
     if (s == CP_DONE) {
         static const char *const T[] = { "Your phone is calling", "Your phone's alarm is on", "Press Call on your phone" };
-        static const char *const D[] = { "Speak to your phone when they answer", "Add a number to call in IDK Companion",
+        static const char *const D[] = { "Speak to your phone when they answer", "Add a number to call in VeloOS on the phone",
                                          "The emergency number is ready on its screen" };
         fig__phone_page(f, a, FIG_ICON_SMARTPHONE, T[how - 1], D[how - 1]);
     }

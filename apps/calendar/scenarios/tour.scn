@@ -1,4 +1,6 @@
 # Calendar: the phone's events, the month turned and back, a day picked, an event, the tile; no permission
+console have calendar on
+wait 0.3
 companion on
 companion calendar 8
 wait 0.5

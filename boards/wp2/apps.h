@@ -19,12 +19,13 @@
 #include "storage.h"
 #include "stress.h"
 #include "timer.h"
+#include "whatsapp.h"
 #include "workout.h"
 
 static inline void wp2_apps_register(void)
 {
     static const fig_app_t *const APPS[] = {
-        &TIMER_APP, &ALARM_APP, &CALENDAR_APP, &FORECAST_APP, &GEMINI_APP, &MEMO_APP, &CAMERA_APP, &HEART_APP,
+        &TIMER_APP, &ALARM_APP, &CALENDAR_APP, &FORECAST_APP, &GEMINI_APP, &MEMO_APP, &WHATSAPP_APP, &CAMERA_APP, &HEART_APP,
         &ACTIVITY_APP, &WORKOUT_APP, &SLEEP_APP, &STRESS_APP, &OXYGEN_APP, &MEDIA_APP, &MUSIC_APP,
         &DIALER_APP, &SHOP_APP, &STORAGE_APP, &LEVEL_APP, &FLASHLIGHT_APP,
     };

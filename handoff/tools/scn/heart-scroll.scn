@@ -1,0 +1,8 @@
+# one health page
+wait 5
+open heart
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5

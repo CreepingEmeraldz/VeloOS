@@ -1,0 +1,24 @@
+wait 1
+drag 233 5 233 250 0.2
+wait 0.6
+tap 233 275
+wait 1
+shot s0
+down 233 330
+wait 0.15
+move 233 320
+wait 0.03
+move 233 300
+wait 0.03
+move 233 260
+wait 0.03
+move 233 200
+wait 0.03
+move 233 140
+shot s1
+wait 0.03
+move 233 80
+up
+film f 40
+wait 1.5
+shot s2

@@ -1,0 +1,40 @@
+wait 1
+set launcher.view list
+button bottom press
+wait 1.2
+shot l-rest
+down 233 330
+wait 0.1
+move 233 300
+wait 0.1
+move 233 270
+wait 0.1
+move 233 240
+wait 0.1
+shot l-move
+wait 0.6
+shot l-held
+up
+wait 1.5
+shot l-after
+home
+wait 1
+drag 233 5 233 250 0.3
+wait 1
+tap 233 275
+wait 1.2
+shot s-rest
+down 233 330
+wait 0.1
+move 233 300
+wait 0.1
+move 233 270
+wait 0.1
+move 233 240
+wait 0.1
+shot s-move
+wait 0.6
+shot s-held
+up
+wait 1.5
+shot s-after

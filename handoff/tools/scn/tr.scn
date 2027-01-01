@@ -1,0 +1,68 @@
+wait 1
+home
+wait 0.6
+button top press
+film open-launcher 12
+wait 1
+expect screen apps
+tap 233 200
+film open-app 12
+wait 1
+swipe back
+film close-app 12
+wait 1
+shot after-close
+home
+wait 1
+swipe down
+film qs 12
+wait 1
+shot qs-rest
+swipe up
+film qs-out 12
+wait 1
+swipe up
+film launcher-rise 12
+wait 1
+button top press
+film rise-out 12
+wait 1
+shot face
+home
+wait 0.6
+wait 1
+swipe down
+wait 1.2
+tap 233 271
+wait 1.2
+expect screen settings
+wait 1
+tap 233 300
+film push 12
+wait 1
+down 14 233
+move 60 233
+move 120 233
+wait 0.2
+shot held
+move 240 233
+wait 0.2
+shot held2
+up
+film pop 12
+wait 1
+shot popped
+down 14 233
+move 60 233
+move 90 233
+wait 0.2
+move 40 233
+wait 0.2
+up
+film back-not 8
+wait 1
+shot stayed
+button top press
+film home 12
+wait 1
+shot end

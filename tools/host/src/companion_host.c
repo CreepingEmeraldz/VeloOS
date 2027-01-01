@@ -10,13 +10,16 @@
 //   companion write WORDS            what the next dictations say (Notes; a missing key, no internet: gemini error)
 //   companion weather error E|off|TEMP WMO CITY       a forecast around it, sent when asked for
 //   companion camera ok|touch|denied|off      the phone's camera: a moving picture; it wants a tap; no permission; none
-//   companion wallpaper NAME|bad|none         a picture for the face (fixtures/companion/NAME.jpg), one that can't be read
+//   companion wallpaper NAME|bad|none|moving         a picture for the face (fixtures/companion/NAME.jpg), one that can't be read
 //   companion calendar N|denied|off           the phone's next N made-up events
 //   companion found N|error E        what a search for songs finds       companion player NAME
 //   companion handsfree on|off       the watch can call by itself (board_call)
 //   companion store N|off|error E    the store's first N apps (off: no answer); companion get ok|error E
 //   companion update none|VERSION|NOTES       companion update error E
 //   companion reply ok|fail          companion call ok|denied|fail      companion sos call|alarm|dial|fail
+//   companion note PKG|APP|TITLE|TEXT         a notification of the phone's (companion silent …: the list only)
+//   companion clear                  the last of them cleared on the phone
+//   companion chats N|denied         WhatsApp's chats (made up)
 //   expect companion WORDS           among what it was asked since the start (its log)
 #include <math.h>
 #include <stdarg.h>
@@ -57,8 +60,75 @@ static struct {
     bool camOn, camFront; double camNext, camShot; int camN;
     int shelf, shelfErr, getErr; double getAt; char getId[16]; int getPct;
     char ver[24], notes[90]; int upErr;
+    int chats; char sentWords[128];
     char log[8192];
-} P = { .write = "Buy milk, eggs and bread on the way home", .shelf = 7, .playing = -1, .queue = 4, .events = 5, .found = 5, .player = "Spotify", .camZoom = 10, .vol = 40, .reply = 1, .call = 1, .sos = 1, .sosLast = -1 };
+} P = { .write = "Buy milk, eggs and bread on the way home", .shelf = 7, .chats = 5, .playing = -1, .queue = 4, .events = 5, .found = 5, .player = "Spotify", .camZoom = 10, .vol = 40, .reply = 1, .call = 1, .sos = 1, .sosLast = -1 };
+
+static void say(double in, const void *b, int n);
+static void put_le(uint8_t *b, uint32_t v) { for (int i = 0; i < 4; i++) b[i] = (uint8_t)(v >> 8 * i); }
+// a blob in R1K's parts, the last first: any order will do
+static void say_blob(double in, int kind, const uint8_t *b, int n)
+{
+    static uint8_t seq;
+    seq++;
+    for (int at = (n - 1) / 118 * 118; at >= 0; at -= 118) {
+        uint8_t m[128] = { 'R', '1', 'K', 0x10, (uint8_t)kind, seq, (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)at, (uint8_t)(at >> 8) };
+        int k = n - at > 118 ? 118 : n - at;
+        memcpy(m + 10, b + at, (size_t)k);
+        say(in, m, 10 + k);
+        in += 0.02;
+    }
+}
+static uint32_t noteId;
+static void say_note(const char *words, bool silent)
+{
+    uint8_t b[600] = { (uint8_t)((silent ? 1 : 0) | 2 | (strstr(words, "|Photo") ? 3 << 2 : strstr(words, "|Sticker") ? 2 << 2 | 0x80 : 0)) };
+    uint32_t h = 2166136261u;                            // the phone's id: of the app and the chat, not of the words
+    int bars = 0, n = 9;
+    for (const char *c = words; *c && bars < 3; c++) { h = (h ^ (uint8_t)*c) * 16777619u; bars += *c == '|'; }
+    noteId = h & 0x7FFFFFFF;
+    put_le(b + 1, (uint32_t)time(NULL)); put_le(b + 5, noteId);
+    bars = 0;
+    for (const char *c = words; *c && n < 590; c++) if (*c == '|' && bars < 3) { b[n++] = 0; bars++; } else b[n++] = (uint8_t)*c;
+    b[n++] = 0;
+    say_blob(0.1, 1, b, n);
+}
+static const struct { const char *name, *last; bool group; uint8_t unread; } CHATS[] = {
+    { "Mom", "Don't forget the bread", false, 2 }, { "\xD8\xB9\xD9\x85\xD8\xB1", "\xD8\xAA\xD9\x85\xD8\xA7\xD9\x85\xD8\x8C \xD8\xA3\xD8\xB4\xD9\x88\xD9\x81\xD9\x83 \xD8\xA8\xD9\x83\xD8\xB1\xD8\xA9", false, 0 },
+    { "Football on Friday", "Omar: who brings the ball?", true, 14 }, { "Sara", "Photo", false, 0 },
+    { "Building 7", "Water is off until 5", true, 0 },
+};
+static void say_chats(void)
+{
+    if (P.chats < 0) { say(0.2, "R1K\x12\x01", 5); return; }
+    uint8_t b[1200]; int n = 0;
+    for (int i = 0; i < P.chats && i < 5; i++) {
+        put_le(b + n, 100 + (uint32_t)i); put_le(b + n + 4, (uint32_t)time(NULL) - 1000u * (uint32_t)i * i);
+        b[n + 8] = CHATS[i].unread; b[n + 9] = (uint8_t)(CHATS[i].group | (i == 1 || i == 3 ? i : 0) << 1); n += 10;      // (two with a picture of them)
+        n += sprintf((char *)b + n, "%s", CHATS[i].name) + 1;
+        n += sprintf((char *)b + n, "%s", CHATS[i].last) + 1;
+    }
+    if (!n) b[n++] = 0;                                  // (none: one byte, no chat in it)
+    say_blob(0.3, 2, b, n);
+}
+static void say_lines(uint32_t id)
+{
+    if (P.chats < 0 || id < 100 || id > 104) { say(0.2, "R1K\x12\x02", 5); return; }
+    const int i = (int)id - 100;
+    const char *L[][2] = { { "Omar", "Are you coming?" }, { "", "Yes, at six" }, { "Mona", "Bring the big bag, the small one is torn and nothing fits in it any more" }, { "Omar", "" } };
+    uint8_t b[1500]; int n = 4;
+    put_le(b, id);
+    for (int k = 0; k < 4; k++) {
+        put_le(b + n, (uint32_t)time(NULL) - 600u * (uint32_t)(4 - k)); b[n + 4] = (uint8_t)(!L[k][0][0] | (i == 3 && k > 1 ? (k == 2 ? 2 << 1 | 64 : 3 << 1) : 0)); n += 5;      // (Sara's: a sticker, a photo)
+        n += sprintf((char *)b + n, "%s", CHATS[i].group ? L[k][0] : "") + 1;
+        n += sprintf((char *)b + n, "%s", i == 3 && k > 1 ? "" : k == 3 ? CHATS[i].last : L[k][1]) + 1;
+    }
+    if (P.sentWords[0]) {
+        put_le(b + n, (uint32_t)time(NULL)); b[n + 4] = 1; b[n + 5] = 0; n += 6;
+        n += snprintf((char *)b + n, 140, "%s", P.sentWords) + 1;
+    }
+    say_blob(0.3, 3, b, n);
+}
 
 #define NSONGS 8
 static const cp_item_t SONGS[NSONGS] = {
@@ -217,6 +287,8 @@ static void picture(int kind, int id)
     else if (kind == CP_PIC_QUEUE || kind == CP_PIC_FOUND) { if (id % 5 == 4) { say(0.15, ((uint8_t[]){ 'R', '1', 'J', 0x11, (uint8_t)kind, (uint8_t)id }), 6); return; } snprintf(n, sizeof n, "thumb%d", id % 5); }     // (one has none)
     else if (kind == CP_PIC_ICON) snprintf(n, sizeof n, "icon%d", id % 7);
     else if (kind == CP_PIC_SHOT) snprintf(n, sizeof n, "shot%d", id % 3);
+    else if (kind == CP_PIC_NOTE) snprintf(n, sizeof n, id == 2 ? "icon3" : "cover%d", id % 5);
+    else if (kind == CP_PIC_FACE) snprintf(n, sizeof n, "thumb%d", id % 5);
     else return;
     say_picture(0.15, kind, id, n);
 }
@@ -247,9 +319,9 @@ static void say_events(double in, int days)
 
 static const struct { const char *id, *name, *about; int kb, flags; } SHELF[] = {
     { "tiles", "2048", "Slide the tiles, make 2048", 41, CP_APP_GAME }, { "orbit", "Orbit", "A paddle round the rim", 58, CP_APP_GAME | CP_APP_INSTALLED | CP_APP_UPDATE },
-    { "tiltmaze", "Tilt Maze", "Roll the ball by tilting", 62, CP_APP_GAME }, { "pomodoro", "Pomodoro", "Focus and breaks", 47, CP_APP_INSTALLED },
-    { "nocturne", "Nocturne", "A thin face for the night", 12, CP_APP_FACE }, { "agenda", "Calendar", "Your day from the phone", 73, 0 },
-    { "claude-limits", "Claude Usage", "How much of your limits is left", 30, 0 },
+    { "tiltmaze", "Tilt Maze", "Roll the ball by tilting", 62, CP_APP_GAME }, { "pomodoro", "Pomodoro", "Focus and breaks", 47, CP_APP_INSTALLED | 1 << 4 },
+    { "nocturne", "Nocturne", "A thin face for the night", 12, CP_APP_FACE }, { "agenda", "Calendar", "Your day from the phone", 73, 1 << 4 },
+    { "claude-limits", "Claude Usage", "How much of your limits is left", 30, 4 << 4 },
 };
 #define NSHELF 7
 static void say_store(double in)
@@ -336,11 +408,21 @@ static void heard(const uint8_t *m, int n)
         static const char *F[4] = { "\xD8\xA3\xD8\xAD\xD9\x85\xD8\xAF|+201001234567", "Mom|+201009876543", "Omar|+201112223344", "Work|+201223334455" };
         note("favourites");
         for (int i = 0; i < 4; i++) { char h[6] = { 'R', '1', 'D', 0x10, (char)i, 4 }; say_text(0.1 + 0.03 * i, h, 6, F[i]); }
+    } else if (m[2] == 'K' && m[3] == 0x20) {
+        note("note got");
+    } else if (m[2] == 'K' && m[3] == 0x21) {
+        note("chats"); say_chats();
+    } else if (m[2] == 'K' && m[3] == 0x22 && n >= 8) {
+        uint32_t id = m[4] | m[5] << 8 | m[6] << 16 | (uint32_t)m[7] << 24;
+        note("chat %u", id); say_lines(id);
+    } else if (m[2] == 'K' && m[3] == 0x23) {
+        note("cleared %d", (n - 4) / 4);
     } else if (m[2] == 'N' && n > 8) {
         const char *t = (const char *)m + 7;
         note("about %s|%.*s", t, n - 8 - (int)strlen(t), t + strlen(t) + 1);
     } else if (m[2] == 'R') {
         note("reply %.*s", n - 8, m + 8);
+        snprintf(P.sentWords, sizeof P.sentWords, "%.*s", n - 8, m + 8);
         uint8_t r[8]; memcpy(r, m, 8); r[3] = (uint8_t)P.reply;
         say(0.6, r, 8);
     } else if (m[2] == 'G' && m[3] == 4) {
@@ -379,7 +461,9 @@ static void heard(const uint8_t *m, int n)
         else if (m[3] == 3) {
             note("about %.*s", n - 4, m + 4);
             say_text(0.3, "R1S\x13\0\x30", 6, "A longer look at what it does, in the words of whoever made it. It works with the phone away, keeps what you do on t");
-            say_text(0.34, "R1S\x13\x01\x31", 6, "he watch, and takes little of the battery.");
+            say_text(0.34, "R1S\x13\x01\x30", 6, "he watch, and takes little of the battery. Turn the crown to move through it, or a finger up and down; a tap opens wha");
+            say_text(0.38, "R1S\x13\x02\x30", 6, "t you point at and a swipe to the right goes back.\n\nNew in this version: larger words, a quieter screen at night, and ");
+            say_text(0.42, "R1S\x13\x03\x31", 6, "a list that remembers where you were. Questions and ideas are welcome on the page it came from.");
         }
         else { note("get %.*s", n - 4, m + 4); P.getPct = 0; P.getAt = fig_now() + 0.5; }
     } else if (m[2] == 'U') {
@@ -466,7 +550,7 @@ bool host_companion(const char *args)
         if (sscanf(rest, "%d %d %n", &P.temp, &P.wmo, &at) >= 2 && at) { snprintf(P.city, sizeof P.city, "%s", rest + at); if (P.on) say_weather(0.1); }
     }
     else if (!strcmp(w, "camera")) P.cam = !strcmp(v, "touch") ? 1 : !strcmp(v, "denied") ? 2 : !strcmp(v, "off") ? 3 : 0;
-    else if (!strcmp(w, "wallpaper")) { if (!strcmp(v, "none")) say(0.1, ((uint8_t[]){ 'R', '1', 'J', 0x14, CP_PIC_WALL }), 5); else say_picture(0.1, CP_PIC_WALL, 0, v); }
+    else if (!strcmp(w, "wallpaper")) { if (!strcmp(v, "none")) say(0.1, ((uint8_t[]){ 'R', '1', 'J', 0x14, CP_PIC_WALL }), 5); else if (!strcmp(w, "wallpaper") && !strcmp(v, "moving")) { for (int i = 0; i <= 4; i++) { char k[8]; snprintf(k, sizeof k, i ? "thumb%d" : "cover0", i - 1); say_picture(0.1 + 1.5 * i, CP_PIC_WALL, i, k); } say(8, ((uint8_t[]){ 'R', '1', 'J', 0x15, CP_PIC_WALL }), 5); } else say_picture(0.1, CP_PIC_WALL, 0, v); }
     else if (!strcmp(w, "calendar")) P.events = !strcmp(v, "denied") ? -2 : !strcmp(v, "off") ? -1 : atoi(v);
     else if (!strcmp(w, "faces")) say(0.1, "R1B\x01", 4);
     else if (!strcmp(w, "face")) {       // companion face wear|style|colour|hide|slot I CODE[|PROVIDER]
@@ -492,6 +576,9 @@ bool host_companion(const char *args)
             if (P.on) say_update(0.1, CP_UP_AVAILABLE, 0);
         }
     }
+    else if (!strcmp(w, "note") || !strcmp(w, "silent")) say_note(rest, w[0] == 's');
+    else if (!strcmp(w, "clear")) { uint8_t b[8] = { 'R', '1', 'K', 0x11 }; put_le(b + 4, noteId); say(0.1, b, 8); }
+    else if (!strcmp(w, "chats")) P.chats = !strcmp(v, "denied") ? -1 : atoi(v);
     else if (!strcmp(w, "reply")) P.reply = !strcmp(v, "ok");
     else if (!strcmp(w, "call")) P.call = !strcmp(v, "ok") ? 1 : !strcmp(v, "denied") ? 2 : 0;
     else if (!strcmp(w, "sos")) P.sos = !strcmp(v, "call") ? 1 : !strcmp(v, "alarm") ? 2 : !strcmp(v, "dial") ? 3 : 0;

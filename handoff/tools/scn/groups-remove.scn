@@ -1,0 +1,48 @@
+# an app taken off the watch from the launcher (an installed one): asked first, then gone from it at once
+console app file ../../wasm-apps/tally/tally.wasm
+wait 2
+set launcher list
+open tally
+wait 1
+press bottom
+wait 1.5
+drag 233 400 233 40 0.3
+wait 2
+drag 233 400 233 40 0.3
+wait 2
+drag 233 400 233 40 0.3
+wait 2
+shot list
+expect text Tally
+drag 233 330 233 130 0.8
+wait 1.5
+shot tally
+hold 233 262 0.8
+wait 1
+expect screen app menu
+expect text Tally
+drag 233 380 233 150 0.2
+wait 1.5
+expect text Uninstall
+shot menu-end
+tap 233 204
+wait 1.2
+expect text Tally
+shot about
+swipe back
+wait 1
+expect screen app menu
+drag 233 380 233 150 0.2
+wait 1.5
+tap 233 316
+wait 1
+expect dialog
+expect text Uninstall Tally?
+shot ask
+tap 305 357
+wait 1
+shot said
+wait 5.5
+expect screen apps
+expect no-text Tally
+shot gone

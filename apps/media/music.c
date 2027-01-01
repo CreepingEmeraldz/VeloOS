@@ -225,15 +225,6 @@ static void on_frame(float dt)
     cp_pic_drop(CP_PIC_FOUND);
 }
 
-static void draw_icon(const fig_xf_t *f, float a, float cx, float cy, float d)      // sound, as three waves
-{
-    const fig_theme_t *th = fig_theme_for_seed(MUSIC_APP.seed);
-    const float r = d / 2;
-    fig_circle(f, cx, cy, r, th->primary, a);
-    for (int i = 0; i < 3; i++) {
-        const float R = (0.95f - 0.2f * (float)i) * r, half = 0.62f - 0.04f * (float)i;
-        fig_gfx_arc(FIG_X(f, cx), FIG_Y(f, cy + 0.62f * r - 0.06f * r * (float)i), R * f->k, (0.15f - 0.02f * (float)i) * r * f->k, -FIG_PI / 2 - half, -FIG_PI / 2 + half, th->onPrimary, a);
-    }
-}
-const fig_app_t MUSIC_APP = { .id = "music", .name = "Music", .icon = FIG_ICON_MUSIC_NOTE, .draw_icon = draw_icon, .seed = 0x8AD7A7,
+extern const fig_app_icon_t MUSIC_ICON;
+const fig_app_t MUSIC_APP = { .id = "music", .name = "Music", .icon = FIG_ICON_MUSIC_NOTE, .icon_image = &MUSIC_ICON, .seed = 0x8AD7A7, .optional = true,
                               .on_start = on_start, .on_open = on_open, .on_frame = on_frame };

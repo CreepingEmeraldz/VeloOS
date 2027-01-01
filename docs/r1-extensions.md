@@ -16,6 +16,7 @@ protocol, `stub/` or `pack.py`.
 | `R1I` `R1Q` `R1A` | an installed app's own questions |
 | `R1J` | pictures: covers, icons, the camera, the wallpaper |
 | `R1E` `R1B` | the calendar; the watch's faces, changed from the phone |
+| `R1K` | the phone's notifications and chats, without another app |
 
 ## 1. Transport Constraints (Verified)
 - **Host → Watch (`0x90A5` MSG):** `slot: u8`, `data[1..=128]` (`MSG_MAX = 128` bytes in `wp2-core/src/chan.rs`). Reply `0xB0A5` status.
@@ -266,7 +267,7 @@ Watch → phone: `"R1S" 01` its list, `"R1S" 02 id` install that app, `"R1S" 03 
 
 | Phone → watch | |
 | --- | --- |
-| `"R1S" 10 i total flags kb:u16le id\|name\|about` | one app, 32 at most; flags 1 installed, 2 an update, 4 a watch face, 8 a game; total 0: the store is empty |
+| `"R1S" 10 i total flags kb:u16le id\|name\|about` | one app, 32 at most; flags 1 installed, 2 an update, 4 a watch face, 8 a game, bits 4…6 its category (1 productivity, 2 health, 3 faith, 4 tools; 0 none); total 0: the store is empty |
 | `"R1S" 11 1 pct`, `11 2 0`, `11 0 why` | on its way, installed, not installed |
 | `"R1S" 12 why` | no list |
 | `"R1S" 13 part flags text` | about the app, in parts; flags bit 0: the last one, bits 4…7: how many screenshots it has |
@@ -278,6 +279,9 @@ why: 1 no internet, 2 the site, 3 no room on the watch, 4 battery, else the watc
 Watch → phone: `"R1U" 01` is there one, `"R1U" 02` install it. Phone → watch: `"R1U" 10 state value version\|notes`, state 1
 none, 2 there is one, 3 the phone downloads it (value: percent), 4 the phone has it, 5 it installs, 6 it failed (value: why,
 as R1S). The phone compares the site's build with `R1H` 0x12's.
+
+The site gives the image only to a watch that runs this firmware: the phone sends the console line `proof HEX64` (the site's
+question), the watch answers `@OK proof BUILD HEX64` (`boards/wp2/proof.c`, `store/lib/proof.js`), or `@ERR proof: …`.
 
 The image doesn't go through these messages: the watch's stock updater takes it (`OtaProtocol`, `WatchLink.update`), figOS
 is paused meanwhile, and the watch restarts when it has it. When a transfer breaks, figOS stays paused until the watch is
@@ -300,11 +304,13 @@ A cover, an icon, a screenshot, what the camera sees, the face's wallpaper: a JP
 
 | | |
 | --- | --- |
-| watch → phone `"R1J" 01 kind id` | wants that picture. kind: 1 the camera, 2 the cover, 3 a queue item's, 4 a found song's, 5 the wallpaper, 6 a store app's icon, 7 a screenshot; id: which one |
+| watch → phone `"R1J" 01 kind id` | wants that picture. kind: 1 the camera, 2 the cover, 3 a queue item's, 4 a found song's, 5 the wallpaper, 6 a store app's icon, 7 a screenshot, 8 a message's picture or sticker, 9 a chat's face (both: the number section 19's flags give); id: which one |
 | phone → watch `"R1J" 10 kind id seq len:u16le at:u16le bytes` | a part, up to 117 bytes from byte `at` of `len`; `seq` changes with the picture |
 | phone → watch `"R1J" 11 kind id` | it has none |
+| phone → watch `"R1J" 10 05 i …` | frame i (1…12) of a wallpaper that moves, after the still one (id 0) and in order: 240 px a side and 7 KB at most. They play twice, 8 a second, when the face wakes |
+| phone → watch `"R1J" 15 05` | its frames are all there: play them now |
 | phone → watch `"R1J" 14 05` | the wallpaper taken away |
-| watch → phone `"R1J" 13 05 00 ok` | the wallpaper is on (1), or couldn't be read (0) |
+| watch → phone `"R1J" 13 05 i ok` | the wallpaper (i 0) or its frame i is kept (1), or couldn't be read (0) |
 
 ## 17. `R1E`: the calendar
 
@@ -323,3 +329,49 @@ the picker or back in it, `06 i code|provider` what its slot i shows.
 | `"R1B" 12 i n types id\|name` | something a slot can show |
 
 `sys/face.c` (`fig__face_msg`) and the app's `Faces.kt`. `"R1G" 04 text` (section 4) is a question to Gemini in words.
+
+## 19. `R1K`: the phone's notifications and chats
+
+IDK Companion reads the phone's notifications itself and gives them to the watch, so no other app has to run there
+(`PhoneNotes.kt`, `NoteSender.kt`; `core/companion.c`, `sys/notify.c`). A notification, the list of chats and a chat's
+messages are blobs of up to 4,096 bytes, cut into parts that may come in any order. Strings end with a 0 byte.
+
+| Phone → watch | |
+| --- | --- |
+| `"R1K" 10 kind number len:u16le at:u16le bytes` | a part, up to 118 bytes; kind: 1 a notification, 2 the chats, 3 a chat's messages |
+| `"R1K" 11 id:u32le` | that notification was cleared on the phone |
+| `"R1K" 12 why` | the lists can't be had: 1 notification access is off, 2 no such chat |
+
+| Watch → phone | |
+| --- | --- |
+| `"R1K" 20 id:u32le` | it has the notification: until this comes the phone sends it again |
+| `"R1K" 21 app` | the chats, please |
+| `"R1K" 22 id:u32le` | that chat's messages, please |
+| `"R1K" 23 id:u32le …` | these were cleared on the watch |
+
+The blobs: a notification is `flags (1 silent, 2 takes a reply, 4…64 its picture's number, 128 that is a sticker) wall:u32le id:u32le package app title text`; a chat in the
+list `id:u32le wall:u32le unread flags (1 a group, 2…32 its face's number) name last`; the messages `chat:u32le`, then `wall:u32le flags (1 mine, 2…32 its picture's number,
+64 that is a sticker) who text` for each. A number is 1 to 31, 0 none; a watch or a phone that doesn't know these bits leaves
+them alone. The pictures are `R1J` kinds 8 and 9 (`NotePictures.kt`: the last 31 of each).
+
+The chats are those whose messages came as notifications. The phone keeps them in the app's own storage, out of Android's
+backup; the watch's WhatsApp keeps the last it got in its store, and shows them with "Saved" while the phone is away. What WhatsApp
+doesn't put in a notification (older messages, a muted chat's) isn't there. None of this is logged.
+
+## 20. figOS's own optional apps
+
+On the console: `have` answers `@HAVE id on|off` for each and `@OK have`; `have ID on|off` gets or removes one.
+
+## 21. Performance recorder (`perf` / `perf parts`)
+
+Console commands (each reply line <= 128 B over BLE `EVENT`, zero personal data, state kept in PSRAM via `sys/perf_rec.c`):
+
+- `perf start` → `@OK perf 0/0 started` (starts timing rest/list/trans frames, phase sums, input-to-frame latency, stalls > 100 ms, min free RAM, and the 16 worst frames).
+- `perf stop` → `@OK perf 0/M stopped frm=N` (stops capture and builds lines `0..M-1`).
+- `perf I` (`0..M-1`) → `@OK perf 0/M on=… ms=… frm=… stl=… smax=… mem=… btn=…/… tch=…/…`, kind summaries (`k=rest|list|trans`), phase sums (`p=rest|list|trans`), and worst frames (`w=…`).
+- Two lines of these, on a board whose display moves pictures by itself (figOS 0x1002F on the CMF Watch Pro 2): `m=trans|list n=… run=… ms=… gap=… fps=…`, what the display showed since `perf start`: frames, motions, the ms between their frames, the longest gap, the rate. A transition is judged by this line only: during one figOS's own loop (`k=trans`) draws nothing, so its times say nothing of what is seen.
+- Until 0x1002F three of these numbers were wrong: `step` (`stp=`, `s=`) held the whole frame when the step itself took under a millisecond, pictures drawn in a probe were in both `prb` and `pic`, and `stl`/`smax` counted the loop's sleep on a still screen as a stall. Fixed in 0x10030, the lines are the same; compare those fields only between reports of 0x10030 and later.
+- `perf parts [P]` (`0..4`) → `@OK perf parts 0..4/5` reporting SoC, CPU MHz, firmware build/version, Display Engine formats, VG-Lite GPU status (`VG-Lite(present,unused)`), memory/stock/store/NAND totals, battery, sensors bitmask (`fig_has`), and built-in/installed app counts.
+- `perf reset` → `@OK perf 0/0 reset`.
+
+Older firmware answers `@ERR perf: no such command`; IDK Companion 2.8+ loops sequentially over `perf 0..M` and `perf parts 0..4` inside **Settings › Performance** and exports a clean text/JSON file via Android `FileProvider`.

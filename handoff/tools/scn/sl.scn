@@ -1,0 +1,26 @@
+home
+wait 1
+swipe down
+wait 1
+tap 361 172
+wait 1
+frame-ms 40
+down 233 330
+film br 24 1
+move 233 320
+frames 2
+move 233 300
+frames 2
+move 233 270
+frames 2
+move 233 240
+frames 2
+move 233 200
+frames 2
+move 233 170
+frames 2
+move 233 150
+frames 2
+up
+frames 10
+wait 1

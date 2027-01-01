@@ -88,17 +88,16 @@ static inline uint32_t lam_alef(uint32_t next, bool prev_joins)
     }
 }
 
-static inline bool is_ltr_char(uint32_t cp)
+static inline bool is_digit(uint32_t cp) { return (cp >= '0' && cp <= '9') || (cp >= 0x0660u && cp <= 0x0669u); }
+/// A letter that runs left to right: Latin, Greek, Cyrillic (not × or ÷).
+static inline bool is_letter(uint32_t cp)
 {
-    return (cp >= '0' && cp <= '9') ||
-           (cp >= 'A' && cp <= 'Z') ||
-           (cp >= 'a' && cp <= 'z') ||
-           (cp >= 0x0660u && cp <= 0x0669u);
+    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0xC0u && cp <= 0x52Fu && cp != 0xD7u && cp != 0xF7u);
 }
-
+/// What stands inside a number, or right beside it.
 static inline bool is_ltr_cont(uint32_t cp)
 {
-    return is_ltr_char(cp) || cp == ':' || cp == '.' || cp == '-' || cp == '+' || cp == '/' || cp == '%';
+    return cp == ':' || cp == '.' || cp == ',' || cp == '-' || cp == '+' || cp == '/' || cp == '%';
 }
 
 static inline uint32_t mirror_bracket(uint32_t cp)
@@ -149,6 +148,20 @@ bool fig_arabic_has(const char *s, const char *end)
     return false;
 }
 
+bool fig_arabic_rtl(const char *s, const char *end)
+{
+    int more = 0, first = 0;
+    while (s && (end ? s < end : *s != 0)) {
+        uint32_t cp = 0;
+        s = ar_utf8_next(s, end ? end : s + 4, &cp);
+        if (is_digit(cp) || cp == 0x060Cu || cp == 0x061Bu || cp == 0x061Fu) continue;
+        const int way = fig_arabic_cp(cp) ? 1 : is_letter(cp) ? -1 : 0;
+        if (!first) first = way;
+        more += way;
+    }
+    return more ? more > 0 : first > 0;
+}
+
 static void reverse_range(uint32_t *a, int i, int j)
 {
     while (i < j) {
@@ -196,25 +209,51 @@ int fig_arabic_visual_line(const char *s, const char *end, uint32_t *out, int ca
             else if (next_j && f->ini) out[n++] = f->ini;
             else out[n++] = f->iso;
         } else {
-            out[n++] = mirror_bracket(cp);
+            out[n++] = cp;
         }
     }
 
-    // 2. RTL visual reordering: reverse entire line, then re-reverse contiguous LTR runs
-    //    so numbers and Latin words stay naturally left-to-right.
-    if (n > 1) {
-        reverse_range(out, 0, n - 1);
-        int i = 0;
-        while (i < n) {
-            if (is_ltr_char(out[i])) {
-                int j = i;
-                while (j + 1 < n && is_ltr_cont(out[j + 1])) j++;
-                while (j > i && !is_ltr_char(out[j])) j--;
-                if (j > i) reverse_range(out, i, j);
-                i = j + 1;
-            } else {
-                i++;
-            }
+    // 2. Where each stands (the Unicode algorithm's order, for one line, without its embeddings): a line goes the way its
+    //    most of its letters do (it is one of a paragraph's: its first word says little); words keep together with the spaces between them; a number runs left to right wherever it is.
+    enum { NEUTRAL, LEFT, RIGHT, NUMBER };
+    uint8_t d[256];
+    int more = 0, first = 0;
+    for (int i = n - 1; i >= 0; i--) {
+        const uint32_t cp = out[i];
+        d[i] = is_digit(cp) ? NUMBER : fig_arabic_cp(cp) && cp != 0x060Cu && cp != 0x061Bu && cp != 0x061Fu ? RIGHT : is_letter(cp) ? LEFT : NEUTRAL;
+        if (d[i] == LEFT || d[i] == RIGHT) { first = d[i]; more += d[i] == RIGHT ? 1 : -1; }
+    }
+    const bool rtl = more ? more > 0 : first != LEFT;
+    for (int i = 0, was = rtl ? RIGHT : LEFT; i < n; i++) {
+        // ("12:30", "1,500", "+20", "50%": of the number)
+        if (d[i] == NEUTRAL && is_ltr_cont(out[i])) {
+            const bool after = i + 1 < n && d[i + 1] == NUMBER, before = i > 0 && is_digit(out[i - 1]);
+            if (before && after) d[i] = d[i - 1];
+            else if ((after && (out[i] == '+' || out[i] == '-')) || (before && out[i] == '%')) d[i] = NUMBER;
+        }
+        if (d[i] == NUMBER && was == LEFT) d[i] = LEFT;       // (one among Latin words is a word of theirs)
+        if (d[i] == LEFT || d[i] == RIGHT) was = d[i];
+    }
+    for (int i = 0; i < n; i++) {
+        if (d[i] != NEUTRAL) continue;
+        int j = i;
+        while (j < n && d[j] == NEUTRAL) j++;
+        const int base = rtl ? RIGHT : LEFT, l = i ? (d[i - 1] == LEFT ? LEFT : RIGHT) : base, r = j < n ? (d[j] == LEFT ? LEFT : RIGHT) : base;
+        for (; i < j; i++) d[i] = (uint8_t)(l == r ? l : base);
+        i--;
+    }
+    for (int i = 0; i < n; i++) {
+        if (d[i] == RIGHT) out[i] = mirror_bracket(out[i]);
+        d[i] = d[i] == RIGHT ? 1 : d[i] == NUMBER ? 2 : rtl ? 2 : 0;
+    }
+    for (int lv = 2; lv >= 1; lv--) {
+        for (int i = 0; i < n; i++) {
+            if (d[i] < lv) continue;
+            int j = i;
+            while (j + 1 < n && d[j + 1] >= lv) j++;
+            reverse_range(out, i, j);
+            if (lv == 2) for (int k = i; k <= j; k++) d[k] = 2;
+            i = j;
         }
     }
     return n;

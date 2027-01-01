@@ -196,9 +196,9 @@ static const char *trouble(void)
 {
     cp_err_t e = CP_OK;
     cp_state_t s = cp_events(&e, NULL, NULL);
-    if (s == CP_FAILED && e == CP_ERR_PERMISSION) return "Allow Calendar in IDK Companion on the phone";
+    if (s == CP_FAILED && e == CP_ERR_PERMISSION) return "Allow Calendar in VeloOS on the phone";
     if (K && K->n) return "Nothing more planned";
-    if (!cp_on() || (s == CP_FAILED && e == CP_ERR_OFFLINE)) return "Open IDK Companion on the phone";
+    if (!cp_on() || (s == CP_FAILED && e == CP_ERR_OFFLINE)) return "Open VeloOS on the phone";
     if (s == CP_WORKING || s == CP_SENDING) return "Asking the phone";
     return s == CP_FAILED ? "The phone didn't answer" : "Nothing planned";
 }
@@ -433,5 +433,5 @@ static void draw_icon(const fig_xf_t *f, float a, float cx, float cy, float d)
     fig_circ_text(&FIG_TYPE_NUMERAL_DISPLAY, s, f, cx, cy + 0.16f * r, r * 0.62f / 96, th->primary, a);
 }
 
-const fig_app_t CALENDAR_APP = { .id = "calendar", .name = "Calendar", .icon = FIG_ICON_SCHEDULE, .draw_icon = draw_icon, .seed = 0xFFB0CF,
+const fig_app_t CALENDAR_APP = { .id = "calendar", .name = "Calendar", .icon = FIG_ICON_SCHEDULE, .draw_icon = draw_icon, .seed = 0xFFB0CF, .optional = true,
                                  .on_start = on_start, .on_open = on_open, .on_frame = on_frame, .tile = &TILE, .complications = COMPS };

@@ -1,0 +1,60 @@
+# a row that changes on a still screen: the picture it moves as is the new one (Battery's percent), also with a finger
+# resting on it; then with no memory
+wait 1
+battery 82
+swipe down
+wait 1.2
+tap 233 271
+wait 1.2
+expect screen settings
+drag 233 380 233 120 0.25
+wait 2.5
+battery 41
+frames 3
+down 233 300
+frames 1
+move 233 270
+frames 2
+move 233 240
+frames 2
+shot quick
+up
+wait 2.5
+expect screen settings
+battery 63
+wait 1.5
+down 233 300
+frames 1
+move 233 330
+frames 2
+move 233 350
+frames 2
+shot rested
+up
+wait 2.5
+expect screen settings
+down 233 300
+frames 8
+battery 17
+frames 8
+move 233 270
+frames 2
+move 233 240
+frames 2
+shot held
+up
+wait 2
+expect screen settings
+battery 55
+frames 2
+knob -3 0.3
+shot crown
+wait 1
+alloc fail psram 60
+drag 233 380 233 200 0.3
+drag 233 200 233 300 0.3
+shot short
+wait 2
+shot after
+home
+wait 1

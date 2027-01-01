@@ -46,6 +46,7 @@ static bool scratch(void)
     if (!S && (S = EXT_CALLOC(sizeof *S)) != NULL) S->lastD = -1;
     return S != NULL;
 }
+void fig__app_icon_init(void) { scratch(); }
 
 // Each mask row's first and last non-zero column, worked out once per mask (PSRAM on the board), so a row's sampling
 // skips the transparent ends (most of a glyph's box): ext[2·y], ext[2·y + 1]; an empty row has first > last.
@@ -218,6 +219,18 @@ static void picture_draw(const fig_icon_masks_t *m, float bx, float by, float s,
     }
 }
 
+// The launcher's grid while it scrolls: the nearest pixel in place of four weighed, in colours the panel has (gfx__dither
+// then leaves them as they are). A frame on the glass for 30 ms, its icons on the move: only the still one is looked at.
+// 1: it moves slowly: the kept pictures (below), weighed as ever; 2: the quick way for all
+static bool fast, slow;
+void fig__app_icon_fast(int how) { fast = how == 2; slow = how == 1; }
+static uint32_t level_rgb(uint32_t c)            // each channel's nearest of the panel's 32
+{
+    uint32_t h = 0;
+    for (int s = 0; s < 24; s += 8) { uint32_t v = c >> s & 255; v = (v * 31 + 127) / 255; h |= (v << 3 | v >> 2) << s; }
+    return h;
+}
+
 static uint32_t dim_rgb(uint32_t c, int D)
 {
     return ((((c >> 16) & 255) * D >> 8) << 16) | ((((c >> 8) & 255) * D >> 8) << 8) | ((c & 255) * D >> 8);
@@ -248,9 +261,11 @@ static void colour_draw(const fig_app_icon_t *ic, const fig_icon_image_t *im, fl
     const int np = ic->npal > 256 ? 256 : ic->npal;
     // always a copy (the hot loop reads it four times a pixel; 1 KB that stays in the data cache), dimmed here once per
     // draw, not per pixel
-    if (S->last != pal || S->lastD != D) {
+    const int DF = fast ? D + 1000 : D;
+    if (S->last != pal || S->lastD != DF) {
         for (int i = 0; i < np; i++) dp[i] = D < 256 ? dim_rgb(pal[i], D) : pal[i];
-        S->last = pal; S->lastD = D;
+        if (fast) for (int i = 0; i < np; i++) dp[i] = level_rgb(dp[i]);
+        S->last = pal; S->lastD = DF;
     }
     pal = dp;
     const uint32_t disc = pal[0];
@@ -278,6 +293,16 @@ static void colour_draw(const fig_app_icon_t *ic, const fig_icon_image_t *im, fl
         if (i0 < c0 - p0) i0 = c0 - p0;
         if (i1 > c1 - p0) i1 = c1 - p0;
         uint8_t *px = fb + (q * FIG_W + p0 + i0) * 3;
+        if (fast && A >= 256) {
+            const uint8_t *r = wy < 128 ? r0 : r1;
+            for (int i = i0; i <= i1; i++, px += 3) {
+                const unsigned k = r[Cp->sx[i] + (Cp->wx[i] >> 7)];
+                if (!k) continue;
+                const uint32_t c = pal[k];
+                px[0] = (uint8_t)(c >> 16); px[1] = (uint8_t)(c >> 8); px[2] = (uint8_t)c;
+            }
+            continue;
+        }
         const uint32_t iy = 256 - wy;
         for (int i = i0; i <= i1; i++, px += 3) {
             const int sx = Cp->sx[i];
@@ -319,13 +344,13 @@ static void flat_draw(const fig_xf_t *f, float a, const fig_app_icon_t *ic, floa
     const float X = FIG_X(f, cx), Y = FIG_Y(f, cy), s = d * f->k;
     if (s < 1) return;
     const int D = (int)(fminf(fmaxf(dim, 0), 1) * 256 + 0.5f), A = (int)(fminf(a, 1) * 256 + 0.5f);
-    fig_color_t disc = fig_hex(dim_rgb(ic->disc, D));
+    fig_color_t disc = fig_hex(fast ? level_rgb(dim_rgb(ic->disc, D)) : dim_rgb(ic->disc, D));
     fig_gfx_fill_circle(X, Y, s / 2, disc, a);
     {   // the frame's hash for the masks (the disc hashes itself)
         uintptr_t p = (uintptr_t)ic;
-        const float v[7] = { (float)(p & 0xFFFFFF), (float)(p >> 24), X, Y, s, (float)A, (float)D };
+        const float v[8] = { (float)(p & 0xFFFFFF), (float)(p >> 24), X, Y, s, (float)A, (float)D, fast };
         gfx_op(gfx_px(X - s / 2), gfx_px(Y - s / 2), gfx_px(X + s / 2), gfx_px(Y + s / 2));
-        gfx_hash_f(141, v, 7);
+        gfx_hash_f(141, v, 8);
         if (gfx_op_skip()) return;
     }
 #if GFX_SCALED
@@ -429,14 +454,102 @@ bool fig_app_icon_art(const fig_xf_t *f, float a, const fig_app_icon_t *ic, floa
     return true;
 }
 
+// ----- icons an app draws itself, kept as pictures while the launcher is open -----
+// Shapes and glyphs drawn again for every frame of a scroll were four fifths of its time. An icon that has just been drawn
+// whole is read back from the frame, in colours the panel has, and a scroll draws that; at rest it is drawn as before.
+#define KEPT 48
+#define KEEP_MAX 124
+typedef struct { const fig_app_t *app; fig_app_icon_t ic; uint32_t pal[256]; uint8_t px[]; } kept_t;
+static kept_t **keep;                    // [KEPT], PSRAM; NULL: none
+static bool keeping;                     // (the launcher's grid at rest or on the move: what it draws may be read back)
+void fig__app_icon_keep(bool on) { keeping = on; }
+/// The launcher is gone: its pictures' memory goes back.
+void fig__app_icon_drop(void)
+{
+    if (!keep) return;
+    for (int i = 0; i < KEPT; i++) if (keep[i]) { fig__app_icon_forget(&keep[i]->ic); EXT_FREE(keep[i]); }
+    EXT_FREE(keep);
+    keep = NULL;
+    if (S) { S->last = NULL; S->lastD = -1; }
+}
+static kept_t **kept_at(const fig_app_t *app)          // its slot, or a free one
+{
+    if (!keep) return NULL;
+    for (int i = 0; i < KEPT; i++) if (!keep[i] || keep[i]->app == app) return &keep[i];
+    return NULL;
+}
+static void keep_drawn(const fig_xf_t *f, const fig_app_t *app, float cx, float cy, float d)
+{
+    if (!keeping || f->k < 0.999f) return;
+    // (a pixel round it, as gen-app-icons.py leaves: what samples at its rim fades out)
+    const int s = (int)ceilf(gfx_px(d)) + 2, x0 = (int)floorf(gfx_px(FIG_X(f, cx)) - s / 2.0f + 0.5f), y0 = (int)floorf(gfx_px(FIG_Y(f, cy)) - s / 2.0f + 0.5f);
+    int cy0, cy1, a = x0, b = y0, c = x0 + s, e = y0 + s;
+    gfx__cov_clip_px(&cy0, &cy1);
+    frame_clip(&a, &b, &c, &e);
+    if (s > KEEP_MAX || d < 80 || x0 < 0 || y0 < cy0 || x0 + s >= FIG_W || y0 + s >= cy1 || a != x0 || b != y0 || c != x0 + s || e != y0 + s) return;
+    // (all of it inside the glass: past it nothing was drawn)
+    const float R = FIG_W / 2.0f, far = hypotf(x0 + s / 2.0f - R, y0 + s / 2.0f - R) + s / 2.0f;
+    if (far > R + 1) return;
+    if (!keep && !(keep = EXT_CALLOC(KEPT * sizeof *keep))) return;
+    kept_t **at = kept_at(app), *k;
+    if (!at || *at || !(k = EXT_CALLOC(sizeof *k + (size_t)(s * s)))) return;
+    int n = 1, last = 0;                                  // colour 0: nothing there
+    uint32_t was = 0;
+    const uint8_t *fb = gfx_rgb();
+    for (int y = 0; y < s; y++) {
+        const uint8_t *p = fb + ((y0 + y) * FIG_W + x0) * 3;
+        const float dy = y + 0.5f - s / 2.0f;
+        for (int x = 0; x < s; x++, p += 3) {
+            const float dx = x + 0.5f - s / 2.0f;
+            uint32_t v = (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+            if (!v || dx * dx + dy * dy > (d / 2 + 1) * (d / 2 + 1)) continue;
+            if (v != was) {
+                was = v;
+                const uint32_t l = level_rgb(v);
+                int best = 0, bd = 1 << 20;
+                for (int i = 1; i < n && bd; i++) {
+                    const int r = (int)(k->pal[i] >> 16 & 255) - (int)(l >> 16 & 255), g = (int)(k->pal[i] >> 8 & 255) - (int)(l >> 8 & 255),
+                              q = (int)(k->pal[i] & 255) - (int)(l & 255), dd = r * r + g * g + q * q;
+                    if (dd < bd) { bd = dd; best = i; }
+                }
+                if (bd && n < 64) { k->pal[n] = l; best = n++; }       // (more than 63: the nearest it has)
+                last = best;
+            }
+            k->px[y * s + x] = (uint8_t)last;
+        }
+    }
+    k->app = app;
+    k->ic.pal = k->pal; k->ic.npal = (uint16_t)n; k->ic.nc = 1;
+    k->ic.img[0].d = (uint8_t)s;
+    k->ic.img[0].m.px = k->px; k->ic.img[0].m.w = k->ic.img[0].m.h = (uint8_t)s;
+    *at = k;
+}
+static bool kept_draw(const fig_xf_t *f, const fig_app_t *app, float cx, float cy, float d, float dim)
+{
+    kept_t **at = fast || slow ? kept_at(app) : NULL;
+    if (!at || !*at) return false;
+    const fig_app_icon_t *ic = &(*at)->ic;
+    const float X = FIG_X(f, cx), Y = FIG_Y(f, cy), s = d * f->k * ic->img[0].d / (float)(ic->img[0].d - 2);
+    const int D = (int)(fminf(fmaxf(dim, 0), 1) * 256 + 0.5f);
+    const uintptr_t p = (uintptr_t)ic;
+    const float v[7] = { (float)(p & 0xFFFFFF), (float)(p >> 24), X, Y, s, (float)D, fast };
+    gfx_op(gfx_px(X - s / 2), gfx_px(Y - s / 2), gfx_px(X + s / 2), gfx_px(Y + s / 2));
+    gfx_hash_f(145, v, 7);
+    if (gfx_op_skip()) return true;
+    colour_draw(ic, &ic->img[0], gfx_px(X - s / 2), gfx_px(Y - s / 2), gfx_px(s), D, 256);
+    return true;
+}
+
 void fig_app_icon_dim(const fig_xf_t *f, float a, const fig_app_t *app, float cx, float cy, float d, float dim)
 {
     if (app && app->icon_image && fig_app_icon_art(f, a, app->icon_image, cx, cy, d, dim)) return;
+    if (app && a >= 0.999f && kept_draw(f, app, cx, cy, d, dim)) return;
     const fig_theme_t *th = fig_theme();
     fig_color_t bg = th->primary, on = th->onPrimary;
     bg = fig_rgb(bg.r * dim, bg.g * dim, bg.b * dim); on = fig_rgb(on.r * dim, on.g * dim, on.b * dim);
     if (app && app->draw_icon) {
         app->draw_icon(f, a, cx, cy, d);
+        if (keeping && !gfx_op_skip()) keep_drawn(f, app, cx, cy, d);
         if (dim < 0.996f) {
             float r = d / 2, k = f->k;
             gfx_scale_rect((int)gfx_px(FIG_X(f, cx) - r * k) - 1, (int)gfx_px(FIG_Y(f, cy) - r * k) - 1, (int)gfx_px(FIG_X(f, cx) + r * k) + 2,
@@ -446,6 +559,7 @@ void fig_app_icon_dim(const fig_xf_t *f, float a, const fig_app_t *app, float cx
     }
     fig_circle(f, cx, cy, d / 2, bg, a);
     fig_icon(f, app ? app->icon : FIG_ICON_INFO, cx, cy, d * 0.6f, on, a);
+    if (app && keeping && dim >= 0.996f && !gfx_op_skip()) keep_drawn(f, app, cx, cy, d);
 }
 
 void fig_app_icon(const fig_xf_t *f, float a, const fig_app_t *app, float cx, float cy, float d) { fig_app_icon_dim(f, a, app, cx, cy, d, 1); }

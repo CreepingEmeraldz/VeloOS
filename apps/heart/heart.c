@@ -38,6 +38,7 @@ static void step(float dt)
     if (allowed()) fig_health_today(&HEART_APP, &day);                      // (the OS reads the records every 5 s)
     if (P && allowed()) {
         if (fig_now() - builtAt >= 5) build(false);
+        P->L.live = measuring();                              // (the indicator goes where row 0 is)
         fig_list_step(&P->L, dt);
     }
 }
@@ -128,7 +129,7 @@ static void build(bool top)
         if (rest[i]) { sum += rest[i]; rests++; }
     }
     if (most) snprintf(cap, sizeof cap, "%d\u2013%d bpm", least, most);
-    else snprintf(cap, sizeof cap, "Fills as you wear it");
+    else snprintf(cap, sizeof cap, "No data yet");
     fig__hp_week(P, "Last 7 days", cap, lo, hi, most ? least - 5 : 0, most ? most + 5 : 100, 0, FIG_HP_VIVID);
     if (rests) {
         snprintf(cap, sizeof cap, "%d bpm average", sum / rests);

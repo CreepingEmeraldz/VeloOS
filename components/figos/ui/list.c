@@ -48,10 +48,11 @@ static bool footer_hit(fig_list_t *L, float x, float y) { return L->footer.on &&
 
 void fig_list_reset(fig_list_t *L, float pad_top, float pad_bottom, bool atEnd)
 {
+    gfx_sprites_drop();                            // (its rows' pictures)
     if (L->footer.on) pad_bottom += FOOT_ROOM;
     if (L->n > FIG_LIST_MAX) { ESP_LOGE("list", "%d items: a list holds %d, the rest are left out", L->n, FIG_LIST_MAX); L->n = FIG_LIST_MAX; }
     if (L->n < 0) L->n = 0;
-    sl_init(&L->sl, L->n, height_of, L, 414, 8, pad_top, pad_bottom);
+    sl_init(&L->sl, L->n, height_of, L, 414, L->gap > 0 ? L->gap : 8, pad_top, pad_bottom);
     if (L->view_bottom > 0) L->sl.H = L->view_bottom;
     L->sl.pad_end = pad_bottom <= 0 || L->view_bottom > 0;   // (pad 0: the caller's last row is its own spacer)
     sl_scroll_by(&L->sl, 0);
@@ -106,6 +107,7 @@ void fig_list_step(fig_list_t *L, float dt)
     L->idle = moving ? 0 : L->idle + dt;
     fig_spring_to(&L->indA, L->idle < 2 ? 1 : 0);
     fig_spring_step(&L->indA, dt);
+    { extern void fig__list_moves(bool on); fig__list_moves(moving); }
     if (L->view_bottom <= 0) fig_nav_scroll_away(fig_list_first_offset(L));   // TimeText scrolls away with the first item (nav.h)
     if (L->footer.on) {                            // the footer follows the end while it moves, eases in after
         float t = footer_target(L);
@@ -123,7 +125,8 @@ float fig_list_first_offset(fig_list_t *L)
     return NAN;
 }
 
-#ifdef HOST
+#if defined(HOST) && !defined(FIG_FRAME_HZ)   // (the simulator: the watch is built with HOST too)
+#define END_REPORT
 #include <stdlib.h>
 /// The semantics tree's list end (tools/host): the list scrolled to its end on a copy, its last row's scale and box, and
 /// whether a tap on the row's middle hits it there (not the footer)
@@ -150,9 +153,174 @@ static void end_report(fig_list_t *L, const fig_xf_t *f, float a)
 }
 #endif
 
-void fig_list_draw(fig_list_t *L, const fig_xf_t *f, float a)
+// A moving list's rows as pictures (gfx.h gfx_sprite), as the watch's own firmware moves its lists: a row's look doesn't
+// change on the way but for its size and its fade. At rest they are drawn as ever.
+// ponytail: what a row shows stands still while the list moves (a running time in it, a spinner): a picture that keeps up
+// would need the row's hash a frame
+typedef struct { fig_list_t *L; int i, m; bool down; int top; } row_t;   // m: px beside it, for a header's title wider than its row; down: pressed; top: a tall one's piece starts there
+// A tall row (a page's words, a card) is pictures one under the other: one of it all was a block the watch has no room for, and a row
+// taller than the glass had none and was drawn whole in every frame
+#define PIECE 128
+#define TALL 160
+static int pieces(const fig_list_t *L, int i) { const int h = (int)L->h[i]; return h <= TALL ? 1 : (h - (TALL - PIECE)) / PIECE + 1; }
+static int piece_h(const fig_list_t *L, int i, int p) { return p < pieces(L, i) - 1 ? PIECE : (int)L->h[i] - p * PIECE; }
+static uint32_t piece_id(int i, int p, bool down) { return (uint32_t)i << 1 | down | (uint32_t)p << 8; }
+static void row_draw(void *ctx, int x, int y)
+{
+    const row_t *r = ctx; fig_list_t *L = r->L;
+    const fig_xf_t f = { 1, x + r->m, y - r->top };
+#ifdef FIG_FRAME_HZ
+    extern bool fig__fast_scroll;
+    extern void fig__app_icon_fast(int how);
+    if (fig__fast_scroll) fig__app_icon_fast(0);   // (once for the whole motion: drawn well)
+#endif
+    fig__in_list = true;                           // (rows scroll through the bottom band: not the pill check's)
+    L->draw(L, r->i, &f, 1, L->w[r->i], L->h[r->i], fminf(L->r0[r->i], L->h[r->i] / 2.0f), r->down);
+    fig__in_list = false;
+#ifdef FIG_FRAME_HZ
+    if (fig__fast_scroll) fig__app_icon_fast(2);
+#endif
+}
+/// Where row i is on the screen now (false: nowhere): the launcher's focus ring.
+bool fig__list_row(fig_list_t *L, int i, float box[4])
 {
     sl_layout(&L->sl);
+    for (int k = 0; k < L->sl.nvis; k++) if (L->sl.vis[k].index == i) { const geo_t g = geo(L, &L->sl.vis[k]); box[0] = g.x; box[1] = g.y; box[2] = g.w; box[3] = g.h; return true; }
+    return false;
+}
+static row_t row_of(fig_list_t *L, int i, bool down) { return (row_t){ L, i, L->r0[i] > 0 || L->w[i] > FIG_ROW_W ? 0 : (int)(FIG_ROW_W - L->w[i]) / 2, down, 0 }; }
+/// The pictures a motion needs next, a step at a time: under a resting finger the rows in sight (so the first frames of a
+/// scroll have none to draw) and on a still screen, in a motion the row about to come in. Drawn as it came in, each row cost the list a frame.
+static bool live(const fig_list_t *L, int i) { return L->live >> i & 1; }
+static bool ahead_piece(fig_list_t *L, int i, int p)
+{
+    if (i < 0 || i >= L->n || p < 0 || p >= pieces(L, i) || live(L, i)) return false;
+    row_t r = row_of(L, i, false);
+    r.top = p * PIECE;
+    return gfx_sprite_ahead(L, piece_id(i, p, false), (int)L->w[i] + 2 * r.m, piece_h(L, i, p), row_draw, &r);
+}
+/// The n pieces that come in next, the way the list goes: what is out of sight of its last row, then of the rows after that.
+static bool ahead_next(fig_list_t *L, int way, int n)
+{
+    const sl_frame_t *e = &L->sl.vis[way > 0 ? L->sl.nvis - 1 : 0];
+    const geo_t g = geo(L, e);
+    int i = e->index, p = way > 0 ? (int)floorf((FIG_REF_H - g.y) / g.s / PIECE) + 1 : (int)floorf(-g.y / g.s / PIECE) - 1;
+    const int last = pieces(L, i) - 1;
+    if (way < 0 && p > last) p = last;
+    for (; n > 0; n--, p += way) {
+        if (p < 0 || p >= pieces(L, i)) {
+            i += way;
+            if (i < 0 || i >= L->n) return false;
+            p = way > 0 ? 0 : pieces(L, i) - 1;
+        }
+        if (ahead_piece(L, i, p)) return true;
+    }
+    return false;
+}
+static void ahead(fig_list_t *L)
+{
+    static const fig_list_t *of;
+    static float was;
+    static int way;                                  // +1: down the list
+    const int n = L->sl.nvis;
+    if (n <= 0 || !gfx_ahead_ok()) return;
+    const float at = L->sl.vis[0].index * 1e4f - L->sl.vis[0].y;
+    if (of != L) { of = L; way = 1; } else if (at != was) way = at > was ? 1 : -1;
+    was = at;
+    if (!gfx_probing()) {
+        while (gfx_ahead_ok() && ahead_next(L, way, 2)) {}
+        return;
+    }
+    int left = 6;                                    // (at most: gfx_sprite_ahead stops when the round has had enough)
+    for (int k = 0; k < n && left; k++) {
+        const geo_t g = geo(L, &L->sl.vis[k]);
+        const int i = L->sl.vis[k].index;
+        for (int p = 0; p < pieces(L, i) && left; p++)
+            if (g.y + p * PIECE * g.s < FIG_REF_H && g.y + (p * PIECE + piece_h(L, i, p)) * g.s > 0) while (left && ahead_piece(L, i, p)) left--;
+    }
+    for (int k = 0; k < 2 && left; k++) while (left && ahead_next(L, k ? -way : way, 1)) left--;
+}
+
+/// The scroll indicator in a moving frame, where it really is in each: fig_scroll_indicator's three arcs of round ends, from a table of how far
+/// along the rim and from its middle line each pixel lies (as three arcs they were 2 ms of a frame). Elsewhere those arcs themselves.
+#define IND_X 444                                  // its box at rest: from here to the glass's edge, this high about the middle
+#define IND_Y 168
+#define IND_H 130
+#define IND_W (FIG_REF_W - IND_X)
+#define IND_R (FIG_REF_C - 10)
+typedef struct { int16_t s; int8_t t; uint8_t in; } ind_px_t;      // 1/16 px along, 1/8 px out; inside an arc: how much of it is covered
+static ind_px_t *ind_px;                           // [IND_H][IND_W], PSRAM
+static bool ind_table(void)
+{
+    if (ind_px) return true;
+    if (!(ind_px = heap_caps_malloc(IND_H * IND_W * sizeof *ind_px, MALLOC_CAP_SPIRAM))) return false;
+    for (int y = 0; y < IND_H; y++) for (int x = 0; x < IND_W; x++) {
+        const float dx = IND_X + x + 0.5f - FIG_REF_C, dy = IND_Y + y + 0.5f - FIG_REF_C;
+        float t = sqrtf(dx * dx + dy * dy) - IND_R, c = 6.5f - fabsf(t);
+        t = t > 15 ? 15 : t < -15 ? -15 : t;
+        ind_px[y * IND_W + x] = (ind_px_t){ (int16_t)lroundf(atan2f(dy, dx) * IND_R * 16), (int8_t)lroundf(t * 8), (uint8_t)(255 * clamp01(c)) };
+    }
+    return true;
+}
+static void ind_arc(float s0, float s1, fig_color_t c, int alpha)  // from s0 to s1 px along, round ends past them
+{
+    const uint32_t rgb = (uint32_t)(c.r * 255 + 0.5f) << 16 | (uint32_t)(c.g * 255 + 0.5f) << 8 | (uint32_t)(c.b * 255 + 0.5f);
+    const int a = (int)(s0 * 16), b = (int)(s1 * 16);
+    int y0 = (int)(FIG_REF_C + s0) - 8 - IND_Y, y1 = (int)(FIG_REF_C + s1) + 9 - IND_Y;      // (along the rim is down, near 3 o'clock)
+    if (y0 < 0) y0 = 0;
+    if (y1 > IND_H) y1 = IND_H;
+    for (int y = y0; y < y1; y++) {
+        const ind_px_t *p = ind_px + y * IND_W;
+        uint8_t cov[IND_W];
+        int x0 = IND_W, x1 = 0;
+        for (int x = 0; x < IND_W; x++) {
+            const int over = p[x].s < a ? a - p[x].s : p[x].s > b ? p[x].s - b : 0;
+            int v = over >= 7 * 16 ? 0 : p[x].in;
+            if (v && over) { const float ds = over / 16.0f, t = p[x].t / 8.0f; v = (int)(255 * clamp01(6.5f - sqrtf(ds * ds + t * t))); }
+            cov[x] = (uint8_t)v;
+            if (v) { if (x < x0) x0 = x; x1 = x + 1; }
+        }
+        if (x0 < x1) gfx_cov_row(IND_X + x0, IND_Y + y, cov + x0, x1 - x0, rgb, alpha);
+    }
+}
+void fig__ind_draw(const fig_xf_t *f, float a, float pos, float size)
+{
+    if (a <= 0.004f) return;
+    if (GFX_SCALED || !gfx_live_now() || f->k != 1 || f->tx || f->ty || !ind_table()) { fig_scroll_indicator(f, a, pos, size); return; }
+    const float v[3] = { a, pos, size };
+    gfx_op(IND_X, IND_Y, FIG_REF_W, IND_Y + IND_H); gfx_hash_f(202, v, 3);
+    if (gfx_op_skip()) return;
+    const fig_theme_t *th = fig_theme();
+    const float half = 50, gap = 18, len = 100 * size, s0 = -half + (100 - len) * pos, s1 = s0 + len;
+    const int al = (int)(a * 256 + 0.5f);
+    if (s0 - gap > -half) ind_arc(-half, s0 - gap, th->track, al);
+    if (s1 + gap < half) ind_arc(s1 + gap, half, th->track, al);
+    ind_arc(s0, s1, th->timeText, al);
+    gfx_touch(IND_X, IND_Y, FIG_REF_W, IND_Y + IND_H);
+}
+
+void fig_list_draw(fig_list_t *L, const fig_xf_t *f, float a)
+{
+    // (its rows' pictures are opaque: on black, or on a blind's colour, which says so; not on an app's drawing. One list at a
+    // time has them: not one under a blind)
+    const bool blank = gfx_sprites_backed() || (gfx_blank() && !fig_menu_up());
+    sl_layout(&L->sl);
+    if (blank && a >= 1 && gfx_probing()) ahead(L);   // (before the rows: one that remembers where it was drawn ends with its place)
+    const bool first = blank && !gfx_probing() && gfx_live_now() && gfx_blank();
+    if (first) {                                       // (the late ones first, then the next ones' share, while the frame is black)
+        for (int k = 0; k < L->sl.nvis; k++) {
+            const int i = L->sl.vis[k].index;
+            const geo_t g = geo(L, &L->sl.vis[k]);
+            if (live(L, i) || (L->clip_top > 0 && g.y + g.h < L->clip_top) || (L->clip_bottom > 0 && g.y > L->clip_bottom)) continue;
+            row_t r = row_of(L, i, L->pressed == i);
+            for (int p = 0; p < pieces(L, i); p++) {
+                r.top = p * PIECE;
+                if (g.y + r.top * g.s >= FIG_REF_H || g.y + (r.top + piece_h(L, i, p)) * g.s <= 0) continue;
+                gfx_sprite_ready(L, piece_id(i, p, r.down), (int)L->w[i] + 2 * r.m, piece_h(L, i, p), row_draw, &r);
+            }
+        }
+        if (a >= 1 && !gfx_sprites_apart()) ahead(L);
+    }
     // clip_top: the rows are cut (hard, no fade) above it, through f (a sheet's top band)
     // clip_bottom: below it (a layer's own edge)
     int cy0 = 0, cy1 = FIG_REF_H;
@@ -166,10 +334,22 @@ void fig_list_draw(fig_list_t *L, const fig_xf_t *f, float a)
         if (cb > cy1) cb = cy1;
         gfx_cov_clip(ct, cb);
     }
+#ifdef FIG_FRAME_HZ
+    extern bool fig__fast_scroll;
+    extern void fig__app_icon_fast(int how);
+    if (fig__fast_scroll) fig__app_icon_fast(2);
+#endif
     for (int k = 0; k < L->sl.nvis; k++) {
         geo_t g = geo(L, &L->sl.vis[k]);
         if (L->clip_top > 0 && g.y + g.h < L->clip_top) continue;
         if (L->clip_bottom > 0 && g.y > L->clip_bottom) continue;
+        if (L->place) {
+            float mx = 0, mk = 1, ma = 1;
+            L->place(L, L->sl.vis[k].index, &mx, &mk, &ma);
+            if (ma <= 0.01f || g.h <= 0 || g.x + mx >= FIG_REF_W || g.x + g.w + mx <= 0) continue;
+            g.x += g.w * (1 - mk) / 2 + mx; g.y += g.h * (1 - mk) / 2;
+            g.w *= mk; g.h *= mk; g.s *= mk; g.r *= mk; g.a *= ma;
+        }
         if (clip) shape_clip(0, ct, FIG_REF_W, cb);    // (each item: one that clips itself, an avatar, resets it)
         // the item's own coordinates: (0, 0) at its top-left, scaled by g.s
         fig_xf_t ci = { f->k * g.s, 0, 0 };
@@ -179,20 +359,55 @@ void fig_list_draw(fig_list_t *L, const fig_xf_t *f, float a)
         FIG_SEM({ char nm[24]; snprintf(nm, sizeof nm, "row %d", i);
                   if (a * g.a > 0.5f) host_sem_target(nm, FIG_X(f, g.x), FIG_Y(f, g.y), FIG_X(f, g.x + g.w), FIG_Y(f, g.y + g.h));
                   host_sem_box_push(nm, FIG_X(f, g.x), FIG_Y(f, g.y), FIG_X(f, g.x + g.w), FIG_Y(f, g.y + g.h)); });
+        row_t r = row_of(L, i, L->pressed == i);
+        const float px = FIG_X(f, g.x - r.m * g.s), pw = (g.w + 2 * r.m * g.s) * f->k;
+        const int np = pieces(L, i);
+        if (blank && !live(L, i) && np == 1 && gfx_sprite(L, piece_id(i, 0, r.down), (int)L->w[i] + 2 * r.m, (int)L->h[i], row_draw, &r, px, FIG_Y(f, g.y), pw, g.h * f->k, ct, cb, a * g.a)) { FIG_SEM(host_sem_box_pop()); continue; }
+        if (blank && !live(L, i) && np > 1 && gfx_live_now()) {      // (its pieces end on whole rows, so they meet)
+            int c0 = ct > 0 ? ct : 0, c1 = cb < FIG_REF_H ? cb : FIG_REF_H;
+            bool some = false;
+            for (int p = 0; p < np; p++) {
+                r.top = p * PIECE;
+                const int ph = piece_h(L, i, p), y0 = (int)lroundf(FIG_Y(f, g.y + r.top * g.s)), y1 = (int)lroundf(FIG_Y(f, g.y + (r.top + ph) * g.s));
+                if (y0 >= c1 || y1 <= c0) continue;
+                if (gfx_sprite(L, piece_id(i, p, r.down), (int)L->w[i] + 2 * r.m, ph, row_draw, &r, px, y0, pw, y1 - y0, ct, cb, a * g.a)) { some = true; continue; }
+                if (!some && p == 0 && y1 >= c1) break;              // (all that shows of it)
+                int was0, was1;                                      // no room for this one: the row, seen here alone
+                gfx_cov_clip_get(&was0, &was1);
+                const int s0 = y0 > c0 ? y0 : c0, s1 = y1 < c1 ? y1 : c1;
+                gfx_cov_clip(s0, s1); shape_clip(0, s0, FIG_REF_W, s1);
+                fig__in_list = true;
+                L->draw(L, i, &ci, a * g.a, L->w[i], L->h[i], g.s > 0 ? g.r / g.s : 0, r.down);
+                fig__in_list = false;
+                gfx_cov_clip(was0, was1);
+                if (clip) shape_clip(0, ct, FIG_REF_W, cb); else shape_clip_reset();
+                some = true;
+            }
+            if (some) { FIG_SEM(host_sem_box_pop()); continue; }
+        }
         fig__in_list = true;                       // (rows scroll through the bottom band: not the pill check's)
         L->draw(L, i, &ci, a * g.a, L->w[i], L->h[i], g.s > 0 ? g.r / g.s : 0, L->pressed == i);
         fig__in_list = false;
         FIG_SEM(host_sem_box_pop());
     }
-    if (clip) { shape_clip_reset(); gfx_cov_clip(cy0, cy1); }
-#ifdef HOST
-    end_report(L, f, a);
+#ifdef FIG_FRAME_HZ
+    if (fig__fast_scroll) fig__app_icon_fast(0);
 #endif
+    gfx_sprites_go();                                  // (the board puts them while the next ones are drawn)
+    if (blank && a >= 1 && !gfx_probing() && (!first || gfx_sprites_apart())) ahead(L);
+    if (clip) { shape_clip_reset(); gfx_cov_clip(cy0, cy1); }
+    const int64_t bar0 = esp_timer_get_time();
     float pos, size;
     sl_indicator(&L->sl, &pos, &size);
     float total = L->sl.pad_top + L->sl.pad_bottom;
     for (int i = 0; i < L->n; i++) total += L->h[i] + (i ? L->sl.spacing : 0);
-    if (total > L->sl.H) fig_scroll_indicator(f, a * clamp01(L->indA.value), pos, size);
+    const float ia = a * clamp01(L->indA.value);
+    const bool bar = total > L->sl.H && ia > 0.004f;
+    if (gfx_live_now()) gfx_live_part(GFX_PART_BARS, bar0);
+#ifdef END_REPORT
+    end_report(L, f, a);
+#endif
+    if (bar) fig__ind_draw(f, ia, pos, size);
     if (L->footer.on) {
         const char *lb = L->footer.label[0] ? L->footer.label : NULL;
         if (L->footer.stacked) fig_edge_button_stacked(f, a, L->footer.h, L->footer.icon, lb, L->footer.tonal, L->pressed == FIG_LIST_FOOTER);

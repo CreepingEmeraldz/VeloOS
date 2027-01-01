@@ -1,5 +1,7 @@
 # The phone's camera: no phone, no permission, a tap wanted there; the picture, a photo, the timer, the other camera; and
 # it closes with its screen
+console have camera on
+wait 0.3
 companion off
 wait 7
 open camera

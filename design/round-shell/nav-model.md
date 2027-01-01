@@ -32,7 +32,8 @@ which is measured from the first release.
 
 | Input | What it does | Owner |
 | --- | --- | --- |
-| Top button, press | A running transition ends first, where it was going. Over the power menu, quick settings, a dialog or an open blind it puts that away and goes no further. Otherwise the screen's `.top_press`, else the app's `.on_top_press`. Not taken: on the face (and its notifications and tiles pages) it opens the launcher; on the launcher it shows the face; on an app's screen or a system setting it shows the face. | the app, then the OS |
+| Top button, press | Runs immediately on release: a running transition ends first, where it was going. Over the power menu, quick settings, a dialog or an open blind it puts that away and goes no further. Otherwise the screen's `.top_press`, else the app's `.on_top_press`. Not taken: on the face (and its notifications and tiles pages) it opens the launcher; on the launcher it shows the face; on an app's screen or a system setting it shows the face. | the app, then the OS |
+| Top button, two presses | The recent apps, on a second press within 0.34 s of the first release, finishing any transition begun by the first press first. | the OS |
 | Top button, hold (360 ms) | The screen's `.top_hold`, else the app's `.on_hold`, with `FIG_HOLD_DOWN` and later `FIG_HOLD_UP`. Not taken, it does nothing. It never reaches an app on the face, the launcher, quick settings, the power menu or under an open blind. | the app |
 | Bottom button, one press | The launcher, 250 ms after the release (the wait for a second press), from every screen. It is a shell switch. The stack becomes the face plus the launcher, so back from the launcher is the face and never the app that was left. Dialogs close on the way. If the launcher already shows, it stays. | the OS |
 | Bottom button, two presses | Lock. A second press that goes down within 250 ms of the first's release turns the screen off at once. The launcher never shows. | the OS |

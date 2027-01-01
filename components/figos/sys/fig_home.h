@@ -11,6 +11,9 @@ void fig__home_press(void);
 /// The page showing (its nearest while paging); fig__home_paging: the pager moves or a finger drags it.
 int fig__home_page(void);
 bool fig__home_paging(void);
+/// Its pages as the board's own motion, as menu.h fig__menu_move (boards with board_moves only).
+int fig__home_move(bool alone);
+void fig__home_at_rest(void (*draw)(void));
 /// How many tiles there are (pages 2…).
 int fig__home_tiles(void);
 

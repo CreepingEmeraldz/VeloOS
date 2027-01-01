@@ -1,0 +1,80 @@
+# The volume's and the brightness's whole-glass sliders dragged down and up, frame by frame
+wait 1
+swipe down
+wait 1.2
+tap 233 172
+wait 1.5
+expect screen volume
+shot volume-0
+down 233 120
+move 233 150
+frames 1
+move 233 190
+frames 1
+shot volume-d0
+move 233 230
+frames 1
+shot volume-d1
+move 233 270
+frames 1
+shot volume-d2
+move 233 310
+frames 1
+shot volume-d3
+move 233 350
+frames 1
+shot volume-d4
+move 233 300
+frames 1
+shot volume-d5
+move 233 250
+frames 1
+shot volume-d6
+move 233 200
+frames 1
+shot volume-d7
+up
+film volume 14 1
+wait 1
+shot volume-end
+press top
+wait 1.2
+swipe down
+wait 1.2
+tap 361 172
+wait 1.5
+expect screen brightness
+shot brightness-0
+down 233 120
+move 233 150
+frames 1
+move 233 190
+frames 1
+shot brightness-d0
+move 233 230
+frames 1
+shot brightness-d1
+move 233 270
+frames 1
+shot brightness-d2
+move 233 310
+frames 1
+shot brightness-d3
+move 233 350
+frames 1
+shot brightness-d4
+move 233 300
+frames 1
+shot brightness-d5
+move 233 250
+frames 1
+shot brightness-d6
+move 233 200
+frames 1
+shot brightness-d7
+up
+film brightness 14 1
+wait 1
+shot brightness-end
+press top
+wait 1.2

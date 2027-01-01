@@ -272,7 +272,7 @@ static void draw(const fig_xf_t *f, float a)
     cp_state_t s = cp_weather_state(&e);
     const fig_theme_t *th = fig_theme();
     if (asking()) fig_text_mid(&FIG_TYPE_TITLE_MEDIUM, "Getting the weather", f, C, 270, th->onSurface, a);
-    else if (!cp_on()) fig__phone_page(f, a, FIG_ICON_SMARTPHONE, cp_err_title(CP_ERR_OFFLINE), "The weather comes from IDK Companion");
+    else if (!cp_on()) fig__phone_page(f, a, FIG_ICON_SMARTPHONE, cp_err_title(CP_ERR_OFFLINE), "The weather comes from VeloOS on the phone");
     else fig__phone_page(f, a, FIG_ICON_CLOUD, s == CP_FAILED ? cp_err_title(e) : "No weather yet", s == CP_FAILED ? cp_err_text(e) : "Ask your phone for it");
 }
 static void moving(const fig_xf_t *f, float a) { if (!known && asking()) fig_loading(f, a, C, 190, FIG_LOADING_M, false); }

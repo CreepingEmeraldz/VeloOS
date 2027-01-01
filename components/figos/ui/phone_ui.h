@@ -21,5 +21,8 @@ bool fig__phone_action_hit(float x, float y);
 void fig__phone_line(const fig_text_style_t *st, const char *s, const fig_xf_t *f, float cx, float y, float max_w, fig_color_t c, float a);
 /// An RGB565 picture over the whole glass (its middle, cut to the circle), smoothed. version: changes with its pixels.
 void fig__phone_picture(const fig_xf_t *f, float a, const uint16_t *px, int w, int h, uint32_t version);
+/// The same as what stands behind words: dim (0…1) of it over black, whole, in half the lines each way (under words and at
+/// that darkness nobody sees it), so it costs about a sixth. For a screen's first drawing: it covers what is under it.
+void fig__phone_backdrop(const fig_xf_t *f, float a, const uint16_t *px, int w, int h, uint32_t version, float dim);
 /// The same in a box of its own, its corners round (r half the side: a disc), its edge smooth.
 void fig__phone_image(const fig_xf_t *f, float a, const uint16_t *px, int w, int h, uint32_t version, float x, float y, float bw, float bh, float r);

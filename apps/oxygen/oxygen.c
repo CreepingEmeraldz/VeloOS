@@ -41,6 +41,7 @@ static void step(float dt)
     fig_health_today(&OXYGEN_APP, &day);                     // (the OS reads the records every 5 s)
     if (!P) return;
     if (fig_now() - builtAt >= 5 || was != ms) build(false);
+    P->L.live = measuring();                              // (the indicator goes where row 0 is)
     fig_list_step(&P->L, dt);
 }
 static int latest(void) { return ms == FIG_MEASURE_DONE ? value : day.spo2_last; }
@@ -102,7 +103,7 @@ static void build(bool top)
         if (hi[i] > most) most = hi[i];
     }
     if (most) snprintf(cap, sizeof cap, "%d\u2013%d%%", least, most);
-    else snprintf(cap, sizeof cap, "Fills as you wear it");
+    else snprintf(cap, sizeof cap, "No data yet");
     fig__hp_week(P, "Last 7 days", cap, lo, hi, least && least < 90 ? least - 5 : 85, 100, 0, FIG_HP_VIVID);
     fig__hp_note(P, "95% and up is usual. A loose strap, cold hands or moving give low readings. This isn't a medical device");
     fig__hp_end(P, FIG_LIST_PAD_TOP, top);

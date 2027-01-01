@@ -1,0 +1,27 @@
+# the system's own lists: Settings and a page of it, the apps as a list, notifications
+wait 5
+notify heart One|First
+wait 5
+notify timer Two|Second
+wait 5
+notify alarm Three|Third
+wait 5
+swipe right
+wait 1
+swipe up
+wait 1.5
+home
+console settings
+wait 1
+open settings
+wait 2
+swipe up
+frames 2
+shot settings-mid
+wait 1.5
+swipe up
+wait 1.5
+swipe down
+wait 1.5
+shot settings
+home

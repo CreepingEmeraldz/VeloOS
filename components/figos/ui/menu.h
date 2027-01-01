@@ -21,3 +21,10 @@ float fig__menu_time_alpha(void);
 bool fig__menu_moving_box(int box[4]);
 /// (the OS's) A blind is growing out of its capsule or folding back (its spring moving).
 bool fig__menu_settling(void);
+/// Its way down or up as the board moves it (board.h BOARD_MOVE_BLIND; nav.h fig__nav_move is the screens'). `alone`:
+/// nothing else is drawn over the screens or moves them. 1: draw the frame it goes to, by fig__menu_at_rest, and ask again;
+/// 2: it moves, draw nothing; 0: draw as ever.
+int fig__menu_move(bool alone);
+void fig__menu_at_rest(void (*draw)(void));
+/// Open, at rest, no finger on it: its rows' pictures may be made ready (gfx.h gfx_sprites_rest).
+bool fig__menu_still(void);

@@ -1,0 +1,30 @@
+companion on
+wait 2
+open timer
+wait 1
+home
+wait 1
+open media
+wait 1
+home
+wait 1
+open forecast
+wait 1.5
+button top down
+wait 0.08
+button top up
+wait 0.1
+button top down
+film dbl 16 2
+button top up
+wait 1.5
+expect screen recents
+shot rec
+film page 14 1
+swipe left
+wait 1
+press top
+wait 0.2
+film single 16 2
+wait 1.5
+expect screen face

@@ -1,0 +1,109 @@
+wait 1
+press bottom
+wait 1.5
+drag 233 340 233 60 0.12
+wait 0.35
+drag 233 340 233 60 0.12
+wait 0.35
+drag 233 340 233 60 0.12
+wait 0.35
+drag 233 340 233 60 0.12
+wait 0.35
+wait 0.9
+shot e0
+tap 233 385 0.1
+wait 0.02
+expect screen apps
+shot t0
+knob -9 0.3
+wait 0.4
+wait 2.2
+shot u0
+drag 233 340 233 60 0.12
+wait 0.35
+drag 233 340 233 60 0.12
+wait 0.35
+drag 233 340 233 60 0.12
+wait 0.35
+drag 233 340 233 60 0.12
+wait 0.35
+wait 0.9
+shot e1
+tap 233 400 0.03
+wait 0.02
+expect screen apps
+shot t1
+knob -9 0.3
+wait 0.4
+wait 2.2
+shot u1
+drag 233 340 233 60 0.12
+wait 0.35
+drag 233 340 233 60 0.12
+wait 0.35
+drag 233 340 233 60 0.12
+wait 0.35
+drag 233 340 233 60 0.12
+wait 0.35
+wait 0.9
+shot e2
+tap 233 385 0.3
+wait 3
+expect screen apps
+shot t2
+drag 233 100 233 400 0.06
+wait 0.6
+wait 7
+shot u2
+knob +40 1
+wait 0.3
+knob +30 0.6
+wait 1.2
+shot e3
+tap 233 400 0.03
+wait 0.02
+expect screen apps
+shot t3
+drag 233 100 233 400 0.06
+wait 0.6
+wait 2.2
+shot u3
+knob +40 1
+wait 0.3
+knob +30 0.6
+wait 1.2
+shot e4
+tap 233 400 0.3
+wait 0.02
+expect screen apps
+shot t4
+tap 233 400
+wait 0.4
+tap 233 400
+wait .4
+wait 2.2
+shot u4
+knob +40 1
+wait 0.3
+knob +30 0.6
+wait 1.2
+shot e5
+tap 233 430 0.03
+wait 0.5
+expect screen apps
+shot t5
+drag 233 100 233 400 0.06
+wait 0.6
+wait 2.2
+shot u5
+knob +40 1
+wait 0.3
+knob +30 0.6
+wait 1.2
+shot e6
+tap 233 385 0.1
+wait 8
+expect screen apps
+shot t6
+wait 0.1
+shot u6

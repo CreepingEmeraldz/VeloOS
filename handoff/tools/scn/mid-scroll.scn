@@ -1,0 +1,294 @@
+# frames in the middle of scrolls, to compare two ways of drawing them
+wait 5
+open heart
+wait 1.5
+down 233 380
+move 233 360
+frames 1
+shot heart-1
+move 233 330
+frames 1
+shot heart-2
+move 233 290
+frames 1
+shot heart-3
+move 233 250
+frames 1
+shot heart-4
+move 233 220
+frames 1
+shot heart-5
+move 233 190
+frames 1
+shot heart-6
+move 233 160
+frames 1
+shot heart-7
+move 233 130
+frames 1
+shot heart-8
+move 233 120
+frames 1
+shot heart-9
+move 233 118
+frames 1
+shot heart-10
+up
+frames 2
+shot heart-f1
+frames 2
+shot heart-f2
+frames 2
+shot heart-f3
+frames 2
+shot heart-f4
+frames 2
+shot heart-f5
+frames 2
+shot heart-f6
+wait 1
+swipe down
+frames 2
+shot heart-d1
+frames 3
+shot heart-d2
+wait 1.5
+shot heart-end
+home
+wait 0.5
+open activity
+wait 1.5
+down 233 380
+move 233 360
+frames 1
+shot activity-1
+move 233 330
+frames 1
+shot activity-2
+move 233 290
+frames 1
+shot activity-3
+move 233 250
+frames 1
+shot activity-4
+move 233 220
+frames 1
+shot activity-5
+move 233 190
+frames 1
+shot activity-6
+move 233 160
+frames 1
+shot activity-7
+move 233 130
+frames 1
+shot activity-8
+move 233 120
+frames 1
+shot activity-9
+move 233 118
+frames 1
+shot activity-10
+up
+frames 2
+shot activity-f1
+frames 2
+shot activity-f2
+frames 2
+shot activity-f3
+frames 2
+shot activity-f4
+frames 2
+shot activity-f5
+frames 2
+shot activity-f6
+wait 1
+swipe down
+frames 2
+shot activity-d1
+frames 3
+shot activity-d2
+wait 1.5
+shot activity-end
+home
+wait 0.5
+open stress
+wait 1.5
+down 233 380
+move 233 360
+frames 1
+shot stress-1
+move 233 330
+frames 1
+shot stress-2
+move 233 290
+frames 1
+shot stress-3
+move 233 250
+frames 1
+shot stress-4
+move 233 220
+frames 1
+shot stress-5
+move 233 190
+frames 1
+shot stress-6
+move 233 160
+frames 1
+shot stress-7
+move 233 130
+frames 1
+shot stress-8
+move 233 120
+frames 1
+shot stress-9
+move 233 118
+frames 1
+shot stress-10
+up
+frames 2
+shot stress-f1
+frames 2
+shot stress-f2
+frames 2
+shot stress-f3
+frames 2
+shot stress-f4
+frames 2
+shot stress-f5
+frames 2
+shot stress-f6
+wait 1
+swipe down
+frames 2
+shot stress-d1
+frames 3
+shot stress-d2
+wait 1.5
+shot stress-end
+home
+wait 0.5
+open sleep
+wait 1.5
+down 233 380
+move 233 360
+frames 1
+shot sleep-1
+move 233 330
+frames 1
+shot sleep-2
+move 233 290
+frames 1
+shot sleep-3
+move 233 250
+frames 1
+shot sleep-4
+move 233 220
+frames 1
+shot sleep-5
+move 233 190
+frames 1
+shot sleep-6
+move 233 160
+frames 1
+shot sleep-7
+move 233 130
+frames 1
+shot sleep-8
+move 233 120
+frames 1
+shot sleep-9
+move 233 118
+frames 1
+shot sleep-10
+up
+frames 2
+shot sleep-f1
+frames 2
+shot sleep-f2
+frames 2
+shot sleep-f3
+frames 2
+shot sleep-f4
+frames 2
+shot sleep-f5
+frames 2
+shot sleep-f6
+wait 1
+swipe down
+frames 2
+shot sleep-d1
+frames 3
+shot sleep-d2
+wait 1.5
+shot sleep-end
+home
+wait 0.5
+open workout
+wait 1.5
+down 233 380
+move 233 360
+frames 1
+shot workout-1
+move 233 330
+frames 1
+shot workout-2
+move 233 290
+frames 1
+shot workout-3
+move 233 250
+frames 1
+shot workout-4
+move 233 220
+frames 1
+shot workout-5
+move 233 190
+frames 1
+shot workout-6
+move 233 160
+frames 1
+shot workout-7
+move 233 130
+frames 1
+shot workout-8
+move 233 120
+frames 1
+shot workout-9
+move 233 118
+frames 1
+shot workout-10
+up
+frames 2
+shot workout-f1
+frames 2
+shot workout-f2
+frames 2
+shot workout-f3
+frames 2
+shot workout-f4
+frames 2
+shot workout-f5
+frames 2
+shot workout-f6
+wait 1
+swipe down
+frames 2
+shot workout-d1
+frames 3
+shot workout-d2
+wait 1.5
+shot workout-end
+home
+wait 0.5
+press bottom
+wait 1
+swipe up
+frames 2
+shot grid-1
+frames 2
+shot grid-2
+frames 2
+shot grid-3
+frames 2
+shot grid-4
+wait 1

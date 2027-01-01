@@ -1,0 +1,5 @@
+# the start after: it is off, and the notification says why; then the System page's row, asked first
+set gpu.say GPU_stopped_answering.
+wait 5
+shot said
+expect text Drawing

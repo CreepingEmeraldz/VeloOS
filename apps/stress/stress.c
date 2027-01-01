@@ -43,6 +43,7 @@ static void step(float dt)
     fig_health_today(&STRESS_APP, &day);                     // (the OS reads the records every 5 s)
     if (!P) return;
     if (fig_now() - builtAt >= 5 || was != ms) build(false);
+    P->L.live = measuring();                              // (the indicator goes where row 0 is)
     fig_list_step(&P->L, dt);
 }
 static int latest(void) { return ms == FIG_MEASURE_DONE ? value : day.stress_last; }
@@ -101,7 +102,7 @@ static void build(bool top)
     sum = n = 0;
     for (int i = 0; i < FIG_HEALTH_PAST; i++) { mid[i] = past[i].stress_mid; if (mid[i]) { sum += mid[i]; n++; } }
     if (n) snprintf(cap, sizeof cap, "%d average", sum / n);
-    else snprintf(cap, sizeof cap, "Fills as you wear it");
+    else snprintf(cap, sizeof cap, "No data yet");
     fig__hp_week(P, "Last 7 days", cap, NULL, mid, 0, 100, 0, FIG_HP_VIVID);
     fig__hp_note(P, "A score from your heartbeat, last night's sleep and your steps. Under 30 is relaxed, over 80 high. It isn't a diagnosis");
     fig__hp_end(P, FIG_LIST_PAD_TOP, top);

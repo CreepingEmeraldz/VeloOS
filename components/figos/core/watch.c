@@ -38,6 +38,11 @@ __attribute__((weak)) int board_nand_clean_legacy(uint32_t *freed_kb) { if (free
 __attribute__((weak)) int board_call(const char *number, const char *name) { (void)number; (void)name; return FIG_ERR_UNSUPPORTED; }
 __attribute__((weak)) bool board_weather(fig_weather_t *out) { (void)out; return false; }
 __attribute__((weak)) void board_vibrate(float strength, int ms) { (void)strength; (void)ms; }
+__attribute__((weak)) const char *board_gpu(bool on) { (void)on; return ""; }
+__attribute__((weak)) const char *board_gpu_failed(bool *hung) { *hung = false; return NULL; }
+__attribute__((weak)) uint32_t board_gpu_pics_us(void) { return 0; }
+__attribute__((weak)) bool board_gpu_slow(void) { return false; }
+__attribute__((weak)) const char *board_gpu_rows(void) { return ""; }
 __attribute__((weak)) int board_raise_wake(int set) { (void)set; return -1; }
 __attribute__((weak)) int board_dnd(int set) { (void)set; return -1; }
 // (board_phone_link's weak default is sys/qs.c's)

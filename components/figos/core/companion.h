@@ -51,6 +51,46 @@ cp_state_t cp_reply_state(cp_err_t *err, float *progress);
 /// Dropped (the screen went): nothing more is sent.
 void cp_reply_cancel(void);
 
+// ----- the phone's own notifications (R1K): what the companion sends, with no other app of the phone's needed. The strings
+// live until cp_note_done -----
+typedef struct {
+    uint32_t id, wall;                   // the phone's id of the notification: a reply's key; when it came (UTC)
+    bool silent, reply;                  // kept in the list only; it takes a reply
+    uint8_t pic;                         // the picture with it: cp_pic(CP_PIC_NOTE, …), 0: none
+    bool sticker;                        // that is a sticker: shown with nothing round it
+    const char *pkg, *app, *title, *text;
+} cp_note_t;
+/// The oldest one that waits to be shown, false: none. The same one until cp_note_done.
+bool cp_note_next(cp_note_t *o);
+void cp_note_done(void);
+/// These were put away on the watch: the phone may clear them too.
+void cp_notes_cleared(const uint32_t *id, int n);
+/// Counts the notifications that came (a chat on screen asks for its messages again).
+uint32_t cp_notes_came(void);
+
+// ----- chats (R1K): the ones whose messages came to the phone as notifications. Each id is a reply's key -----
+#define CP_CHATS_MAX 20
+#define CP_LINES_MAX 40
+typedef struct { uint32_t id, wall; uint8_t unread, face; bool group; const char *name, *last; } cp_chat_t;     // face: cp_pic(CP_PIC_FACE, …), 0: none
+typedef struct { uint32_t wall; bool mine, sticker; uint8_t pic; const char *who, *text; } cp_line_t;          // pic: cp_pic(CP_PIC_NOTE, …), 0: none; its text may be empty
+/// The chats of an app: 1 WhatsApp. Strings live until the next answer or cp_chats_drop.
+int cp_chats_ask(int app);
+cp_state_t cp_chats(cp_err_t *err, int *n, uint32_t *version);
+bool cp_chat(int i, cp_chat_t *o);
+/// One chat's messages, the oldest first. While it's the one asked for, its new messages come without a card.
+int cp_lines_ask(uint32_t id);
+cp_state_t cp_lines(cp_err_t *err, int *n, uint32_t *version);
+bool cp_line(int i, cp_line_t *o);
+uint32_t cp_chat_open(void);
+/// What came, as it came (valid as its strings are), to keep for when the phone is away; and given back: shown until an
+/// answer comes, or when none does (cp_lines_put: the chat asked for last). NULL: nothing is here.
+const void *cp_chats_blob(int *n);
+const void *cp_lines_blob(int *n);
+void cp_chats_put(const void *b, int n);
+void cp_lines_put(const void *b, int n);
+void cp_lines_drop(void);
+void cp_chats_drop(void);
+
 // ----- Gemini: a spoken question (cp_reply_voice(CP_ASK, …)) answered here, or opened on the phone -----
 #define CP_ASK 0xFFFFFFFFu
 /// The same with this key: the words are written down and come back as the answer (Notes); Gemini isn't asked anything.
@@ -103,12 +143,16 @@ bool cp_media_found_item(int i, cp_item_t *out);
 int cp_media_play_found(int i);
 
 // ----- pictures (R1J): a cover, an icon, what the camera sees; a JPEG on the way, RGB565 here -----
-typedef enum { CP_PIC_CAMERA = 1, CP_PIC_COVER, CP_PIC_QUEUE, CP_PIC_FOUND, CP_PIC_WALL, CP_PIC_ICON, CP_PIC_SHOT } cp_pic_kind_t;
+typedef enum { CP_PIC_CAMERA = 1, CP_PIC_COVER, CP_PIC_QUEUE, CP_PIC_FOUND, CP_PIC_WALL, CP_PIC_ICON, CP_PIC_SHOT, CP_PIC_NOTE, CP_PIC_FACE } cp_pic_kind_t;
 /// The picture, once it is here; the first time it is asked for, the phone is asked. NULL: not yet, or it has none.
 /// version changes with its pixels. The pixels last until cp_pic_drop, or a newer one comes.
 const uint16_t *cp_pic(cp_pic_kind_t kind, int id, int *w, int *h, uint32_t *version);
 /// All of a kind given back (its screen went), or what they show changed: asked for anew.
 void cp_pic_drop(cp_pic_kind_t kind);
+/// The same but for the last few asked for: a long list's pictures.
+void cp_pic_trim(cp_pic_kind_t kind, int keep);
+/// Some of a picture is here, not all: nothing to draw yet, and more is on its way.
+bool cp_pic_arriving(void);
 
 // ----- calls (R1D) -----
 #define CP_FAVS_MAX 12
@@ -178,6 +222,7 @@ void cp_cam(cp_cam_t *out);
 // ----- the store (R1S): its list, and an app installed from it (the phone fetches it and sends it over) -----
 #define CP_STORE_MAX 32
 enum { CP_APP_INSTALLED = 1, CP_APP_UPDATE = 2, CP_APP_FACE = 4, CP_APP_GAME = 8 };
+#define CP_APP_CAT(flags) (((flags) >> 4) & 7)      // an app's category: 0 none, 1 productivity, 2 health, 3 faith, 4 tools
 typedef struct { char id[16], name[28], about[60]; uint16_t kb; uint8_t flags; } cp_store_item_t;
 int cp_store_ask(void);
 /// The list: CP_DONE when all of it is here.

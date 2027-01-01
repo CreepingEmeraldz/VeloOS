@@ -14,4 +14,6 @@ bool fig__wasm_unload_id(const char *id) { (void)id; return false; }
 int fig__wasm_unload_all_idle(void) { return 0; }
 void fig__wasm_screen_off(void) {}
 bool fig__wasm_is(const fig_app_t *a) { (void)a; return false; }
+bool fig__wasm_face_load(const fig_app_t *a, bool chosen) { (void)a; (void)chosen; return true; }
+void fig__wasm_face_rest(const fig_app_t *a) { (void)a; }
 void fig__wasm_console(const char *a, const char *rest) { (void)a; (void)rest; printf("@ERR app: installed apps aren't in this build\n"); }

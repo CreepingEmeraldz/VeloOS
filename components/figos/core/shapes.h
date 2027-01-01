@@ -75,6 +75,16 @@ void shape_stroke(const float *xy, int n, float w, shape_col c);
 /// A filled polygon (even-odd), 4 × 4 samples a pixel.
 void shape_fill_poly(const float *xy, int n, shape_col c);
 
+// ----- a board's GPU -----
+
+/// Draws a solid shape into a whole frame: closed contours of straight lines (x, y pairs; ends: each one's end, in
+/// points), filled by the even-odd or the non-zero rule, all within x0…x1, y0…y1. false: it didn't, and the CPU does.
+/// NULL (the default): no GPU, or off.
+extern bool (*shape_gpu)(uint8_t *frame, const float *xy, const int *ends, int contours, bool even_odd, uint8_t r, uint8_t g,
+                         uint8_t b, uint8_t a, int x0, int y0, int x1, int y1);
+extern bool shape_gpu_alpha;           // it blends see-through shapes too (else those stay on the CPU)
+extern uint32_t shape_gpu_done, shape_gpu_missed;
+
 // ----- clipping -----
 
 /// The pixels [x0, x1) of row y that the round panel shows (the disc of radius 233 round the screen's middle, any

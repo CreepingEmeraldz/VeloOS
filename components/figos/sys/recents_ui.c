@@ -1,10 +1,12 @@
 // The recent apps (the top button pressed twice): each a round picture of how it was left, in a ring, its icon standing on
 // it and its name over it, the next ones smaller at the sides, as Wear's. A tap opens the middle one, a swipe up throws
 // it out (closed: an installed app's runtime, ~90 KB and its memory, goes back to the heap), "Close all" does it to
-// all of them and says how much came back.
-// The pictures are taken as an app is left, from the frame the panel shows (nav.c, leaving): half its size, a run of one
-// colour kept as one, 5–25 KB each instead of 106. Two rows at a time are unpacked as one is drawn, so nothing else is
-// held; they are the first thing to go when memory is short.
+// all of them and says how much came back. A swipe left past the last one puts them all away, as one right on the first.
+// The pictures are taken as an app is left, from the frame the panel shows (nav.c, leaving): half its size. A board that
+// scales pictures itself (gfx.h gfx_hw_to565, gfx_hw_img565) takes it, and draws the three on the glass from their pixels
+// (106 KB each); the rest of the time they are packed, a run of one colour kept as one, 5–25 KB each: once nothing
+// moves (fig__recents_idle), so leaving an app never waits for it. Without such a board, or memory, two rows at a time are
+// unpacked as one is drawn. They are the first thing to go when memory is short.
 // What an app holds: an installed one its runtime while it is loaded; a built-in one nothing once its screens are gone.
 // An app with something running (a timer, a workout) leaves this list and keeps running: its chip is on the face.
 #include <math.h>
@@ -28,12 +30,16 @@
 #define STEP 204.0f                      // from one to the next, px
 #define THROW 84.0f                      // a swipe up this far closes
 #define PIC (FIG_W / 2)                  // a picture's side, px
-#define PICS_KB 160                      // all of them together
+#define PICS_KB 160                      // all of them together, packed
+#define RAW_KB (PIC * PIC * 2 / 1024 + 1)
 
 typedef struct { uint32_t version, bytes; uint32_t row[PIC + 1]; uint8_t px[]; } look_t;   // row: where each row starts in px
 static look_t *look[REC_MAX];            // the ring's, as ring[]
 static const fig_app_t *ring[REC_MAX];
+static struct { uint16_t *px; uint32_t version; } raw[REC_MAX];      // its pixels, PIC × PIC, black round the disc (NULL: only packed)
 static uint8_t ringN;
+static uint32_t versions;
+static double rawAt;                     // when one was last made
 
 typedef struct {
     fig_spring_t pos;                    // which one is in the middle, between two while they move
@@ -43,6 +49,7 @@ typedef struct {
     fig_spring_t up;                     // the middle one's way up under the finger, px
     float x0, y0;
     bool pulling, going;                 // going: thrown, on its way out
+    bool noRaw;                          // no memory for the pixels, or the board won't: packed, by the CPU
     char said[24];                       // "Freed 120 KB" under the name, for a while
     double saidUntil;
 } recents_t;
@@ -61,10 +68,11 @@ static uint32_t free_kb(void)
 static void ring_drop(int i)
 {
     if (i < 0 || i >= ringN) return;
-    heap_caps_free(look[i]);
+    heap_caps_free(look[i]); heap_caps_free(raw[i].px);
     memmove(&ring[i], &ring[i + 1], (size_t)(ringN - i - 1) * sizeof ring[0]);
     memmove(&look[i], &look[i + 1], (size_t)(ringN - i - 1) * sizeof look[0]);
-    look[ringN - 1] = NULL;
+    memmove(&raw[i], &raw[i + 1], (size_t)(ringN - i - 1) * sizeof raw[0]);
+    look[ringN - 1] = NULL; raw[ringN - 1].px = NULL;
     ringN--;
 }
 /// Apps removed since are left out.
@@ -81,11 +89,14 @@ void fig__recent_note(const fig_app_t *app)
     if (i == ringN) {
         if (ringN < REC_MAX) ringN++; else i = REC_MAX - 1;
         heap_caps_free(look[i]); look[i] = NULL;
+        heap_caps_free(raw[i].px); raw[i].px = NULL;
     }
     look_t *l = look[i];
+    const __typeof__(raw[0]) w = raw[i];
     memmove(&ring[1], &ring[0], (size_t)i * sizeof ring[0]);
     memmove(&look[1], &look[0], (size_t)i * sizeof look[0]);
-    ring[0] = app; look[0] = l;
+    memmove(&raw[1], &raw[0], (size_t)i * sizeof raw[0]);
+    ring[0] = app; look[0] = l; raw[0] = w;
 }
 
 // ----- the pictures -----
@@ -121,15 +132,85 @@ static void unpack(const look_t *l, int y, uint16_t *p, uint8_t *last)
         else { memcpy(&p[x], s, (size_t)n * 2); s += n * 2; while (n--) { last[x] = (uint8_t)x; x++; } }
     }
 }
+/// The columns of row y inside the disc.
+static void disc(int y, int *x0, int *x1)
+{
+    const float dy = y + 0.5f - PIC / 2.0f, in = PIC * PIC / 4.0f - dy * dy;
+    const int half = in > 0 ? (int)sqrtf(in) : 0;
+    *x0 = PIC / 2 - half; *x1 = PIC / 2 + half;
+}
+/// Picture i's pixels packed too, the memory for it taken once its size is known.
+static bool pack_raw(int i)
+{
+    if (look[i]) return true;
+    if (!raw[i].px) return false;
+    uint8_t row[PIC * 2 + 4];
+    size_t n = 0;
+    for (int y = 0; y < PIC; y++) n += pack(raw[i].px + y * PIC, row);
+    look_t *l = heap_caps_malloc(sizeof *l + n, MALLOC_CAP_SPIRAM);
+    if (!l) return false;
+    l->version = raw[i].version; l->bytes = (uint32_t)(sizeof *l + n);
+    n = 0;
+    for (int y = 0; y < PIC; y++) { l->row[y] = (uint32_t)n; n += pack(raw[i].px + y * PIC, l->px + n); }
+    l->row[PIC] = (uint32_t)n;
+    look[i] = l;
+    return true;
+}
+static void raw_drop(int i) { heap_caps_free(raw[i].px); raw[i].px = NULL; }
+/// The oldest go past the budget, or when memory is short; `keep` stays.
+static void trim(int keep)
+{
+    size_t sum = 0;
+    const bool tight = free_kb() + (uint32_t)gfx_sprites_kb() < 300;       // (a still screen's pictures go when asked)
+    for (int k = 0; k < ringN; k++) {
+        if (!look[k]) continue;
+        sum += look[k]->bytes;
+        if (k != keep && (sum > PICS_KB * 1024 || tight)) { sum -= look[k]->bytes; heap_caps_free(look[k]); look[k] = NULL; }
+    }
+}
+/// (os.c, each frame with nothing moving) the pixels left from an app's exit, or from this screen, are packed, one a frame.
+void fig__recents_idle(void)
+{
+    if (R || fig_now() - rawAt < 0.7) return;
+    for (int i = 0; i < ringN; i++) if (raw[i].px) {
+        const bool had = look[i] != NULL;
+        pack_raw(i);                     // (no memory for it: its icon stands there)
+        raw_drop(i);
+        if (!had) trim(i);
+        return;
+    }
+}
+/// The picture taken by the board, for picture i. false: it can't, or no memory.
+static bool take_hw(int i)
+{
+    const uint8_t *px = gfx_shown();
+    if (!gfx_hw_to565 || !gfx_hw_img565 || !px) return false;
+    for (int k = 0; k < ringN; k++) if (raw[k].px && k != i) { pack_raw(k); raw_drop(k); }        // (one at a time is held)
+    if (!raw[i].px && (free_kb() < RAW_KB + 150 || !(raw[i].px = heap_caps_malloc(PIC * PIC * 2, MALLOC_CAP_SPIRAM)))) return false;
+    if (!gfx_hw_to565(raw[i].px, PIC, PIC, px)) { raw_drop(i); return false; }
+    for (int y = 0; y < PIC; y++) {
+        uint16_t *p = raw[i].px + y * PIC;
+        int x0, x1;
+        disc(y, &x0, &x1);
+        memset(p, 0, (size_t)x0 * 2); memset(p + x1, 0, (size_t)(PIC - x1) * 2);
+        for (int x = x0; x < x1; x++) {  // a grey stays one: green has a bit more than the others
+            const uint32_t c = p[x], b = c & 31;
+            if (c && c >> 11 == b && (c >> 6 & 31) == b) p[x] = (uint16_t)(b << 11 | b << 6 | b >> 4 << 5 | b);
+        }
+    }
+    raw[i].version = ++versions;
+    heap_caps_free(look[i]); look[i] = NULL;
+    rawAt = fig_now();
+    return true;
+}
 /// `app`, whose screen s is on top, is being left: what the panel shows is its picture (a board that doesn't keep a whole frame
 /// draws s again, into a transition's frame).
 void fig__recent_look(const fig_app_t *app, const fig_screen_t *s)
 {
     extern void fig__nav_picture(const fig_screen_t *s);
-    static uint32_t version;
     int i = 0;
     while (i < ringN && ring[i] != app) i++;
-    if (i == ringN) return;
+    if (i == ringN || take_hw(i)) return;
     uint8_t *t = heap_caps_malloc(PIC * (PIC * 2 + 4), MALLOC_CAP_SPIRAM);
     look_t *l = NULL;
     const uint8_t *px = gfx_shown();
@@ -141,8 +222,8 @@ void fig__recent_look(const fig_app_t *app, const fig_screen_t *s)
         for (int y = 0; y < PIC; y++) {
             uint16_t row[PIC];
             const uint8_t *a = px + (size_t)y * 2 * FIG_W * 3, *b = a + FIG_W * 3;
-            const float dy = y + 0.5f - PIC / 2.0f, in = PIC * PIC / 4.0f - dy * dy;
-            const int half = in > 0 ? (int)sqrtf(in) : 0, x0 = PIC / 2 - half, x1 = PIC / 2 + half;
+            int x0, x1;
+            disc(y, &x0, &x1);
             for (int x = 0; x < PIC; x++) {
                 if (x < x0 || x > x1) { row[x] = 0; continue; }
                 const uint8_t *p = a + x * 6, *q = b + x * 6;
@@ -153,21 +234,21 @@ void fig__recent_look(const fig_app_t *app, const fig_screen_t *s)
         }
         at[PIC] = (uint32_t)n;
         l = heap_caps_malloc(sizeof *l + n, MALLOC_CAP_SPIRAM);
-        if (l) { l->version = ++version; l->bytes = (uint32_t)(sizeof *l + n); memcpy(l->row, at, sizeof at); memcpy(l->px, t, n); }
+        if (l) { l->version = ++versions; l->bytes = (uint32_t)(sizeof *l + n); memcpy(l->row, at, sizeof at); memcpy(l->px, t, n); }
     }
     if (own) { gfx_snap_end(); gfx_snap_release(); }
     heap_caps_free(t);
     if (!l) return;
     heap_caps_free(look[i]);
     look[i] = l;
-    // the oldest go past the budget, or when memory is short
-    size_t sum = 0;
-    const bool tight = free_kb() < 300;
-    for (int k = 0; k < ringN; k++) {
-        if (!look[k]) continue;
-        sum += look[k]->bytes;
-        if (k != i && (sum > PICS_KB * 1024 || tight)) { sum -= look[k]->bytes; heap_caps_free(look[k]); look[k] = NULL; }
-    }
+    raw_drop(i);
+    trim(i);
+}
+/// Their memory for an installed app that found none: the ring keeps the apps, with their icons.
+void fig__recents_drop(void)
+{
+    if (R) return;                       // (they are on the glass)
+    for (int k = 0; k < ringN; k++) { heap_caps_free(look[k]); look[k] = NULL; raw_drop(k); }
 }
 /// The picture round, r about (cx, cy) (screen px).
 #define RB(c) (((uint32_t)(c) >> 11) << 16 | ((c) & 31u))      // red and blue in one word, 16 bits each
@@ -243,6 +324,52 @@ static void picture(const look_t *l, float cx, float cy, float r, float a)
     gfx_touch(x0, y0, x1, y1);
 }
 
+/// Picture i's pixels for the board to draw: as they were taken, or unpacked, those now out of sight giving theirs back.
+static bool raw_here(int i)
+{
+    if (raw[i].px) return true;
+    if (!look[i] || R->noRaw || !gfx_hw_img565) return false;
+    int far = -1;
+    for (int k = 0; k < ringN; k++) if (raw[k].px && look[k] && fabsf(k - R->pos.value) >= 1.6f) far = k;
+    if (far >= 0) { raw[i].px = raw[far].px; raw[far].px = NULL; }
+    else if (free_kb() < RAW_KB + 120 || !(raw[i].px = heap_caps_malloc(PIC * PIC * 2, MALLOC_CAP_SPIRAM))) { R->noRaw = true; return false; }
+    uint8_t last[PIC];
+    for (int y = 0; y < PIC; y++) unpack(look[i], y, raw[i].px + y * PIC, last);
+    raw[i].version = ++versions;         // (the board knows a picture's pixels by it)
+    rawAt = fig_now();
+    return true;
+}
+/// The picture by the board, r about (cx, cy): its square, its corners black as what is round it.
+static bool picture_hw(int i, float cx, float cy, float r, float a)
+{
+    if (!raw_here(i)) return false;
+    int x0 = (int)floorf(cx - r + 0.5f), y0 = (int)floorf(cy - r + 0.5f);
+    const int L = x0, T = y0, D = (int)(2 * r + 0.5f), alpha = (int)(a * 255 + 0.5f);
+    int x1 = x0 + D, y1 = y0 + D, c0 = 0, d0 = 0, c1 = FIG_W, d1 = FIG_H;
+    if (D < 8 || alpha <= 0) return true;
+    const float v[5] = { (float)(raw[i].version & 0xFFFFF), (float)x0, (float)y0, (float)D, (float)alpha };
+    gfx_op((float)x0, (float)y0, (float)x1, (float)y1);
+    gfx_hash_f(144, v, 5);
+    if (gfx_op_skip()) return true;
+    gfx__frame_clip_px(&c0, &d0, &c1, &d1);
+    if (x0 < c0) x0 = c0;
+    if (x1 > c1) x1 = c1;
+    if (y0 < d0) y0 = d0;
+    if (y1 > d1) y1 = d1;
+    if (x1 - x0 < 8 || y1 - y0 < 8) return true;                 // (a sliver at the rim)
+    const int sx = (x0 - L) * PIC / D, sy = (y0 - T) * PIC / D;
+    int sw = (x1 - x0) * PIC / D, sh = (y1 - y0) * PIC / D;
+    if (sw < 4) sw = 4;
+    if (sh < 4) sh = 4;
+    if (sx + sw > PIC || sy + sh > PIC) return true;
+    if (!gfx_hw_img565(gfx_rgb() + (y0 * FIG_W + x0) * 3, x1 - x0, y1 - y0, raw[i].px + sy * PIC + sx, PIC, sw, sh, alpha, false, raw[i].px, raw[i].version)) {
+        R->noRaw = true;
+        return false;
+    }
+    gfx_touch(x0, y0, x1, y1);
+    return true;
+}
+
 // ----- the row of them -----
 
 /// Where the one `d` places from the middle stands: its middle's x and its ring's radius.
@@ -252,6 +379,9 @@ static float place(float d, float *r)
     *r = R0 + (R1 - R0) * n;
     return FIG_REF_C + d * STEP;
 }
+/// A picture as it stands in the middle, once a motion (gfx.h gfx_sprite): the row's own moves only scale it.
+#define PICD (2 * (int)(R0 - 3))
+static void picture_draw(void *ctx, int x, int y) { picture(ctx, x + PICD / 2.0f, y + PICD / 2.0f, PICD / 2.0f, 1); }
 static void one(const fig_xf_t *f, float a, int i)
 {
     const fig_theme_t *th = fig_theme();
@@ -266,7 +396,10 @@ static void one(const fig_xf_t *f, float a, int i)
     }
     if (a <= 0.004f) return;
     const float X = FIG_X(f, x), Y = FIG_Y(f, y), k = f->k;
-    if (look[i]) picture(look[i], X, Y, (r - 3) * k, a);
+    const float pr = (r - 3) * k;
+    if (!R->noRaw && picture_hw(i, X, Y, pr, a)) { }
+    else if (pack_raw(i) && R->up.value == 0 && gfx_sprite(&R, look[i]->version, PICD, PICD, picture_draw, look[i], X - pr, Y - pr, 2 * pr, 2 * pr, 0, FIG_H, a)) { }
+    else if (look[i]) picture(look[i], X, Y, pr, a);
     else { fig_circle(f, x, y, r - 3, th->surfaceContainerLow, a); fig_app_icon(f, a, ring[i], x, y, r * 0.9f); }
     fig_gfx_arc(X, Y, (r - 1.5f) * k, 3 * k, 0, 2 * FIG_PI, fig_color_mix(th->outline, th->surfaceContainerHigh, n), a);
     const float ir = 22 - 8 * n;
@@ -331,6 +464,7 @@ static void step(float dt)
     if (!R || !ringN) return;
     fig_spring_step(&R->pos, dt);
     fig_spring_step(&R->up, dt);
+    { extern void fig__list_moves(bool on); fig__list_moves(R->paging || R->pulling || fig_spring_moving(&R->pos) || fig_spring_moving(&R->up)); }
     if (R->going && R->up.value > 200) {
         R->going = false;
         fig_spring_init(&R->up, 0, FIG_SPRING_WEAR_EXPRESSIVE_FAST_SPATIAL, 0.3f);
@@ -367,7 +501,8 @@ static void tap(float x, float y)
 }
 static bool drag(int p, int axis, float dx, float dy, float v)
 {
-    if (!R || !ringN || R->going) return false;
+    if (!R || R->going) return false;
+    if (!ringN) { if (p == FIG_DRAG_END && axis == 0 && dx < -60 && !fig_nav_raw_cancel()) fig_nav_back(); return axis == 0; }
     if (p == FIG_DRAG_BEGIN) {
         R->pulling = axis == 1 && hypotf(R->x0 - FIG_REF_C, R->y0 - CY) < R0 + 20;
         R->paging = axis == 0;
@@ -376,12 +511,14 @@ static bool drag(int p, int axis, float dx, float dy, float v)
     if (R->paging) {                     // the row follows the finger, less past its ends
         float q = R->from - dx / STEP, hi = (float)(ringN - 1);
         if (q < 0) q *= 0.35f;
-        if (q > hi) q = hi + (q - hi) * 0.35f;
+        const float past = q - hi;       // left past the last one: they go
+        if (past > 0) q = hi + past * 0.6f;
         if (p != FIG_DRAG_END) { fig_spring_snap(&R->pos, q); return true; }
         R->paging = false;
         // a flick: the next one, however fast; else the nearest
         const int near = (int)floorf(q + 0.5f), was = (int)floorf(R->from + 0.5f);
         const bool flick = !fig_nav_raw_cancel() && fabsf(v) > 350 && fabsf(dx) > 20 && (v < 0) == (dx < 0);
+        if (was == ringN - 1 && !fig_nav_raw_cancel() && (past > 0.4f ? v < 350 : flick && dx < 0)) { go(was); fig_sfx(FIG_SFX_CLICK); fig_nav_back(); return true; }
         go(flick && near == was ? was + (dx < 0 ? 1 : -1) : near);
         return true;
     }
@@ -402,7 +539,7 @@ const fig_screen_t FIG_SCREEN_RECENTS = { .name = "recents", .enter = enter, .st
 
 void fig__recent_open(void)
 {
-    if (fig_nav_top() == &FIG_SCREEN_RECENTS) return;
-    fig_nav_jump(NULL);
-    fig_nav_push(&FIG_SCREEN_RECENTS, FIG_ENTER_RISE);
+    extern void fig__nav_shell(const fig_screen_t *to);
+    fig_dialogs_close_now();
+    fig__nav_shell(&FIG_SCREEN_RECENTS);     // the app in front goes as it does for the launcher, these come up under it
 }

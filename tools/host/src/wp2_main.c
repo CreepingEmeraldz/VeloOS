@@ -6,6 +6,8 @@
 
 void app_main(void)
 {
+    extern void host_gpu_fake(const char *a, const char *rest);
+    fig_console_add("gpufake", host_gpu_fake);
     wp2_apps_register();
     fig_run();
 }

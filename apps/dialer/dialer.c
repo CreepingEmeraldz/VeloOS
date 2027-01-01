@@ -129,7 +129,7 @@ static void f_draw(const fig_xf_t *f, float a)
 {
     if (!D) return;
     if (D->nfavs) fig_list_draw(&D->L, f, a);
-    else if (!cp_on()) fig__phone_page(f, a, FIG_ICON_SMARTPHONE, cp_err_title(CP_ERR_OFFLINE), "Your favorites come from IDK Companion");
+    else if (!cp_on()) fig__phone_page(f, a, FIG_ICON_SMARTPHONE, cp_err_title(CP_ERR_OFFLINE), "Your favorites come from VeloOS on the phone");
     else fig__phone_page(f, a, FIG_ICON_GROUPS, "No favorites yet", "Add some on the phone");
 }
 static void f_press(float x, float y, bool d) { if (D && D->nfavs) fig_list_press(&D->L, x, y, d); }
@@ -288,7 +288,7 @@ static void tile_draw(const fig_xf_t *f, float a)
     int n = tile_favs();
     if (!n) {
         fig__phone_line(&FIG_TYPE_TITLE_MEDIUM, "No favorites yet", f, C, 200, 370, th->onSurface, a);
-        fig__phone_line(&FIG_TYPE_BODY_MEDIUM, cp_on() ? "Add some on the phone" : "Open IDK Companion", f, C, 242, 390, th->onSurfaceVariant, a);
+        fig__phone_line(&FIG_TYPE_BODY_MEDIUM, cp_on() ? "Add some on the phone" : "Open VeloOS on the phone", f, C, 242, 390, th->onSurfaceVariant, a);
         return;
     }
     for (int i = 0; i < n; i++) {

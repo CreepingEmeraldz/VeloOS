@@ -3,6 +3,7 @@
 // gives it; WAMR's messages go to figOS's log.
 #include "platform_api_vmcore.h"
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 
@@ -11,9 +12,10 @@ static const char *TAG = "wamr";
 int bh_platform_init(void) { return 0; }
 void bh_platform_destroy(void) {}
 
-void *os_malloc(unsigned size) { return malloc(size); }
-void *os_realloc(void *ptr, unsigned size) { return realloc(ptr, size); }
-void os_free(void *ptr) { free(ptr); }
+// (heap_caps_*: past the arena, the stock's heap, rtos.c)
+void *os_malloc(unsigned size) { return heap_caps_malloc(size, MALLOC_CAP_SPIRAM); }
+void *os_realloc(void *ptr, unsigned size) { return heap_caps_realloc(ptr, size, MALLOC_CAP_SPIRAM); }
+void os_free(void *ptr) { heap_caps_free(ptr); }
 
 int os_vprintf(const char *format, va_list ap)
 {
@@ -51,9 +53,9 @@ int os_mutex_unlock(korp_mutex *m) { (void)m; return BHT_OK; }
 void *os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
 {
     (void)hint; (void)prot; (void)flags; (void)file;
-    return size ? calloc(1, size) : NULL;
+    return size ? heap_caps_calloc(1, size, MALLOC_CAP_SPIRAM) : NULL;
 }
-void os_munmap(void *addr, size_t size) { (void)size; free(addr); }
+void os_munmap(void *addr, size_t size) { (void)size; heap_caps_free(addr); }
 int os_mprotect(void *addr, size_t size, int prot) { (void)addr; (void)size; (void)prot; return 0; }
 void os_dcache_flush(void) {}
 void os_icache_flush(void *start, size_t len) { (void)start; (void)len; }

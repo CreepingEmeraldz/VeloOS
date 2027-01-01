@@ -1,0 +1,27 @@
+wait 1
+swipe down
+wait 1
+shot 00-qs
+tap 361 172
+wait 1
+shot 01-bright
+down 233 330
+film a 20 1
+move 233 300
+wait 0.1
+move 233 260
+wait 0.1
+move 233 200
+wait 0.1
+move 233 150
+wait 0.2
+shot 02-up
+move 233 300
+wait 0.15
+move 233 400
+wait 0.1
+shot 03-low
+up
+film b 20 1
+wait 1
+shot 04-rest

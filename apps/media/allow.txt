@@ -1,2 +1,3 @@
 # What figos check finds in Media that is a design call: check | screen | label  # why
 smooth | media-queue | *  # Up next is a toolkit list, which scrolls at about 15-20 fps (docs/known-issues.md): 14.9 fps over 8 frames, 27 of 932 frames slow (cost model only)
+neutral-tint | * | *  # the picture behind the words is the song's cover, darkened: its colours are the cover's

@@ -1,5 +1,7 @@
 # Music: no companion; nothing playing; the song now and its cover, the queue; a search typed, by voice, by the artist, again;
 # none found, the phone without the internet
+console have music on
+wait 0.3
 open music
 wait 1
 expect screen music

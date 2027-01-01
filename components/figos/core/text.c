@@ -70,12 +70,19 @@ static void scratch_free(void *p)
     if (p && !(scratch && (uint8_t *)p >= scratch && (uint8_t *)p < scratch + SCRATCH_BYTES)) heap_caps_free(p);
 }
 
+static void init(void);
+static void glyphs_init(void);
+static bool layers_init(void);
+
 // curved_text.c rasterises with the same stb_truetype: its glyphs start on an empty scratch too. Without this they
 // filled it (nothing of theirs reset it) and then took every outline and edge list from the heap
 void text__scratch_reset(void) { scratch_used = 0; }
-
-static void glyphs_init(void);
-static bool layers_init(void);
+void *text__scratch(size_t n)
+{
+    init();
+    return scratch && scratch_used + n + 7 <= SCRATCH_BYTES ? scratch_alloc(n) : NULL;
+}
+const uint8_t *text__gamma(void) { init(); return gamma_lut; }
 
 static bool ready;
 
@@ -124,6 +131,7 @@ static inline bool invisible(uint32_t cp)
     return cp == 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || (cp >= 0xE0000 && cp <= 0xE007F);
 }
 
+void *text__font(int id) { init(); return &fonts[id].info; }
 static inline font_t *font_of(int id) { return (unsigned)id < TF_COUNT && fonts && fonts[id].ok ? &fonts[id] : NULL; }
 
 static int glyph_index(font_t *f, uint32_t cp)
@@ -186,19 +194,19 @@ static inline const char *end_of(const char *s, int n) { return n < 0 ? s + strl
 // The old cache packed (codepoint, font, size) into 32 bits with 2 bits for the font, so a fifth font aliased the
 // first; glyph indices (not codepoints) also keep the tabular figures and the fallback font apart.
 
-typedef struct {
-    uint64_t key;
-    uint8_t *bm;
-    int16_t w, h, ox, oy;
-    uint8_t half;
-} gslot_t;
+// Curved text and the icons keep their pictures here too (text.h, text__pic): bit 61 or 60 of the key.
+typedef text__pic_t gslot_t;
 
+#ifndef GSLOTS
 #define GSLOTS 2048                   // a power of two; rebuilt (as a flip) past 3/4 full
+#endif
 #define GPROBE 32
+#ifndef ARENA_HALF                     // (a board with less memory: boards/wp2/Makefile)
 #define ARENA_HALF (192 * 1024)
+#endif
 
-static gslot_t *gtab;
-static uint8_t *arena[2];             // the older half: NULL until a flip
+static gslot_t *gtab;                 // the table
+static uint8_t *arena[2];
 static size_t arena_used;             // in the newer half
 static int newer, gcount;
 static text_stats_t st_counts;
@@ -208,7 +216,8 @@ static void glyphs_init(void)
 {
     gtab = heap_caps_calloc(GSLOTS, sizeof(gslot_t), PSRAM);
     arena[0] = heap_caps_malloc(ARENA_HALF, PSRAM);
-    if (!gtab || !arena[0]) ESP_LOGE(TAG, "no memory for the glyph cache");
+    arena[1] = heap_caps_malloc(ARENA_HALF, PSRAM);
+    if (!gtab || !arena[0] || !arena[1]) ESP_LOGE(TAG, "no memory for the glyph cache");
 }
 
 static inline uint32_t mix(uint64_t k)
@@ -227,38 +236,26 @@ static gslot_t *slot_for(gslot_t *tab, uint64_t key)
     return NULL;
 }
 
-/// The table becomes t (empty before), with only the newer half's glyphs.
-static void keep_newer(gslot_t *t)
+/// Drop the older half: rebuild the table with the newer half's glyphs only, and start filling the older half.
+static void flip(void)
 {
-    int n = 0;
-    for (int i = 0; i < GSLOTS; i++) {
-        gslot_t *s = &gtab[i];
-        if (!s->key || s->half != newer) continue;
-        gslot_t *d = slot_for(t, s->key);
-        if (d) { *d = *s; n++; }
+    // the newer half's, set aside in the scratch (past what a glyph being made holds there) and put back into an empty table
+    const size_t was = scratch_used;
+    int n = 0, kept = 0;
+    for (int i = 0; i < GSLOTS; i++) n += gtab[i].key && gtab[i].half == newer;
+    gslot_t *keep = scratch_alloc((size_t)n * sizeof(gslot_t));      // (NULL: no room, and they are all made again)
+    for (int i = 0, k = 0; keep && i < GSLOTS; i++) if (gtab[i].key && gtab[i].half == newer) keep[k++] = gtab[i];
+    memset(gtab, 0, GSLOTS * sizeof(gslot_t));
+    for (int i = 0; keep && i < n; i++) {
+        gslot_t *d = slot_for(gtab, keep[i].key);
+        if (d) { *d = keep[i]; kept++; }
     }
-    heap_caps_free(gtab);
-    gtab = t;
-    gcount = n;
-}
-
-/// Drop the older half: rebuild the table with the newer half's glyphs only, and start filling the older half. full: the
-/// newer half has no room left (else the table asked, and what was put in the half last may still be wanted).
-static void flip(bool full)
-{
-    gslot_t *gtab2 = heap_caps_calloc(GSLOTS, sizeof(gslot_t), PSRAM);
-    if (gtab2 && !arena[newer ^ 1]) arena[newer ^ 1] = heap_caps_malloc(ARENA_HALF, PSRAM);
-    st_counts.glyph_flips++;
-    if (!gtab2 || !arena[newer ^ 1]) {                // no room for two: all of them go
-        heap_caps_free(gtab2);
-        memset(gtab, 0, GSLOTS * sizeof(gslot_t));
-        gcount = 0;
-        if (full) arena_used = 0;
-        return;
-    }
-    keep_newer(gtab2);
+    scratch_free(keep);
+    scratch_used = was;
+    gcount = kept;
     newer ^= 1;
     arena_used = 0;
+    st_counts.glyph_flips++;
 }
 
 static uint8_t *arena_alloc(size_t n, bool may_flip)
@@ -267,11 +264,44 @@ static uint8_t *arena_alloc(size_t n, bool may_flip)
     if (n > ARENA_HALF) return NULL;
     if (arena_used + n > ARENA_HALF) {
         if (!may_flip) return NULL;
-        flip(true);
+        flip();
     }
     uint8_t *p = arena[newer] + arena_used;
     arena_used += n;
     return p;
+}
+
+const text__pic_t *text__pic(uint64_t key)
+{
+    init();
+    if (!gtab || !arena[0] || !arena[1]) return NULL;
+    key |= 1ULL << 63;
+    gslot_t *s = slot_for(gtab, key);
+    if (!s || s->key != key) { st_counts.glyph_misses++; return NULL; }
+    st_counts.glyph_hits++;
+    if (s->half != newer && s->w > 0) {       // in use again: into the newer half, if there's room without a flip
+        size_t n = (size_t)s->w * s->h * (key >> 62 & 1 ? 4 : 1);
+        uint8_t *p = arena_alloc(n, false);
+        if (p) { memcpy(p, s->bm, n); s->bm = p; s->half = newer; }
+    }
+    return s;
+}
+
+const text__pic_t *text__pic_new(uint64_t key, int w, int h, int ox, int oy)
+{
+    init();
+    if (!gtab || !arena[0] || !arena[1]) return NULL;
+    key |= 1ULL << 63;
+    if (gcount >= GSLOTS * 3 / 4) flip();           // the table's getting full: drop the older half's
+    uint8_t *bm = NULL;
+    if (w > 0 && h > 0 && !(bm = arena_alloc((size_t)w * h, true))) return NULL;   // (may flip: the slot is looked up after)
+    gslot_t *s = slot_for(gtab, key);
+    if (!s) { flip(); s = slot_for(gtab, key); }    // a long probe run: rebuild (bm, if any, stays until the next)
+    if (!s) return NULL;
+    if (!s->key) gcount++;
+    int half = bm ? (bm >= arena[1] && bm < arena[1] + ARENA_HALF) : newer;   // the half its bitmap is in
+    *s = (gslot_t){ key, bm, (int16_t)w, (int16_t)h, (int16_t)ox, (int16_t)oy, (uint8_t)half };
+    return s;
 }
 
 /// A glyph's bitmap at this size and quarter-pixel position (w or h 0: nothing to draw). Good until the next call.
@@ -279,36 +309,18 @@ static const gslot_t *glyph(int fid, int gi, int q, int phase)
 {
     static gslot_t none;
     font_t *f = font_of(fid);
-    if (!f || !gtab || !arena[newer]) return &none;
-    uint64_t key = 1ULL << 63 | (uint64_t)fid << 32 | (uint64_t)q << 20 | (uint64_t)phase << 16 | (uint32_t)gi;
-    gslot_t *s = slot_for(gtab, key);
-    if (s && s->key == key) {
-        st_counts.glyph_hits++;
-        if (s->half != newer && s->w > 0) {   // in use again: into the newer half, if there's room without a flip
-            size_t n = (size_t)s->w * s->h * (s->key >> 62 & 1 ? 4 : 1);
-            uint8_t *p = arena_alloc(n, false);
-            if (p) { memcpy(p, s->bm, n); s->bm = p; s->half = newer; }
-        }
-        return s;
-    }
-    st_counts.glyph_misses++;
+    if (!f || !gtab || !arena[0] || !arena[1]) return &none;
+    uint64_t key = (uint64_t)fid << 32 | (uint64_t)q << 20 | (uint64_t)phase << 16 | (uint32_t)gi;
+    const gslot_t *s = text__pic(key);
+    if (s) return s;
     float sc = em_scale(f, q), sx = phase / 4.0f;
     int x0, y0, x1, y1;
     stbtt_GetGlyphBitmapBoxSubpixel(&f->info, gi, sc, sc, sx, 0, &x0, &y0, &x1, &y1);
     int w = x1 - x0, h = y1 - y0;
-    if (w < 0 || h < 0 || w > 1024 || h > 1024) w = h = 0;
-    if (gcount >= GSLOTS * 3 / 4) flip(false);           // the table's getting full: drop the older half's glyphs
-    uint8_t *bm = NULL;
-    if (w > 0 && h > 0) {
-        bm = arena_alloc((size_t)w * h, true);        // (may flip: the table is rebuilt, so look the slot up after)
-        if (!bm) w = h = 0;
-    }
-    s = slot_for(gtab, key);
-    if (!s) {
-        flip(false);                                  // a long probe run: rebuild (bm, if any, stays until the next)
-        s = slot_for(gtab, key);
-        if (!s) return &none;
-    }
+    if (w <= 0 || h <= 0 || (size_t)w * h > ARENA_HALF) w = h = 0;
+    s = text__pic_new(key, w, h, x0, y0);
+    if (!s) return &none;
+    uint8_t *bm = s->bm;
     if (bm) {
         scratch_used = 0;
         int64_t tr0 = esp_timer_get_time();
@@ -322,9 +334,6 @@ static const gslot_t *glyph(int fid, int gi, int q, int phase)
         { extern void host_sem_time(bool); host_sem_time(false); }
 #endif
     }
-    if (!s->key) gcount++;
-    int half = bm ? (arena[1] && bm >= arena[1] && bm < arena[1] + ARENA_HALF) : newer;   // the half its bitmap is in
-    *s = (gslot_t){ key, bm, (int16_t)w, (int16_t)h, (int16_t)x0, (int16_t)y0, (uint8_t)half };
     return s;
 }
 
@@ -332,29 +341,20 @@ static const gslot_t *glyph(int fid, int gi, int q, int phase)
 static const gslot_t *emoji_glyph(uint32_t cp, int q)
 {
     static gslot_t none;
-    if (!emo || !gtab || !arena[newer]) return &none;
+    if (!emo || !gtab || !arena[0] || !arena[1]) return &none;
     uint64_t key = 1ULL << 63 | 1ULL << 62 | (uint64_t)q << 32 | cp;
-    gslot_t *s = slot_for(gtab, key);
-    if (s && s->key == key) {
-        st_counts.glyph_hits++;
-        if (s->half != newer && s->w > 0) {
-            size_t n = (size_t)s->w * s->h * 4;
-            uint8_t *p = arena_alloc(n, false);
-            if (p) { memcpy(p, s->bm, n); s->bm = p; s->half = newer; }
-        }
-        return s;
-    }
-    st_counts.glyph_misses++;
+    const gslot_t *was = text__pic(key);
+    if (was) return was;
     int S = emo->side, D = emoji_side(q);
     if (S <= 0 || S > 128 || D > 256) return &none;
     scratch_used = 0;
     uint32_t *src = scratch_alloc((size_t)S * S * 4);
     if (!src) return &none;
     bool got = emo->pixels(cp, src);
-    if (gcount >= GSLOTS * 3 / 4) flip(false);
+    if (gcount >= GSLOTS * 3 / 4) flip();
     uint8_t *bm = got ? arena_alloc((size_t)D * D * 4, true) : NULL;
-    s = slot_for(gtab, key);
-    if (!s) { flip(false); s = slot_for(gtab, key); }
+    gslot_t *s = slot_for(gtab, key);
+    if (!s) { flip(); s = slot_for(gtab, key); }
     if (!s) { scratch_free(src); return &none; }
     if (bm) {
         for (int i = 0; i < S * S; i++) {            // premultiplied, so the edges don't fringe when resampled
@@ -758,10 +758,14 @@ typedef struct {
     int16_t max_lines;
     uint8_t align;
     char *str;                        // the string, then the coverage, in one block
+    struct para_line { uint16_t at, n; float x; bool ellipsis; } *para;   // (a long text, pub.cov NULL: pub.lines of them, each drawn as a layer of its own)
     fig_text_layer_t pub;
 } layer_t;
 
 #define LAYERS 128
+#define PARA_BYTES (24 * 1024)        // a text of several lines whose picture would be larger is drawn a line at a time
+#define PARA_LINE 250                 // … while none of them is longer than this, bytes
+uint32_t text_failed;                 // texts that weren't drawn for want of memory, since boot (gfx.c: a picture without one is drawn again)
 static layer_t *layers;
 static size_t layer_bytes;
 static uint32_t layer_tick;
@@ -807,11 +811,12 @@ static void layer_free_in(layer_t *l, size_t *bytes)
 }
 static void layer_free(layer_t *l) { layer_free_in(l, &layer_bytes); }
 
+static const layer_t *para_now;       // the long text being drawn: not to go for one of its lines
 static layer_t *layer_oldest(layer_t *pool)
 {
     layer_t *old = NULL;
     for (int i = 0; i < LAYERS; i++)
-        if (pool[i].used && (!old || pool[i].tick < old->tick)) old = &pool[i];
+        if (pool[i].used && &pool[i] != para_now && (!old || pool[i].tick < old->tick)) old = &pool[i];
     return old;
 }
 
@@ -901,7 +906,8 @@ static const fig_text_layer_t *layer_make(layer_t *pool, size_t *pool_bytes, uin
         box_w = wrap_w;
     } else {
         lines[0] = (fig_text_line_t){ s, (int)slen, run(st, s, (int)slen, NULL, NULL), 0, 0, false };
-        lines[0].x1 = lines[0].width;
+        lines[0].x0 = wrap_w > -1 ? -wrap_w : 0;               // (a long text's line that starts between two pixels: para_draw)
+        lines[0].x1 = lines[0].x0 + lines[0].width;
         n = 1;
         box_w = lines[0].width;
     }
@@ -913,9 +919,17 @@ static const fig_text_layer_t *layer_make(layer_t *pool, size_t *pool_bytes, uin
         if (lines[i].ellipsis) { float x = d.x; d.x += w; run(rs, ELLIPSIS, -1, place_bounds, &d); d.x = x; }
     }
     int w = d.x1 > d.x0 ? d.x1 - d.x0 : 0, hgt = d.y1 > d.y0 ? d.y1 - d.y0 : 0;
+#ifdef FIG_FRAME_HZ
+    if (w > 0 && (w & 1)) w++;               // (the watch's Display Engine blends A8 layers of an even width: board.c de_cov)
+#endif
     int nemo = d.nemo;
     size_t ebytes = (size_t)nemo * sizeof(struct fig__text_emoji);
     size_t bytes = ((slen + 1 + 3) & ~(size_t)3) + ebytes + (size_t)w * hgt;
+    // A long text keeps where its lines are, not its picture: a store page's words or Diagnostics were one block of 160 to 230 KB,
+    // more than the watch has in one piece while a list moves, and weren't drawn at all there
+    bool para = !GFX_SCALED && rk == 1 && n > 1 && (size_t)w * hgt > PARA_BYTES && slen < 65536;
+    for (int i = 0; i < n; i++) para = para && lines[i].n < PARA_LINE;
+    if (para) bytes = ((slen + 1 + 3) & ~(size_t)3) + (size_t)n * sizeof(struct para_line);
     if (bytes > TEXT_LAYER_BUDGET) return NULL;
 
     // room: the least recently used go
@@ -931,10 +945,18 @@ static const fig_text_layer_t *layer_make(layer_t *pool, size_t *pool_bytes, uin
     char *blk;
     while (!(blk = heap_caps_malloc(bytes, PSRAM))) {
         layer_t *old = layer_oldest(pool);
-        if (!old) return NULL;
+        if (!old) { text_failed++; return NULL; }
         layer_free_in(old, pool_bytes);
     }
     memcpy(blk, s, slen + 1);
+    if (para) {
+        struct para_line *pl = (void *)(blk + ((slen + 1 + 3) & ~(size_t)3));
+        for (int i = 0; i < n; i++) pl[i] = (struct para_line){ (uint16_t)(lines[i].s - s), (uint16_t)lines[i].n, align_x(&lines[i], align), lines[i].ellipsis };
+        *free_slot = (layer_t){ true, h, ++*tick, bytes, k.font, k.size, k.line, k.tracking, k.wrap_w, rk, k.max_lines, k.align, blk, pl,
+                                { (int16_t)w, (int16_t)hgt, (int16_t)d.x0, (int16_t)d.y0, box_w, n * st->line, (int16_t)n, lines[n - 1].ellipsis, NULL, NULL, 0 } };
+        *pool_bytes += bytes;
+        return &free_slot->pub;
+    }
     struct fig__text_emoji *ev = (struct fig__text_emoji *)(blk + ((slen + 1 + 3) & ~(size_t)3));
     uint8_t *bm = (uint8_t *)ev + ebytes;
     memset(bm, 0, (size_t)w * hgt);
@@ -947,7 +969,7 @@ static const fig_text_layer_t *layer_make(layer_t *pool, size_t *pool_bytes, uin
     }
     layer_t *l = free_slot;
     *l = (layer_t){ true, h, ++*tick, bytes, k.font, k.size, k.line, k.tracking, k.wrap_w, rk, k.max_lines, k.align,
-                    blk, { (int16_t)w, (int16_t)hgt, (int16_t)(w ? d.x0 : 0), (int16_t)(hgt ? d.y0 : 0), box_w * rk,
+                    blk, NULL, { (int16_t)w, (int16_t)hgt, (int16_t)(w ? d.x0 : 0), (int16_t)(hgt ? d.y0 : 0), box_w * rk,
                            n * st->line * rk, (int16_t)n, n > 0 && lines[n - 1].ellipsis, bm, ev, (int16_t)d.nemo } };
     *pool_bytes += bytes;
     return &l->pub;
@@ -1027,12 +1049,32 @@ static void layer_scaled_px(const fig_text_layer_t *l, float x, float y, float k
         if (i >= n0 && x0 >= 0 && x0 + 1 < W) { if (i < ca) ca = i; cb = i + 1; }
     }
     if (ca > cb) ca = cb = 0;
+#ifdef FIG_FRAME_HZ
+    extern bool fig__fast_scroll;
+    const bool nearest = fig__fast_scroll;
+#else
+    const bool nearest = false;
+#endif
     for (int dy = dy0; dy < ry1; dy++, sy += step) {
         if (dy < ry0) continue;
         int y0 = sy >> 16, fy = (sy >> 8) & 0xFF;   // floor, and the fraction in 1/256
+        if (nearest) {
+            int sy_n = (sy + 32768) >> 16;
+            if (sy_n < 0 || sy_n >= H) continue;
+            const uint8_t *rn = l->cov + sy_n * W;
+            int first = n, last = -1;
+            for (int i = n0; i < n; i++) {
+                int sx_n = col_x0[i] + (col_fx[i] >> 7);
+                uint8_t v = (unsigned)sx_n < (unsigned)W ? rn[sx_n] : 0;
+                row_buf[i] = v;
+                if (v) { if (i < first) first = i; last = i; }
+            }
+            if (first <= last) gfx_cov_row(cx0 + (first - n0), dy, row_buf + first, last - first + 1, col, al);
+            continue;
+        }
         if (y0 < -1 || y0 >= H) continue;
         const uint8_t *r0 = y0 >= 0 ? l->cov + y0 * W : NULL, *r1 = y0 + 1 < H ? l->cov + (y0 + 1) * W : NULL;
-        int any = 0;
+        int first = n, last = -1;
         for (int i = n0; i < n; i++) {
             if (i == ca && r0 && r1) {
                 // inside: both rows, both columns (most of an icon; empty corners are skipped)
@@ -1048,7 +1090,7 @@ static void layer_scaled_px(const fig_text_layer_t *l, float x, float y, float k
                         v = ((m & 0xFFFF) * (256 - fy) + (m >> 16) * fy + (1 << 15)) >> 16;
                     }
                     row_buf[i] = (uint8_t)v;
-                    any |= v;
+                    if (v) { if (i < first) first = i; last = i; }
                 }
                 if (i >= n) break;
             }
@@ -1062,9 +1104,9 @@ static void layer_scaled_px(const fig_text_layer_t *l, float x, float y, float k
             int top = a00 * (256 - fx) + a01 * fx, bot = a10 * (256 - fx) + a11 * fx;
             int v = (top * (256 - fy) + bot * fy + (1 << 15)) >> 16;
             row_buf[i] = (uint8_t)v;
-            any |= v;
+            if (v) { if (i < first) first = i; last = i; }
         }
-        if (any) gfx_cov_row(cx0, dy, row_buf + n0, n - n0, col, al);
+        if (first <= last) gfx_cov_row(cx0 + (first - n0), dy, row_buf + first, last - first + 1, col, al);
     }
     emoji_layer_px(l, x, y, k, al);
 }
@@ -1175,6 +1217,64 @@ static void layer_out_px(const fig_text_layer_t *l, float x, float y, float k, f
 }
 #endif
 
+/// A layer with its box's corner on a pixel (no hashing).
+static void layer_at(const fig_text_layer_t *l, int bx, int by, fig_color_t c, int al)
+{
+    if (l->w <= 0 || l->h <= 0) return;
+    const int gx = bx + l->ox, gy = by + l->oy;
+    gfx_touch(gx, gy, gx + l->w, gy + l->h);
+    gfx_cov_rect(gx, gy, l->cov, l->w, l->h, rgb8(c), al);
+    emoji_layer_px(l, (float)bx, (float)by, 1, al);
+}
+/// A long text's line i as a layer, its box's corner (in, down) from the text's. NULL: an empty one, or no memory.
+const fig_text_layer_t *text__para_line(const fig_text_layer_t *l, int i, int *in, int *down)
+{
+    const layer_t *P = (const layer_t *)((const char *)l - offsetof(layer_t, pub)), *was = para_now;
+    const fig_text_style_t st = { P->font, P->size, P->line, P->tracking };
+    const struct para_line *q = &P->para[i];
+    const float base = fig_text_baseline(&st);
+    *in = (int)floorf(q->x);
+    *down = (int)floorf(i * st.line + base + 0.5f) - (int)floorf(base + 0.5f);
+    if (!q->n) return NULL;
+    char s[PARA_LINE + 4];
+    memcpy(s, P->str + q->at, q->n);
+    strcpy(s + q->n, q->ellipsis ? ELLIPSIS : "");
+    para_now = P;
+    const fig_text_layer_t *o = layer_make(layers, &layer_bytes, &layer_tick, &st, s, *in - q->x, 1, FIG_TEXT_LEFT, 1);
+    para_now = was;
+    return o;
+}
+/// A long text (layer_make), its box's corner at (x, y): the lines that are in sight, each a layer, to the pixels one of all would have.
+static void para_draw(const fig_text_layer_t *l, float x, float y, float k, bool whole, fig_color_t c, int al)
+{
+    const layer_t *P = (const layer_t *)((const char *)l - offsetof(layer_t, pub));
+    const fig_text_style_t st = { P->font, P->size, P->line, P->tracking };
+    const float base = fig_text_baseline(&st);
+    const int b0 = (int)floorf(base + 0.5f);
+    int c0, c1;
+    gfx__cov_clip_px(&c0, &c1);
+    { int p, q, r, s; if (gfx__frame_clip_px(&p, &q, &r, &s)) { if (q > c0) c0 = q; if (s < c1) c1 = s; } }
+    for (int i = 0; i < l->lines; i++) {
+        const struct para_line *q = &P->para[i];
+        int down = (int)floorf(i * st.line + base + 0.5f) - b0;
+        if (!q->n || y + (down - st.line) * k > c1 || y + (down + 2 * st.line) * k < c0) continue;
+        int in;
+        const uint32_t lost = text_failed;
+        const fig_text_layer_t *o = text__para_line(l, i, &in, &down);
+        if (!o && whole) {
+            text_failed = lost;
+            // no memory for it now: its letters, one by one
+            draw_ctx d = { (float)(int)x + q->x, (int)y + down + b0, rgb8(c), al };
+            const float w = run(&st, P->str + q->at, q->n, place_frame, &d);
+            if (q->ellipsis) { d.x += w; run(&st, ELLIPSIS, -1, place_frame, &d); }
+            continue;
+        }
+        if (!o) { text_failed++; continue; }
+        if (whole) layer_at(o, (int)x + in, (int)y + down, c, al);
+        else layer_scaled_px(o, x + in * k, y + down * k, k, c, al);
+    }
+}
+
 void fig_text_layer_draw(const fig_text_layer_t *l, float x, float y, fig_color_t c, float a)
 {
     if (!l || l->w <= 0 || l->h <= 0) return;
@@ -1185,16 +1285,20 @@ void fig_text_layer_draw(const fig_text_layer_t *l, float x, float y, fig_color_
     layer_out_px(l, gfx_px(x), gfx_px(y), 1, c, al);
     return;
 #endif
-    int gx = (int)floorf(x + 0.5f) + l->ox, gy = (int)floorf(y + 0.5f) + l->oy;
-    gfx_touch(gx, gy, gx + l->w, gy + l->h);
-    uint32_t col = rgb8(c);
-    gfx_cov_rect(gx, gy, l->cov, l->w, l->h, col, al);
-    emoji_layer_px(l, gx - l->ox, gy - l->oy, 1, al);
+    if (!l->cov) para_draw(l, floorf(x + 0.5f), floorf(y + 0.5f), 1, true, c, al);
+    else layer_at(l, (int)floorf(x + 0.5f), (int)floorf(y + 0.5f), c, al);
 }
 
 void fig_text_layer_draw_scaled(const fig_text_layer_t *l, float x, float y, float k, fig_color_t c, float a)
 {
     if (!l || l->w <= 0 || l->h <= 0 || !(k > 0.01f) || !row_buf) return;
+#ifdef FIG_FRAME_HZ
+    extern bool fig__fast_scroll;
+    if (fig__fast_scroll && fabsf(k - 1.0f) < 0.085f) {
+        fig_text_layer_draw(l, floorf(x + 0.5f), floorf(y + 0.5f), c, a);
+        return;
+    }
+#endif
     if (fabsf(k - 1) < 1e-4f && fabsf(x - floorf(x)) < 1e-4f && fabsf(y - floorf(y)) < 1e-4f) {
         fig_text_layer_draw(l, x, y, c, a);
         return;
@@ -1205,7 +1309,8 @@ void fig_text_layer_draw_scaled(const fig_text_layer_t *l, float x, float y, flo
 #if GFX_SCALED
     layer_out_px(l, gfx_px(x), gfx_px(y), k, c, al);
 #else
-    layer_scaled_px(l, x, y, k, c, al);
+    if (!l->cov) para_draw(l, x, y, k, false, c, al);
+    else layer_scaled_px(l, x, y, k, c, al);
 #endif
 }
 
@@ -1216,14 +1321,12 @@ void text__layer_draw_px(const fig_text_layer_t *l, float x, float y, float k, f
     int al = alpha256(a);
     if (!al) return;
     if (fabsf(k - 1) < 1e-4f && fabsf(x - floorf(x)) < 1e-4f && fabsf(y - floorf(y)) < 1e-4f) {
-        int gx = (int)x + l->ox, gy = (int)y + l->oy;
-        gfx_touch(gx, gy, gx + l->w, gy + l->h);
-        uint32_t col = rgb8(c);
-        gfx_cov_rect(gx, gy, l->cov, l->w, l->h, col, al);
-        emoji_layer_px(l, (float)(gx - l->ox), (float)(gy - l->oy), 1, al);
+        if (!l->cov) para_draw(l, x, y, 1, true, c, al);
+        else layer_at(l, (int)x, (int)y, c, al);
         return;
     }
-    layer_scaled_px(l, x, y, k, c, al);
+    if (!l->cov) para_draw(l, x, y, k, false, c, al);
+    else layer_scaled_px(l, x, y, k, c, al);
 }
 
 // ----- housekeeping -----
@@ -1246,14 +1349,6 @@ size_t text_trim(void)
     for (int i = 0; layers && i < LAYERS; i++) if (layers[i].used && (int32_t)(layers[i].tick - mark) <= 0) layer_free(&layers[i]);
     mark = layer_tick;
     size_t freed = was - layer_bytes;
-    if (gtab && arena[newer ^ 1]) {      // and the older half of the glyphs, 192 KB: what is on screen is in the newer
-        gslot_t *t = heap_caps_calloc(GSLOTS, sizeof(gslot_t), PSRAM);
-        if (t) {
-            keep_newer(t);
-            heap_caps_free(arena[newer ^ 1]); arena[newer ^ 1] = NULL;
-            freed += ARENA_HALF;
-        }
-    }
 #if GFX_SCALED
     static uint32_t pmark;
     was = player_bytes;
@@ -1269,7 +1364,6 @@ void text_flush(void)
     if (!ready) return;
     if (gtab) memset(gtab, 0, GSLOTS * sizeof(gslot_t));
     gcount = 0; arena_used = 0;
-    heap_caps_free(arena[newer ^ 1]); arena[newer ^ 1] = NULL;
     for (int i = 0; layers && i < LAYERS; i++) layer_free(&layers[i]);
 #if GFX_SCALED
     for (int i = 0; players && i < LAYERS; i++) layer_free_in(&players[i], &player_bytes);

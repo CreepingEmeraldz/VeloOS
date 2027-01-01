@@ -1,4 +1,5 @@
-# Brightness pulled all the way down is the least of it, never automatic; Do not disturb is the watch's own setting.
+# Brightness pulled all the way down is Auto (the light sensor's), a stop under the least; from there up it is the user's again.
+# Do not disturb is the watch's own setting.
 # (The CMF Watch Pro 2.)
 home
 wait 1
@@ -12,21 +13,37 @@ drag 233 50 233 460 0.4
 wait 0.6
 drag 233 50 233 460 0.4
 wait 0.6
-shot 03-least
-expect setting bright 1
+shot 03-auto
+expect text Auto
 drag 233 420 233 20 0.4
 wait 0.6
 drag 233 420 233 20 0.4
 wait 0.6
 expect setting bright 8
+expect no-text Auto
 drag 233 60 233 465 0.15
 wait 0.6
 drag 233 60 233 465 0.15
 wait 0.6
-expect setting bright 1
+expect text Auto
 home
 wait 1
 swipe down
+wait 1
+expect text Auto
+shot 03-tile
+tap 361 172
+wait 1
+# one stop up from Auto is the least
+tap 233 120
+wait 0.8
+expect setting bright 1
+expect no-text Auto
+shot 03-least
+tap 233 400
+wait 0.8
+expect text Auto
+swipe back
 wait 1
 tap 361 272
 wait 0.6

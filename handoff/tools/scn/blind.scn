@@ -1,0 +1,49 @@
+# a top bar's blind: by a tap, by a pull, let go half way, its rows scrolled, closed each way
+wait 1
+console watch hr 72
+open heart
+wait 1
+expect screen heart
+tap 233 26
+film open 14
+wait 1
+shot open
+expect still
+drag 233 300 233 120 0.25
+film scroll 8
+wait 1.5
+shot scrolled
+drag 233 120 233 330 0.25
+wait 1.5
+press top
+film close 14
+wait 0.6
+shot closed
+down 233 26
+frames 2
+move 233 80
+frames 2
+move 233 140
+frames 2
+shot pulled
+move 233 220
+frames 3
+shot pulled-more
+move 233 60
+frames 2
+up
+wait 0.8
+shot let-go
+down 233 26
+frames 2
+move 233 90
+frames 2
+move 233 260
+frames 2
+up
+wait 1
+shot pulled-open
+swipe right
+film back 10
+wait 0.6
+shot back

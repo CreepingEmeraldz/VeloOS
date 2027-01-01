@@ -1,0 +1,45 @@
+# The phone's notifications as IDK Companion sends them (R1K), with no other app on the phone
+companion on
+wait 1
+companion note com.whatsapp|WhatsApp|Omar|Are you coming tonight?
+film 01-arrives 14 1
+wait 0.6
+expect text Are you coming tonight?
+expect companion note got
+shot 02-card
+wait 4.5
+expect no-text Are you coming tonight?
+# the same chat again: one card, its newest words; a long one comes whole
+companion note com.whatsapp|WhatsApp|Omar|We start at six by the river, bring water and something to sit on, and tell Mona that the bridge is closed so she has to take the road behind the old station; it is longer but it is quiet and there is a place to park on the left
+wait 1
+wait 5
+swipe right
+wait 1
+expect text Notifications
+expect no-text Are you coming tonight?
+shot 03-list
+tap 233 240
+wait 1.2
+expect screen notification
+shot 04-whole
+home
+wait 1
+# silent: in the list only. Cleared on the phone: gone here too
+companion silent com.example.news|News|Morning|Nothing much happened
+wait 1
+expect no-text Nothing much happened
+swipe right
+wait 1
+expect text Nothing much happened
+companion clear
+wait 1
+expect no-text Nothing much happened
+swipe left
+wait 1
+# with the screen off it comes on
+console lock
+wait 1
+companion note org.telegram.messenger|Telegram|Mona|Call me
+wait 1.5
+expect text Call me
+wait 5

@@ -9,11 +9,14 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "fig_err.h"
+#include "fig_notify.h"
 #include "jpeg.h"
 #include "voice_clip.h"
 
 double fig_now(void);
 bool fig__wall_set(const uint8_t *jpeg, int n);      // sys/wall.c
+bool fig__wall_frame(int i, const uint8_t *jpeg, int n);
+void fig__wall_play(void);
 
 __attribute__((weak)) bool board_companion_link(void) { return false; }
 __attribute__((weak)) int board_companion_recv(void *buf, int cap) { (void)buf; (void)cap; return 0; }
@@ -35,7 +38,10 @@ typedef struct { cp_state_t state; cp_err_t err; double until; } req_t;
 #define PIC_BYTES (48 * 1024)            // its JPEG, at most
 #define PIC_SIDE 400
 #define PIC_AGAIN_S 15                   // asked for again: a part was lost, or the phone has none
-typedef struct { uint8_t kind, id, asked; uint16_t w, h; uint16_t *px; uint32_t v; double at; } pic_t;
+#define BLOB_MAX 4096                    // a notification, a list of chats, a chat: in parts of BLOB_PART bytes
+#define BLOB_PART 118
+#define NOTES_WAIT 6
+typedef struct { uint8_t kind, id, asked; uint16_t w, h; uint16_t *px; uint32_t v; double at, used; } pic_t;
 
 static struct {
     tx_t tx[TXN];
@@ -110,6 +116,19 @@ static struct {
     int moreN, morePart, shots;
     // the firmware
     cp_update_t up;
+    // notifications and chats: a blob on its way (R1K 0x10), the notifications not shown yet, the lists as they came
+    uint8_t *blob, blobKind, blobSeq, blobGot[BLOB_MAX / BLOB_PART / 8 + 1];
+    int blobLen, blobLeft;
+    char *note[NOTES_WAIT];
+    int noteN;
+    uint32_t noteCame, noteLast, noteLastSum;
+    req_t chats, lines;
+    char *chatsText, *linesText;
+    int chatsBytes, linesBytes;
+    uint32_t chatsV, linesV, chatId;
+    int chatsN, linesN;
+    cp_chat_t chat[CP_CHATS_MAX];
+    cp_line_t line[CP_LINES_MAX];
 } *S;
 
 static bool st(void)
@@ -145,18 +164,18 @@ const char *cp_err_title(cp_err_t e)
 const char *cp_err_text(cp_err_t e)
 {
     switch (e) {
-    case CP_ERR_OFFLINE: return "Open IDK Companion on your phone";
-    case CP_ERR_NO_ANSWER: return "Check that IDK Companion is running";
+    case CP_ERR_OFFLINE: return "Open VeloOS on your phone";
+    case CP_ERR_NO_ANSWER: return "Check that VeloOS runs on it";
     case CP_ERR_NO_SPEECH: return "Speak closer to the watch";
-    case CP_ERR_NO_KEY: return "In IDK Companion, under Gemini";
+    case CP_ERR_NO_KEY: return "In VeloOS on your phone, under Gemini";
     case CP_ERR_NO_NET: return "It needs the internet for this";
-    case CP_ERR_PERMISSION: return "Allow it in IDK Companion";
+    case CP_ERR_PERMISSION: return "Allow it in VeloOS on your phone";
     case CP_ERR_MEMORY: return "Close an app and try again";
     case CP_ERR_MIC: return "End any call and try again";
     case CP_ERR_ROOM: return "Remove an app in Storage";
     case CP_ERR_BATTERY: return "It needs 30% or the charger";
     case CP_ERR_SERVER: return "Try again in a few minutes";
-    case CP_ERR_PLACE: return "Allow location in IDK Companion";
+    case CP_ERR_PLACE: return "Allow location in VeloOS on your phone";
     default: return "Try again in a moment";
     }
 }
@@ -520,7 +539,7 @@ const uint16_t *cp_pic(cp_pic_kind_t kind, int id, int *w, int *h, uint32_t *ver
     if (!st()) return NULL;
     pic_t *p = pic_at(kind, id, true);
     if (!p) return NULL;
-    double t = fig_now();
+    double t = p->used = fig_now();
     if (!p->px && p->asked < 3 && (!p->asked || t - p->at > PIC_AGAIN_S) && cp_on() && S->txn < TXN / 2 && !pic_coming(t))   // (a list's icons don't fill the queue the buttons use)
         if (cp_send((uint8_t[]){ 'R', '1', 'J', 1, (uint8_t)kind, (uint8_t)id }, 6) == FIG_OK) { p->asked++; p->at = t; }
     if (w) *w = p->w;
@@ -536,9 +555,22 @@ void cp_pic_drop(cp_pic_kind_t kind)
     if (!S->picN) { heap_caps_free(S->pic); S->pic = NULL; }
     if (S->jpgKind == kind) { heap_caps_free(S->jpg); S->jpg = NULL; S->jpgKind = 0; }
 }
+void cp_pic_trim(cp_pic_kind_t kind, int keep)
+{
+    for (;;) {
+        int old = -1, n = 0;
+        for (int i = 0; S && S->pic && i < S->picN; i++) {
+            if (S->pic[i].kind != kind) continue;
+            n++;
+            if (old < 0 || S->pic[i].used < S->pic[old].used) old = i;
+        }
+        if (n <= keep || fig_now() - S->pic[old].used < 0.5) return;      // (that one is on the glass)
+        heap_caps_free(S->pic[old].px); S->pic[old] = S->pic[--S->picN];
+    }
+}
 static bool pic_whole(int kind, int id)                  // all of the JPEG is here
 {
-    if (kind == CP_PIC_WALL) return fig__wall_set(S->jpg, S->jpgLen);
+    if (kind == CP_PIC_WALL) return id ? fig__wall_frame(id, S->jpg, S->jpgLen) : fig__wall_set(S->jpg, S->jpgLen);
     int w, h;
     if (!fig__jpeg_size(S->jpg, (size_t)S->jpgLen, &w, &h) || w > PIC_SIDE || h > PIC_SIDE) return false;
     pic_t *p = pic_at(kind, id, false);
@@ -553,12 +585,14 @@ static bool pic_whole(int kind, int id)                  // all of the JPEG is h
     p->v = ++S->picV;
     return ok;
 }
+bool cp_pic_arriving(void) { return S && S->jpg; }
 static void on_picture(const uint8_t *m, int n)          // m: after "R1J": 0x10, kind, id, number, length, where, bytes
 {
     if (m[0] == 0x14 && m[1] == CP_PIC_WALL) {           // the wallpaper taken away
         cp_send((uint8_t[]){ 'R', '1', 'J', 0x13, CP_PIC_WALL, 0, fig__wall_set(NULL, 0) }, 7);
         return;
     }
+    if (m[0] == 0x15) { fig__wall_play(); fig_comp_changed("figos.wall"); return; }   // all its frames are here: shown once now
     if (m[0] == 0x11) {                                  // it has none
         pic_t *p = pic_at(m[1], m[2], false);
         if (p && !p->px) p->asked = PIC_NONE;
@@ -958,6 +992,207 @@ static void on_update(const uint8_t *m, int n)           // m: after "R1U": stat
     S->up = u;
 }
 
+// ----- the phone's notifications and chats (R1K) -----
+
+__attribute__((weak)) bool board_notes(void) { return false; }   // the board shows them itself (it wakes its panel first)
+
+bool cp_note_next(cp_note_t *o)
+{
+    if (!S || !S->noteN) return false;
+    const char *b = S->note[0];                          // flags, wall, id, then four strings (ended by on_blob)
+    o->silent = b[0] & 1; o->reply = b[0] & 2; o->pic = (uint8_t)b[0] >> 2 & 31; o->sticker = b[0] & 0x80;
+    o->wall = get32((const uint8_t *)b + 1); o->id = get32((const uint8_t *)b + 5);
+    o->pkg = b + 9; o->app = o->pkg + strlen(o->pkg) + 1; o->title = o->app + strlen(o->app) + 1; o->text = o->title + strlen(o->title) + 1;
+    return true;
+}
+void cp_note_done(void)
+{
+    if (!S || !S->noteN) return;
+    heap_caps_free(S->note[0]);
+    memmove(&S->note[0], &S->note[1], (size_t)--S->noteN * sizeof S->note[0]);
+}
+uint32_t cp_notes_came(void) { return S ? S->noteCame : 0; }
+void cp_notes_cleared(const uint32_t *id, int n)
+{
+    uint8_t m[MSG] = { 'R', '1', 'K', 0x23 };
+    if (n > (MSG - 4) / 4) n = (MSG - 4) / 4;
+    for (int i = 0; i < n; i++) put32(m + 4 + 4 * i, id[i]);
+    if (n > 0) cp_send(m, 4 + 4 * n);
+}
+
+static int blob_ask(req_t *r, const void *m, int n)
+{
+    *r = (req_t){ .state = CP_WORKING, .until = fig_now() + ANSWER_S };
+    int rc = cp_send(m, n);
+    if (rc != FIG_OK) fail(r, err_of(rc));
+    return rc;
+}
+int cp_chats_ask(int app)
+{
+    if (!st()) return FIG_ERR_NO_MEM;
+    S->chatsV++;
+    return blob_ask(&S->chats, (uint8_t[]){ 'R', '1', 'K', 0x21, (uint8_t)app }, 5);
+}
+int cp_lines_ask(uint32_t id)
+{
+    if (!st()) return FIG_ERR_NO_MEM;
+    if (id != S->chatId) cp_lines_drop();
+    S->chatId = id;
+    S->linesV++;
+    uint8_t m[8] = { 'R', '1', 'K', 0x22 };
+    put32(m + 4, id);
+    return blob_ask(&S->lines, m, 8);
+}
+uint32_t cp_chat_open(void) { return S ? S->chatId : 0; }
+static cp_state_t list_of(const req_t *r, int have, uint32_t v, cp_err_t *err, int *n, uint32_t *version)
+{
+    if (err) *err = r->err;
+    if (n) *n = have;
+    if (version) *version = v;
+    return r->state;
+}
+cp_state_t cp_chats(cp_err_t *err, int *n, uint32_t *v)
+{
+    if (!S) { if (err) *err = CP_OK; if (n) *n = 0; if (v) *v = 0; return CP_IDLE; }
+    return list_of(&S->chats, S->chatsN, S->chatsV, err, n, v);
+}
+cp_state_t cp_lines(cp_err_t *err, int *n, uint32_t *v)
+{
+    if (!S) { if (err) *err = CP_OK; if (n) *n = 0; if (v) *v = 0; return CP_IDLE; }
+    return list_of(&S->lines, S->linesN, S->linesV, err, n, v);
+}
+bool cp_chat(int i, cp_chat_t *o) { if (!S || i < 0 || i >= S->chatsN) return false; *o = S->chat[i]; return true; }
+bool cp_line(int i, cp_line_t *o) { if (!S || i < 0 || i >= S->linesN) return false; *o = S->line[i]; return true; }
+void cp_lines_drop(void)
+{
+    if (!S) return;
+    heap_caps_free(S->linesText); S->linesText = NULL;
+    S->linesBytes = 0; S->linesN = 0; S->chatId = 0; S->lines = (req_t){ 0 }; S->linesV++;
+}
+void cp_chats_drop(void)
+{
+    if (!S) return;
+    cp_lines_drop();
+    heap_caps_free(S->chatsText); S->chatsText = NULL;
+    S->chatsBytes = 0; S->chatsN = 0; S->chats = (req_t){ 0 }; S->chatsV++;
+}
+
+// the string at *p, and *p past it; b[end] is 0 (on_blob), so one is always ended
+static const char *word(const char **p, const char *end)
+{
+    if (*p >= end) return end;
+    const char *s = *p;
+    *p += strlen(s) + 1;
+    return s;
+}
+
+// (b: taken over; b[n] == 0)
+static void chats_take(char *b, int n)
+{
+    const char *p = b, *end = b + n;
+    heap_caps_free(S->chatsText); S->chatsText = b; S->chatsBytes = n; S->chatsN = 0;
+    while (end - p >= 11 && S->chatsN < CP_CHATS_MAX) {      // id, wall, unread, flags (1: a group; the next five bits: its face's number), name, last
+        cp_chat_t *c = &S->chat[S->chatsN++];
+        c->id = get32((const uint8_t *)p); c->wall = get32((const uint8_t *)p + 4);
+        c->unread = (uint8_t)p[8]; c->group = p[9] & 1; c->face = (uint8_t)p[9] >> 1 & 31;
+        p += 10;
+        c->name = word(&p, end); c->last = word(&p, end);
+    }
+    S->chatsV++;
+}
+static void lines_take(char *b, int n)
+{
+    const char *p = b + 4, *end = b + n;
+    heap_caps_free(S->linesText); S->linesText = b; S->linesBytes = n; S->linesN = 0;
+    while (end - p >= 6 && S->linesN < CP_LINES_MAX) {       // wall, flags (1: mine; five bits: a picture's number; 64: a sticker), who, text
+        cp_line_t *l = &S->line[S->linesN++];
+        l->wall = get32((const uint8_t *)p); l->mine = p[4] & 1; l->pic = (uint8_t)p[4] >> 1 & 31; l->sticker = p[4] & 64;
+        p += 5;
+        l->who = word(&p, end); l->text = word(&p, end);
+    }
+    S->linesV++;
+}
+const void *cp_chats_blob(int *n) { *n = S ? S->chatsBytes : 0; return *n ? S->chatsText : NULL; }
+const void *cp_lines_blob(int *n) { *n = S ? S->linesBytes : 0; return *n ? S->linesText : NULL; }
+static char *copy(const void *b, int n)
+{
+    char *c = n > 0 && n <= BLOB_MAX ? heap_caps_malloc((size_t)n + 1, MALLOC_CAP_SPIRAM) : NULL;
+    if (c) { memcpy(c, b, (size_t)n); c[n] = 0; }
+    return c;
+}
+void cp_chats_put(const void *b, int n) { char *c = st() ? copy(b, n) : NULL; if (c) chats_take(c, n); }
+void cp_lines_put(const void *b, int n)
+{
+    char *c = S && n >= 4 && get32(b) == S->chatId ? copy(b, n) : NULL;
+    if (c) lines_take(c, n);
+}
+
+// A whole blob of n bytes, b[n] == 0; taken over (freed here when it isn't kept)
+static void on_blob(int kind, char *b, int n)
+{
+    if (kind == 1 && n >= 13) {
+        uint32_t id = get32((uint8_t *)b + 5), sum = 2166136261u;
+        for (int i = 0; i < n; i++) sum = (sum ^ (uint8_t)b[i]) * 16777619u;
+        uint8_t ack[8] = { 'R', '1', 'K', 0x20 };
+        put32(ack + 4, id);
+        cp_send(ack, 8);
+        if (id == S->noteLast && sum == S->noteLastSum) { heap_caps_free(b); return; }   // sent again: the ack was lost
+        int words = 0;
+        for (int i = 9; i <= n; i++) words += !b[i];
+        if (words < 4) { heap_caps_free(b); return; }
+        S->noteLast = id; S->noteLastSum = sum; S->noteCame++;
+        if (S->noteN == NOTES_WAIT) cp_note_done();      // (the panel didn't come on for six of them)
+        S->note[S->noteN++] = b;
+        return;
+    }
+    if (kind == 2 && open_req(&S->chats)) {
+        chats_take(b, n);
+        done(&S->chats);
+        return;
+    }
+    if (kind == 3 && n >= 4 && open_req(&S->lines) && get32((uint8_t *)b) == S->chatId) {
+        lines_take(b, n);
+        done(&S->lines);
+        return;
+    }
+    heap_caps_free(b);
+}
+
+static void on_notes(const uint8_t *m, int n)            // m: after "R1K"
+{
+    if (m[0] == 0x11 && n >= 5) {                        // cleared on the phone
+        uint32_t id = get32(m + 1);
+        for (int i = 0; i < S->noteN; i++) if (get32((uint8_t *)S->note[i] + 5) == id) S->note[i][0] |= 1;
+        fig_note_phone_gone(id);
+        return;
+    }
+    if (m[0] == 0x12 && n >= 2) {                        // it can't: 1 notification access is off
+        cp_err_t e = m[1] == 1 ? CP_ERR_PERMISSION : CP_ERR_REFUSED;
+        if (open_req(&S->chats)) { fail(&S->chats, e); S->chatsV++; }
+        if (open_req(&S->lines)) { fail(&S->lines, e); S->linesV++; }
+        return;
+    }
+    if (m[0] != 0x10 || n < 8) return;                   // kind, number, the whole's length, where, bytes
+    int len = m[3] | m[4] << 8, at = m[5] | m[6] << 8, k = n - 7;
+    if (!len || len > BLOB_MAX || at % BLOB_PART || at + k > len || (k != BLOB_PART && at + k != len)) return;
+    if (!S->blob || m[1] != S->blobKind || m[2] != S->blobSeq || len != S->blobLen) {
+        heap_caps_free(S->blob);
+        S->blob = heap_caps_malloc((size_t)len + 1, MALLOC_CAP_SPIRAM);
+        if (!S->blob) return;
+        S->blobKind = m[1]; S->blobSeq = m[2]; S->blobLen = S->blobLeft = len;
+        memset(S->blobGot, 0, sizeof S->blobGot);
+    }
+    int part = at / BLOB_PART;
+    if (S->blobGot[part >> 3] >> (part & 7) & 1) return;
+    S->blobGot[part >> 3] |= (uint8_t)(1 << (part & 7));
+    memcpy(S->blob + at, m + 7, (size_t)k);
+    if (S->blobLeft -= k) return;
+    char *b = (char *)S->blob;
+    b[len] = 0;
+    S->blob = NULL;
+    on_blob(m[1], b, len);
+}
+
 // ----- the phone's messages -----
 
 bool cp_msg(const void *msg, int n)
@@ -976,6 +1211,7 @@ bool cp_msg(const void *msg, int n)
     case 'J': on_picture(m + 3, n - 3); return true;
     case 'B': fig__face_msg(m + 3, n - 3); return true;   // the watch faces (sys/face.c)
     case 'E': on_calendar(m + 3, n - 3); return true;
+    case 'K': on_notes(m + 3, n - 3); return true;
     case 'R':                                             // a reply's: 1 sent, 0 no such notification, 2 it takes no reply
         if (n < 8 || !open_req(&S->reply) || get32(m + 4) != S->key) return true;
         if (m[3] == 1) done(&S->reply); else fail(&S->reply, CP_ERR_REFUSED);
@@ -1045,6 +1281,11 @@ void cp_step(void)
     cp_state_t shelf = S->store.state, get = S->get.state;
     timeout(&S->store, t); timeout(&S->get, t);
     if (shelf != S->store.state || get != S->get.state) S->shelfV++;
+    cp_state_t chats = S->chats.state, lines = S->lines.state;
+    timeout(&S->chats, t); timeout(&S->lines, t);
+    if (chats != S->chats.state) S->chatsV++;
+    if (lines != S->lines.state) S->linesV++;
+    if (!board_notes()) for (cp_note_t nt; cp_note_next(&nt); cp_note_done()) fig_note_phone(&nt, true);
     if (S->cam.state != CP_CAM_OFF && S->cam.state != CP_CAM_FAILED && on && t - S->camAliveAt > CAM_ALIVE_S) {
         S->camAliveAt = t;                               // (the phone closes its camera when this stops coming)
         cp_send("R1C\x05\0", 5);

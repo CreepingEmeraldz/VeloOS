@@ -1,0 +1,7 @@
+# it stops answering: figOS starts again without it (here the simulator ends, exit 4)
+console gpu on
+wait 6
+console gpu
+console gpufake hang
+open activity
+wait 2

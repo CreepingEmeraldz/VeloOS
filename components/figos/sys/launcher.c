@@ -13,14 +13,20 @@
 //
 // Icons are the apps' artwork (ui/app_icon.h): an analytic disc at the exact size and the glyph's masks resampled from
 // the nearest made size above, every frame, so nothing is rasterised or cached while the sphere scales them.
+//
+// An app held half a second: what can be done with it (Open, Add to group, About, Uninstall: groups.c). A group of apps is
+// one icon here, in the place of its first.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "fig_os.h"
 #include "figos.h"
 #include "fig_list.h"
+#include "groups.h"
 #include "shapes.h"
 #include "fig_sheet.h"
 #include "widgets.h"
@@ -46,13 +52,33 @@ static int nE;
 // Debug only, for measuring the grid's scroll (design/os/performance.md): the setting "dbg.grid" N adds N placeholder
 // entries after Settings (bin/figos-board set dbg.grid 20; 0 or unset: none, as shipped). Read when the launcher opens.
 static int nPh;
-static const fig_app_t *ent_app(int i)     // NULL: Settings (or a placeholder)
+// An app, or a group of them (groups.h) in the place of its first: the group's number, −1: an app. Made again when the
+// apps or the groups change (ents_fill).
+typedef struct { const fig_app_t *app; int8_t grp; } ent_t;
+static ent_t *ents;                       // [MAXE], PSRAM
+static int nApps;                         // of them; then Settings, then the placeholders
+static uint32_t entsAt;                   // what they were made from
+static uint32_t ents_sum(void) { return fig__groups_version * 1000 + (uint32_t)fig_app_count(); }
+static void ents_fill(void)
 {
-    for (int k = 0; k < fig_app_count(); k++) if (fig_app_at(k)->on_open && i-- == 0) return fig_app_at(k);
-    return NULL;
+    if (!ents) ents = heap_caps_calloc(MAXE, sizeof *ents, MALLOC_CAP_SPIRAM);
+    uint32_t had = 0;                     // the groups that stand already, a bit each
+    nApps = 0;
+    for (int k = 0; ents && k < fig_app_count() && nApps < MAXE - 1; k++) {
+        const fig_app_t *a = fig_app_at(k);
+        if (!a->on_open) continue;
+        const int g = fig__group_of(a);
+        if (g >= 0 && had >> g & 1) continue;
+        if (g >= 0) had |= 1u << g;
+        ents[nApps++] = (ent_t){ g < 0 ? a : NULL, (int8_t)g };
+    }
+    entsAt = ents_sum();
+    nE = nApps + 1 + nPh;
+    if (nE > MAXE) nE = MAXE;
 }
-static int ent_apps(void) { int n = 0; while (ent_app(n)) n++; return n; }
-static int ent_count(void) { int n = ent_apps() + 1 + nPh; return n > MAXE ? MAXE : n; }
+static const fig_app_t *ent_app(int i) { return i >= 0 && i < nApps ? ents[i].app : NULL; }     // NULL: a group, Settings (or a placeholder)
+static int ent_grp(int i) { return i >= 0 && i < nApps ? ents[i].grp : -1; }
+static int ent_apps(void) { return nApps; }
 static bool ent_ph(int i) { return i > ent_apps(); }
 static const char *ent_name(int i)
 {
@@ -60,7 +86,7 @@ static const char *ent_name(int i)
     static int w;
     if (ent_ph(i)) { w ^= 1; snprintf(ph[w], sizeof ph[w], "Entry %02d", i - ent_apps()); return ph[w]; }
     const fig_app_t *a = ent_app(i);
-    return a ? a->name : "Settings";
+    return a ? a->name : ent_grp(i) >= 0 ? fig__group_name(ent_grp(i)) : "Settings";
 }
 static const fig_theme_t *ent_theme(int i) { const fig_app_t *a = ent_app(i); return fig_theme_for_seed(a ? fig_app_seed(a) : fig_system_seed()); }
 
@@ -68,6 +94,7 @@ static void ent_open(int i, float cx, float cy, float r)
 {
     if (ent_ph(i)) return;
     fig_sfx(FIG_SFX_CLICK);
+    if (ent_grp(i) >= 0) { fig__group_open(ent_grp(i), cx, cy, r); return; }
     fig_nav_open_from(cx, cy, r);
     const fig_app_t *a = ent_app(i);
     if (a) a->on_open();
@@ -75,14 +102,13 @@ static void ent_open(int i, float cx, float cy, float r)
     fig_nav_open_from(0, 0, 0);
 }
 
-/// An entry's icon: a circle of size px round (cx, cy) through f, at alpha a, dimmed to dim (a multiply toward black);
-/// its glyph from the size cache; its state (ring, badge); pressed: the 10 % state layer.
-static void draw_icon(int i, const fig_xf_t *f, float a, float cx, float cy, float size, float dim, bool pressed)
+/// Its artwork (ui/app_icon.h), else its own drawing or its glyph on a disc; the Settings entry: the OS's artwork.
+static void draw_art(int i, const fig_xf_t *f, float a, float cx, float cy, float size, float dim)
 {
+    if (ent_grp(i) >= 0) { fig__group_icon(f, a, ent_grp(i), cx, cy, size, dim); return; }
     const fig_app_t *app = ent_app(i);
-    const fig_theme_t *th = ent_theme(i), *sys = fig_theme();
-    float r = size / 2;
-    // its artwork (ui/app_icon.h), else its own drawing or its glyph on a disc; the Settings entry: the OS's artwork
+    const fig_theme_t *th = ent_theme(i);
+    const float r = size / 2;
     fig__set_theme(th);
     if (app) fig_app_icon_dim(f, a, app, cx, cy, size, dim);
     else if (ent_ph(i) || !fig_app_icon_art(f, a, &FIG_SETTINGS_ICON, cx, cy, size, dim)) {
@@ -91,6 +117,40 @@ static void draw_icon(int i, const fig_xf_t *f, float a, float cx, float cy, flo
         fig_icon(f, ent_ph(i) ? FIG_ICON_ADD : FIG_ICON_SETTINGS, cx, cy, size * 0.6f, fig_rgb(on.r * dim, on.g * dim, on.b * dim), a);
     }
     fig__set_theme(NULL);
+}
+/// What waits in it: a group's, all its apps'.
+static int ent_badge(int i)
+{
+    const fig_app_t *app = ent_app(i);
+    int b = app && app->badge ? app->badge() : 0;
+    for (int k = 0; ent_grp(i) >= 0 && (app = fig__group_app(ent_grp(i), k)); k++) if (app->badge) b += app->badge();
+    return b;
+}
+static int artQuick;            // how the grid being drawn asks for its icons (grid_draw)
+/// An icon's picture, px across: full size while all of them have room (gfx.c SPRITE_ROOM), else a little under it, put a little larger:
+/// a picture that had to go is drawn again as it comes back, in the middle of the scroll.
+/// (108 and 92: with the GPU's border a row of it is 112 or 96 px, nothing lost; 92 is a size the artwork has. 28 icons of 110 were 840 KB, over
+/// what there is room for: each row that came in was drawn anew)
+static int pic_size(void) { return nE <= 15 ? 108 : gfx_pics_padded() ? 92 : 100; }
+static void art_draw(void *ctx, int x, int y)
+{
+    const fig_xf_t f = { 1, x, y };
+    extern void fig__app_icon_fast(int how);
+    fig__app_icon_fast(0);                                  // (once for the whole motion: drawn well)
+    const float d = pic_size();
+    draw_art(*(int *)ctx, &f, 1, d / 2, d / 2, d, 1);
+    fig__app_icon_fast(artQuick);
+}
+/// An entry's icon: a circle of size px round (cx, cy) through f, at alpha a, dimmed to dim (a multiply toward black);
+/// its glyph from the size cache; its state (ring, badge); pressed: the 10 % state layer.
+static void draw_icon(int i, const fig_xf_t *f, float a, float cx, float cy, float size, float dim, bool pressed)
+{
+    const fig_app_t *app = ent_app(i);
+    const fig_theme_t *sys = fig_theme();
+    float r = size / 2;
+    // while the grid moves, its picture (they don't overlap: a row's step is more than an icon's size)
+    if (!listMode && gfx_sprite(&nE, (uint32_t)i, pic_size(), pic_size(), art_draw, &i, FIG_X(f, cx - r), FIG_Y(f, cy - r), size * f->k, size * f->k, 0, FIG_H, a * dim)) shape_clip_round(true);
+    else draw_art(i, f, a, cx, cy, size, dim);
     if (pressed) fig_circle(f, cx, cy, r, sys->onSurface, a * FIG_STATE_PRESSED);
     float p = app && app->progress ? app->progress() : -1;
     if (p >= 0) {
@@ -98,7 +158,7 @@ static void draw_icon(int i, const fig_xf_t *f, float a, float cx, float cy, flo
         fig_gfx_arc(FIG_X(f, cx), FIG_Y(f, cy), (r + 6) * f->k, 4 * f->k, -PI_F / 2, -PI_F / 2 + 2 * PI_F * clamp01(p),
                 fig_rgb(rc.r * dim, rc.g * dim, rc.b * dim), a);
     }
-    int b = app && app->badge ? app->badge() : 0;
+    const int b = ent_badge(i);
     if (b > 0) {
         float bx = cx + r * 0.72f, by = cy - r * 0.72f, br = 15 * (size / ISZ < 0.6f ? 0.6f : size / ISZ);
         fig_color_t tc = sys->tertiary, ink = sys->surfaceContainerLow;
@@ -118,6 +178,7 @@ static void draw_icon(int i, const fig_xf_t *f, float a, float cx, float cy, flo
 // ----- A · the grid -----
 
 static struct {
+    int quick;                   // it moves, 2: by pixels a frame: the icons drawn the quick way (app_icon.c)
     float v, s0, idle, edgeH;    // scroll px along the sphere; where a drag began; s since it moved; the EdgeButton's height
     bool drag;
     fling_t fl;
@@ -130,8 +191,17 @@ static struct {
 static int rows;
 // The knob (fig_hw.h): a turn moves a focus ring from app to app in reading order, the grid gliding to keep its row at
 // the centre and its name shown under it; the knob's press opens the app in focus (as a tap on it would). A touch
-// puts the focus away.
-static struct { int at; fig_spring_t v, ring; bool gliding; } K = { -1 };
+// puts the focus away. At the grid's end the name gives the bottom back to "List view" once the knob rests. With the setting
+// "launcher.crown" 0 (Settings › Display) a turn only scrolls, and its press is home as ever.
+static struct { int at; float t; fig_spring_t v, ring, name; bool gliding; } K = { -1 };
+static int8_t picks = -1;                   // (read again as the launcher opens)
+int fig__launcher_picks(int set)            // does the knob pick apps? (< 0: only asked)
+{
+    char v[4] = "";
+    if (set >= 0) { picks = (int8_t)(set > 0); settings_set("launcher.crown", picks ? "1" : "0"); }
+    if (picks < 0) picks = !(settings_get("launcher.crown", v, sizeof v) && !strcmp(v, "0"));
+    return picks;
+}
 static float vmax(void) { float m = (rows - 1) * V - T0 * RS; return m > 0 ? m : 0; }
 static float rubber(float d) { return 120 * (1 - expf(-d / 260)); }
 
@@ -169,14 +239,19 @@ static void grid_reset(bool atEnd)
     G.edgeH = edge_target();
     fig_spring_init(&G.ind, 0, FIG_SPRING_WEAR_FAST_EFFECTS, 0.002f);
     K.at = -1; K.gliding = false;
+    fig_spring_init(&K.name, 0, FIG_SPRING_WEAR_FAST_EFFECTS, 0.002f);
     fig_spring_init(&K.ring, 0, FIG_SPRING_WEAR_FAST_EFFECTS, 0.002f);
 }
 
 static bool grid_step(float dt)
 {
+    static float was;
     bool moving = G.drag;
     fig_spring_to(&K.ring, K.at >= 0 ? 1 : 0);
     fig_spring_step(&K.ring, dt);
+    K.t += dt;
+    fig_spring_to(&K.name, K.at >= 0 && (K.t < 1.5f || edge_target() <= 0) ? 1 : 0);
+    fig_spring_step(&K.name, dt);
     if (K.gliding && !G.drag) {
         K.gliding = fig_spring_step(&K.v, dt);
         G.v = K.v.value;
@@ -202,6 +277,8 @@ static bool grid_step(float dt)
         }
     }
     G.idle = moving ? 0 : G.idle + dt;
+    G.quick = !moving ? 0 : fabsf(G.v - was) > 2.5f ? 2 : 1;
+    was = G.v;
     {                                                       // a finger's scroll: a place on the lights, as the knob's (rotary.c)
         extern void fig__touch_lit(void *ctl, float level, bool value, bool changing);
         float m = vmax();
@@ -216,10 +293,46 @@ static bool grid_step(float dt)
     return moving;
 }
 
+/// The icons' pictures a drag needs, a few steps a round (gfx.h gfx_sprite_ahead): those in sight, then the rows next to
+/// them; in a motion the row about to come in.
+static bool ahead_icon(int i) { return i >= 0 && i < nE && gfx_sprite_ahead(&nE, (uint32_t)i, pic_size(), pic_size(), art_draw, &i); }
+static void grid_ahead(void)
+{
+    static float was;
+    static int way = 1;
+    if (!gfx_ahead_ok()) return;
+    int first = 0, last = nE - 1;
+    while (first < nE && !geo(first).vis) first++;
+    while (last > first && !geo(last).vis) last--;
+    if (first >= nE) return;
+    if (G.v != was) way = G.v > was ? 1 : -1;
+    was = G.v;
+    if (!gfx_probing()) {
+        for (int k = 1; k <= 3; k++) while (gfx_ahead_ok() && ahead_icon(way > 0 ? last + k : first - k)) {}
+        return;
+    }
+    int left = 6;
+    for (int i = first; i <= last && left; i++) while (left && ahead_icon(i)) left--;
+    for (int k = 1; k <= 3 && left; k++) while (left && ahead_icon(way > 0 ? last + k : first - k)) left--;
+}
+
+void fig__ind_draw(const fig_xf_t *f, float a, float pos, float size);   // (ui/list.c)
 static void grid_draw(const fig_xf_t *f, float a)
 {
+    const bool first = a >= 1 && !gfx_probing() && gfx_live_now() && gfx_blank();
     // the rim rows' circles reach past the glass: what's outside it is never sent, so it isn't filled either
+    extern void fig__app_icon_fast(int how), fig__app_icon_keep(bool on);
     shape_clip_round(true);
+    const int quick = a >= 0.999f && !fig_nav_moving() ? G.quick : 0;
+    if (quick == 2) gfx_coarse();
+    fig__app_icon_fast(artQuick = quick);
+    fig__app_icon_keep(a >= 0.999f && f->k > 0.999f);
+    gfx_sprites_most(4);                                    // (a scroll that began before they were ready)
+    if (first) {                                            // (on the black frame, before anything is on it: gfx.h gfx_sprite_ready)
+        for (int i = 0; i < nE; i++) if (geo(i).vis && geo(i).r >= 2) gfx_sprite_ready(&nE, (uint32_t)i, pic_size(), pic_size(), art_draw, &i);
+        if (!gfx_sprites_apart()) grid_ahead();
+        shape_clip_round(true);
+    }
     for (int i = 0; i < nE; i++) {
         geo_t g = geo(i);
         if (!g.vis || g.r < 2) continue;
@@ -230,25 +343,29 @@ static void grid_draw(const fig_xf_t *f, float a)
             fig_gfx_arc(FIG_X(f, g.x), FIG_Y(f, g.y), (g.r * grow + 9) * f->k, 5 * f->k, 0, 2 * PI_F, rc, a * K.ring.value);
         }
     }
+    gfx_sprites_most(0);
+    fig__app_icon_fast(artQuick = 0);
+    fig__app_icon_keep(false);
     shape_clip_round(false);
-    if (K.at >= 0 && K.ring.value > 0.01f) {                // its name, under it, at the glass's bottom
+    gfx_sprites_go();                                       // (the board puts them while the next ones are drawn)
+    if (a >= 1 && (!first || gfx_sprites_apart())) grid_ahead();
+    if (K.at >= 0 && K.name.value > 0.01f) {                // its name, under it, at the glass's bottom
         geo_t g = geo(K.at);
         if (g.vis) {
             const fig_text_layer_t *nl = fig_text_layer(&FIG_TYPE_TITLE_MEDIUM, ent_name(K.at), 300, 1, FIG_TEXT_CENTER);
             if (nl) {
                 float w = nl->box_w + 2 * FIG_PAD_BUTTON, h = nl->box_h + FIG_SPACE_M, y = FIG_REF_H - 64 - h;
-                fig_rrect(f, C - w / 2, y, w, h, h / 2, fig_theme()->surfaceContainerHigh, a * K.ring.value);
-                fig_layer(nl, f, C - nl->box_w / 2, y + (h - nl->box_h) / 2, fig_theme()->onSurface, a * K.ring.value);
+                fig_rrect(f, C - w / 2, y, w, h, h / 2, fig_theme()->surfaceContainerHigh, a * K.name.value);
+                fig_layer(nl, f, C - nl->box_w / 2, y + (h - nl->box_h) / 2, fig_theme()->onSurface, a * K.name.value);
             }
         }
     }
     // "List view": the EdgeButton, its label above a three-bar icon (reference 3)
-    fig_edge_button_stacked(f, a, G.edgeH * (1 - K.ring.value), FIG_ICON_LIST, "List view", false, G.edgePressed);
-    float m = vmax();
-    if (m > 0) {
-        float pos = clamp01(G.v / m), size = FIG_REF_H / (m + FIG_REF_H);
-        fig_scroll_indicator(f, a * clamp01(G.ind.value), pos, size < 0.15f ? 0.15f : size);
-    }
+    const int64_t bar0 = esp_timer_get_time();
+    const float m = vmax(), pos = m > 0 ? clamp01(G.v / m) : 0, size = fmaxf(FIG_REF_H / (m + FIG_REF_H), 0.15f), ia = a * clamp01(G.ind.value);
+    fig_edge_button_stacked(f, a, G.edgeH * (1 - K.name.value), FIG_ICON_LIST, "List view", false, G.edgePressed);
+    if (m > 0) fig__ind_draw(f, ia, pos, size);
+    if (gfx_live_now()) gfx_live_part(GFX_PART_BARS, bar0);
 }
 
 static int grid_hit(float x, float y)
@@ -257,7 +374,7 @@ static int grid_hit(float x, float y)
     return -1;
 }
 
-static bool on_edge(float x, float y) { return G.edgeH > 40 && fig_edge_button_hit(G.edgeH, x, y); }
+static bool on_edge(float x, float y) { return G.edgeH > 40 && K.name.value < 0.5f && fig_edge_button_hit(G.edgeH, x, y); }
 
 // ----- B · the list -----
 
@@ -280,20 +397,35 @@ static float list_edge_target(void)
 
 static int listFocus = -1;                                       // the row the knob brought to the middle (−1: none)
 static float listFocusT;                                         // s since the knob last turned it
+static fig_spring_t listRing;                                    // its ring's alpha
+/// The knob's row: a ring over it, as the grid's (in the row's own picture it stayed on the row that had it as the list began to move).
+static void list_ring(const fig_xf_t *f, float a)
+{
+    extern bool fig__list_row(fig_list_t *L, int i, float box[4]);
+    float b[4];
+    if (listFocus < 0 || listRing.value <= 0.01f || !fig__list_row(L, listFocus, b)) return;
+    const fig_color_t c = fig_theme()->onSurface;
+    const float w = FIG_STROKE_MARK, r = (b[3] - w) / 2, y = b[1] + b[3] / 2, x0 = b[0] + b[3] / 2, x1 = b[0] + b[2] - b[3] / 2;
+    a *= listRing.value;
+    fig_gfx_arc(FIG_X(f, x0), FIG_Y(f, y), r * f->k, w * f->k, PI_F / 2, 3 * PI_F / 2, c, a);
+    fig_gfx_arc(FIG_X(f, x1), FIG_Y(f, y), r * f->k, w * f->k, -PI_F / 2, PI_F / 2, c, a);
+    fig_rrect(f, x0, y - r - w / 2, x1 - x0, w, 0, c, a);
+    fig_rrect(f, x0, y + r - w / 2, x1 - x0, w, 0, c, a);
+}
 static void list_item(fig_list_t *l, int i, const fig_xf_t *f, float a, float w, float h, float r, bool pressed)
 {
     const fig_theme_t *th = fig_theme();
     if (i == l->n - 1) return;                                   // the spacer under the EdgeButton
     int e = order[i];
-    if (i == listFocus && listFocusT < 4) fig_rrect(f, 0, 0, w, h, h / 2, th->surfaceContainerHigh, a);   // the knob's row
     if (pressed) fig_rrect(f, 0, 0, w, h, h / 2, th->onSurface, a * FIG_STATE_PRESSED);
     draw_icon(e, f, a, 34 + 40, h / 2, 80, 1, false);
     const fig_app_t *app = ent_app(e);
-    int b = app && app->badge ? app->badge() : 0;
+    const int b = ent_badge(e);
     float p = app && app->progress ? app->progress() : -1;
     char st[32] = "";
     if (b > 0) snprintf(st, sizeof st, b == 1 ? "1 needs you" : "%d need you", b);
     else if (p >= 0) snprintf(st, sizeof st, "Running");
+    else if (ent_grp(e) >= 0) { const int k = fig__group_apps(ent_grp(e)); snprintf(st, sizeof st, k == 1 ? "1 app" : "%d apps", k); }
     const fig_text_layer_t *nl = fig_text_layer(&FIG_TYPE_TITLE_MEDIUM, ent_name(e), w - 140, 1, FIG_TEXT_LEFT);
     float nh = nl ? nl->box_h : 30;
     const fig_text_layer_t *sl = st[0] ? fig_text_layer(&FIG_TYPE_BODY_SMALL, st, w - 140, 1, FIG_TEXT_LEFT) : NULL;
@@ -319,6 +451,8 @@ static void list_reset(bool atEnd)
     sl_layout(&L->sl);
     listEdgeH = list_edge_target();
     listEdgePressed = false;
+    listFocus = -1;
+    fig_spring_init(&listRing, 0, FIG_SPRING_WEAR_FAST_EFFECTS, 0.002f);
 }
 
 // ----- the screen -----
@@ -330,21 +464,63 @@ static void set_mode(bool list, bool atEnd)
     if (list) list_reset(atEnd); else grid_reset(atEnd);
 }
 
+static double downAt = -1;                // a finger went down on an app then (-1: none, or it moved): the long press
+static float downX, downY;
+static int held_at(void)                 // the entry under it, still
+{
+    if (!listMode) return G.pressed;
+    return L && L->pressed >= 0 && L->pressed < L->n - 1 ? order[L->pressed] : -1;
+}
+/// Held long enough: what can be done with that app. (A group opens: its page has what can be done with it.)
+static void hold_step(void)
+{
+    const int i = held_at();
+    if (i < 0) downAt = -1;
+    if (downAt < 0 || fig_now() - downAt < FIG_HOLD_S || fig_nav_top() != &FIG_SCREEN_LAUNCHER || fig_nav_moving()) return;
+    downAt = -1;
+    if (ent_ph(i)) return;
+    float x = downX, y = downY, r = 40;
+    if (listMode) { x = 34 + 40 + 26; L->pressed = -1; }
+    else { const geo_t g = geo(i); x = g.x; y = g.y; r = g.r; G.pressed = -1; }
+    if (ent_grp(i) >= 0) { extern void fig__nav_touch_taken(void); fig__nav_touch_taken(); ent_open(i, x, y, r); }
+    else fig__app_menu(ent_app(i), x, y, r);
+}
+/// An app came or went, or a group did, while the launcher is there: its entries again, where they were.
+static void ents_step(void)
+{
+    if (entsAt == ents_sum()) return;
+    ents_fill();
+    gfx_sprites_drop();
+    K.at = listFocus = -1;
+    if (!listMode || !L) { rows = (nE + 2) / 3; if (G.v > vmax()) G.v = vmax(); return; }
+    const int at = L->sl.anchor; const float edge = L->sl.anchor_edge; const bool up = L->sl.anchor_up;
+    list_reset(false);
+    L->sl.anchor = at < L->n ? at : L->n - 1; L->sl.anchor_edge = edge; L->sl.anchor_up = up;
+    sl_scroll_by(&L->sl, 0);
+    sl_layout(&L->sl);
+    listEdgeH = list_edge_target();
+}
 static void l_enter(void)
 {
     char v[8] = "";
     nPh = settings_get("dbg.grid", v, sizeof v) ? atoi(v) : 0;
     nPh = nPh < 0 ? 0 : nPh;
-    nE = ent_count();
+    ents_fill();
+    picks = -1;
+    downAt = -1;
     listMode = settings_get("launcher", v, sizeof v) && !strcmp(v, "list");
     if (listMode) list_reset(false); else grid_reset(false);
 }
 
 static void l_step(float dt)
 {
-    if (!listMode) { grid_step(dt); fig_nav_scroll_away(G.v); return; }   // TimeText scrolls away with the first row
+    ents_step();
+    hold_step();
+    if (!listMode) { extern void fig__list_moves(bool on); fig__list_moves(grid_step(dt)); fig_nav_scroll_away(G.v); return; }   // TimeText scrolls away with the first row
     if (!L) return;
     listFocusT += dt;
+    fig_spring_to(&listRing, listFocus >= 0 && listFocusT < 4 ? 1 : 0);
+    fig_spring_step(&listRing, dt);
     bool moving = L->sl.dragging || L->sl.fling.on;
     fig_list_step(L, dt);
     sl_layout(&L->sl);
@@ -357,11 +533,13 @@ static void l_draw(const fig_xf_t *f, float a)
     if (!listMode) { grid_draw(f, a); return; }
     if (!L) return;
     fig_list_draw(L, f, a);
+    list_ring(f, a);
     fig_edge_button_stacked(f, a, listEdgeH, FIG_ICON_APPS, "Grid view", false, listEdgePressed);
 }
 
 static void l_press(float x, float y, bool down)
 {
+    downAt = down ? fig_now() : -1; downX = x; downY = y;
     if (listMode) {
         if (!L) return;
         if (down) listFocus = -1;
@@ -400,19 +578,33 @@ static int list_middle(void)
 
 static bool l_rotary(int d)
 {
+    extern void fig__rotary_place(float v);
+    if (!fig__launcher_picks(-1)) {                         // it only scrolls
+        extern void fig__rotary_pass(void);
+        listFocus = K.at = -1;
+        if (listMode) { fig__rotary_pass(); return false; } // (as any list)
+        const float m = vmax(), from = K.gliding ? K.v.target : G.v, to = fminf(fmaxf(from + d * 96.0f, 0), m);
+        if (fabsf(to - from) < 0.5f) {                      // an end: a bump
+            if (!K.gliding && !G.drag && !G.backOn) { fig_spring_init(&G.back, G.v, (fig_spring_spec_t){ 300, 0.82f }, 0.3f); fig_spring_kick(&G.back, d < 0 ? -900 : 900); G.fl.on = false; G.backOn = true; }
+            return false;
+        }
+        if (!K.gliding) fig_spring_init(&K.v, G.v, FIG_SPRING_WEAR_STANDARD_FAST_SPATIAL, 0.3f);
+        fig_spring_to(&K.v, to);
+        K.gliding = true; G.fl.on = false; G.backOn = false;
+        fig__rotary_place(m > 0 ? to / m : 0);
+        return true;
+    }
     if (listMode) {                                         // the list: one row a detent, the row reaching the middle lit
         if (!L) return false;
-        scaling_list_t *l = &L->sl;
         d = fig_rotary_for(d, L->n - 1);
         int at = listFocus >= 0 && listFocusT < 4 ? listFocus : list_middle();
         int to = at < 0 ? 0 : at + d;
         if (to < 0) to = 0;
         if (to > L->n - 2) to = L->n - 2;
         if (at >= 0 && to == at) return false;              // an end: a bump
-        sl_step_items(l, to - (at < 0 ? 0 : at));
+        sl_step_to(&L->sl, to);
         L->idle = 0;
         listFocus = to; listFocusT = 0;
-        extern void fig__rotary_place(float v);
         extern void fig__leds_tint(uint32_t rgb);
         extern uint32_t fig__leds_app_rgb(const fig_app_t *app);
         fig__rotary_place(L->n > 2 ? to / (float)(L->n - 2) : 0);
@@ -428,14 +620,13 @@ static bool l_rotary(int d)
         at = row * 3 + (d > 0 ? 0 : 2);
     }
     if (at < 0 || at >= nE) { if (K.at < 0) return false; at = at < 0 ? 0 : nE - 1; if (at == K.at) return false; }
-    K.at = at;
+    K.at = at; K.t = 0;
     float tv = (at / 3) * V - T0 * RS;                      // its row at the centre (the ends clamp as a drag's do)
     tv = tv < 0 ? 0 : tv > vmax() ? vmax() : tv;
     if (!K.gliding) fig_spring_init(&K.v, G.v, FIG_SPRING_WEAR_EXPRESSIVE_FAST_SPATIAL, 0.3f);
     fig_spring_to(&K.v, tv);
     K.gliding = true; G.fl.on = false; G.backOn = false;
     fig_sfx(FIG_SFX_CLICK);
-    extern void fig__rotary_place(float v);
     extern void fig__leds_tint(uint32_t rgb);
     fig__rotary_place(nE > 1 ? at / (float)(nE - 1) : 0);
     const fig_app_t *fa = ent_app(at);                     // the lights take the colour of the app in focus

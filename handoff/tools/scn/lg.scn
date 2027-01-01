@@ -1,0 +1,47 @@
+# launcher list/grid with the finger and the crown between
+wait 1
+press bottom
+wait 1.5
+expect screen apps
+tap 233 400
+wait 0.7
+drag 233 380 233 40 0.12
+wait 0.3
+drag 233 380 233 40 0.12
+wait 0.3
+drag 233 380 233 40 0.12
+wait 1.6
+shot a0
+tap 233 400
+wait 0.05
+drag 233 100 233 380 0.1
+wait 0.6
+shot a1
+drag 233 380 233 40 0.12
+wait 0.2
+drag 233 380 233 40 0.12
+wait 0.2
+drag 233 380 233 40 0.12
+wait 1.6
+shot a2
+tap 233 400
+wait 0.02
+tap 233 400
+wait 0.02
+tap 233 400
+wait 1
+shot a3
+wait 4
+shot a4
+tap 233 400
+wait 1
+shot a5
+drag 233 380 233 40 0.12
+tap 233 400
+wait 0.4
+shot a6
+wait 3
+shot a7
+tap 233 400
+wait 3
+shot a8

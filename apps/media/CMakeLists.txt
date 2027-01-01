@@ -1,1 +1,1 @@
-idf_component_register(SRCS "media.c" "music.c" INCLUDE_DIRS "." REQUIRES figos)
+idf_component_register(SRCS "media.c" "music.c" "music_icon.c" INCLUDE_DIRS "." REQUIRES figos)

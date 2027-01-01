@@ -432,6 +432,8 @@ static bool pill_turn(void *ctl, int d)
     return true;
 }
 
+static bool moves(const fig_pill_state_t *t) { return t->dragging || MOVING(v) || MOVING(ds) || MOVING(press) || MOVING(side); }
+
 void fig_pill_step(fig_pill_t *p, float dt)
 {
     fig_pill_state_t *t = &p->st;
@@ -456,6 +458,9 @@ void fig_pill_step(fig_pill_t *p, float dt)
     value_text(p, stop_near(p, clamp01(t->v.value)), s, sizeof s);
     fig_spring_to(&t->side, want_side(p, &g, s) ? 1 : 0);
     t->age += dt;
+    // a board that shows whole frames one after another (the watch) gets them, as from a moving list: parts of a frame sent
+    // apart drew over each other there while a finger moved the edge
+    if (moves(t) && board_moves()) { extern void fig__list_moves(bool on); fig__list_moves(true); }
 }
 
 static bool local(const fig_pill_t *p, float x, float y, float *lx, float *ly)
@@ -745,7 +750,7 @@ void fig_pill_draw(const fig_xf_t *f, float a, fig_pill_t *p)
 bool fig_pill_moving_box(const fig_pill_t *p, int box[4])
 {
     const fig_pill_state_t *t = &p->st;
-    if (!t->dragging && !MOVING(v) && !MOVING(ds) && !MOVING(press) && !MOVING(side)) return false;
+    if (!moves(t)) return false;
     geo_t g = geo_of(p);
     float c = crest_of(p, &g), s = fabsf(g.s0) + fabsf(t->ds.value), rs = fabsf(3 - t->ds.value * 0.6f);
     float ra = fmaxf(g.ri, t->reach_lo), rb = fmaxf(g.ri, t->reach_hi);

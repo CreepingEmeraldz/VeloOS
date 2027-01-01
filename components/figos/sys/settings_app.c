@@ -3,6 +3,8 @@
 #include "fig_os.h"
 #include "fig_hw.h"
 #include "board.h"
+#include "charge.h"
+#include "companion.h"
 #include "fig_version.h"
 #include "fig_perm_int.h"
 #include <math.h>
@@ -11,6 +13,7 @@
 #include <string.h>
 
 #include "esp_heap_caps.h"
+#include "fig_wasm.h"
 #include "fig_list.h"
 #include "fig_device.h"
 #include "fig_home.h"
@@ -88,13 +91,24 @@ void fig_brightness_set(int v)
     snprintf(b, sizeof b, "%d", brightness);
     settings_set("bright", b);
 }
+// The brightness as its sliders and the crown step it: 1…8 and, on a board with a light sensor, 0 under them: Auto.
+int fig__bright_least(void) { return board_autobright_get() >= 0 ? 0 : 1; }
+int fig__bright_step(void) { return board_autobright_get() == 1 ? 0 : brightness; }
+void fig__bright_step_set(int b, bool done)
+{
+    if (b > 0 || fig__bright_least() > 0) { if (done) fig_brightness_set(b); else fig_brightness_preview(b); return; }
+    if (!done) return;                                   // (the finger may still go back up)
+    char v[8] = "";
+    if (settings_get("bright", v, sizeof v) && atoi(v) >= 1 && atoi(v) <= 8) brightness = atoi(v);   // kept for when Auto goes off, not what the finger passed
+    if (board_autobright_get() == 0) board_autobright_set(true);
+}
 
 // ----- the sliders (ui/pill.c): each page's pill and the row's, in PSRAM; the values are the device's, in stops -----
 
 #define BRIGHT_STOPS 8
 #define VOL_STOPS 11
 static const float VOL_AT[VOL_STOPS] = { 0, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1 };
-static const float BRIGHT_AT[BRIGHT_STOPS] = { 0.125f, 0.25f, 0.375f, 0.5f, 0.625f, 0.75f, 0.875f, 1 };
+static const float BRIGHT_AT[BRIGHT_STOPS + 1] = { 0, 0.125f, 0.25f, 0.375f, 0.5f, 0.625f, 0.75f, 0.875f, 1 };
 static struct { fig_pill_t vol, bright, row; float volV, brightV, rowV; fig_xf_t rowF; float rowA; bool rowShown; } *Pl;
 
 static void pills_alloc(const fig_screen_t *s) { fig__screen_mem(&Pl, sizeof *Pl, s); }
@@ -133,9 +147,11 @@ static void rows_layout(rows_t *R, int n)
 {
     R->L.n = n; R->L.draw = rows_item; R->L.ctx = R;
     R->L.h[0] = FIG_LIST_HEADER_H; R->L.w[0] = FIG_LIST_HEADER_W; R->L.r0[0] = 0;
+    R->L.live = 0;
     for (int i = 1; i < n; i++) {
         R->L.w[i] = R->kind[i] == 2 ? 340 : FIG_ROW_W;
         R->L.r0[i] = R->kind[i] ? 0 : FIG_RADIUS_L;
+        if (R->kind[i] == 3) R->L.live |= 1ull << i;         // (the slider goes where its row is)
         R->L.h[i] = R->kind[i] == 1 ? 80 : R->kind[i] == 2 ? 140 : R->kind[i] == 3 ? 104 : (int16_t)fig_button_height(&R->b[i], FIG_ROW_W);
     }
     fig_list_reset(&R->L, FIG_LIST_PAD_TOP, FIG_LIST_PAD_BOTTOM, false);
@@ -150,9 +166,13 @@ extern const fig_screen_t FIG_SCREEN_VOLUME, FIG_SCREEN_BRIGHTNESS, FIG_SCREEN_B
 static void off_after_name(char *out, size_t n, int sec) { if (sec >= 60) snprintf(out, n, "%d min", (sec / 60) % 100); else snprintf(out, n, "%d s", sec % 100); }
 extern bool board_phone_link(void);                     // (qs.c)
 
+/// The wrist gestures of the watch's own firmware (boards/wp2 board.c: one switch for both systems): on or off, or read
+/// (-1). -1: a board without them.
+__attribute__((weak)) int board_gestures(int set) { (void)set; return -1; }
+
 // The rows this board shows (fig_hw.h): Volume is Lights on a board with LEDs and no speaker; Battery only with one.
 // sRow[k] is the row shown k-th (1…), sN how many with the header.
-static int sRow[13], sN;
+static int sRow[14], sN;
 static bool lightsRow(void) { return !fig_has(FIG_HW_SPEAKER) && fig_has(FIG_HW_LEDS); }
 static void settings_rows(void)
 {
@@ -163,6 +183,7 @@ static void settings_rows(void)
         if (i == 5 && !fig_has(FIG_HW_BATTERY)) continue;
         sRow[sN++] = i;
         if (i == 3 && fig_has(FIG_HW_VIBRATE)) sRow[sN++] = 12;   // Vibration, beside the sound
+        if (i == 6 && board_gestures(-1) >= 0) sRow[sN++] = 13;   // Wrist gestures, beside the finger's
     }
     sRow[sN++] = 11;                                     // Date & time, last (sys/datetime_ui.c)
 }
@@ -177,15 +198,17 @@ static void settings_fill(void)
     S.head = "Settings";
     snprintf(S.sub[1], sizeof S.sub[1], "%s", board_phone_link() ? "Phone connected" : "Not connected");
     snprintf(S.sub[3], sizeof S.sub[3], volume ? "%d of 10" : "Muted", volume);
-    char off[12];
+    char off[12], level[12];
+    if (fig__bright_step()) snprintf(level, sizeof level, "%d of 8", brightness % 10); else snprintf(level, sizeof level, "Auto");
     off_after_name(off, sizeof off, fig_screen_off_after());
-    if (fig_screen_off_after() > 0) snprintf(S.sub[4], sizeof S.sub[4], "%d of 8 · off after %s", brightness, off);
-    else snprintf(S.sub[4], sizeof S.sub[4], "%d of 8", brightness);
+    if (fig_screen_off_after() > 0) snprintf(S.sub[4], sizeof S.sub[4], "%s · off after %s", level, off);
+    else snprintf(S.sub[4], sizeof S.sub[4], "%s", level);
     snprintf(S.sub[5], sizeof S.sub[5], "%d%%", bat < 0 ? 0 : bat);
     const struct { int icon; const char *label; } rows[] = { { 0 }, { FIG_ICON_BLUETOOTH, "Bluetooth" }, { FIG_ICON_DEVICES, "Connected devices" },
         { FIG_ICON_VOLUME, "Volume" }, { FIG_ICON_LIGHT_MODE, "Display" }, { FIG_ICON_BATTERY, "Battery" }, { FIG_ICON_PLAY, "Gestures" },
         { FIG_ICON_INFO, "About" }, { FIG_ICON_WATCH, "Face" }, { FIG_ICON_APPS, "Apps" }, { FIG_ICON_SETTINGS, "System" },
-        { FIG_ICON_SCHEDULE, "Date & time" }, { FIG_ICON_NOTIFICATIONS, "Vibration" } };
+        { FIG_ICON_SCHEDULE, "Date & time" }, { FIG_ICON_NOTIFICATIONS, "Vibration" }, { FIG_ICON_WATCH, "Wrist gestures" } };
+    snprintf(S.sub[13], sizeof S.sub[13], "%s", board_gestures(-1) == 1 ? "On" : "Off");
     snprintf(S.sub[12], sizeof S.sub[12], "%s", VIB[vib].name);
     { extern void fig__datetime_row_line(char *out, size_t n); fig__datetime_row_line(S.sub[11], sizeof S.sub[11]); }
     snprintf(S.sub[6], sizeof S.sub[6], "Take the tour");
@@ -215,8 +238,8 @@ static void settings_tap(float x, float y)
     extern const fig_screen_t FIG_SCREEN_SYSTEM;
     extern const fig_screen_t FIG_SCREEN_LIGHTS;
     extern const fig_screen_t FIG_SCREEN_DATETIME;
-    extern const fig_screen_t FIG_SCREEN_VIBRATION;
-    static const fig_screen_t *to[] = { NULL, NULL, &FIG_SCREEN_LINK, &FIG_SCREEN_VOLUME, &FIG_SCREEN_DISPLAY, &FIG_SCREEN_BATTERY, NULL, &FIG_SCREEN_ABOUT, NULL, &FIG_SCREEN_APPS, &FIG_SCREEN_SYSTEM, &FIG_SCREEN_DATETIME, &FIG_SCREEN_VIBRATION };
+    extern const fig_screen_t FIG_SCREEN_VIBRATION, FIG_SCREEN_WRIST;
+    static const fig_screen_t *to[] = { NULL, NULL, &FIG_SCREEN_LINK, &FIG_SCREEN_VOLUME, &FIG_SCREEN_DISPLAY, &FIG_SCREEN_BATTERY, NULL, &FIG_SCREEN_ABOUT, NULL, &FIG_SCREEN_APPS, &FIG_SCREEN_SYSTEM, &FIG_SCREEN_DATETIME, &FIG_SCREEN_VIBRATION, &FIG_SCREEN_WRIST };
     int k = fig_list_hit(&S.L, x, y);
     if (k < 1 || k >= sN) return;
     int i = sRow[k];
@@ -263,6 +286,99 @@ static bool vib_drag(int p, int axis, float dx, float dy, float v) { return Vp &
 const fig_screen_t FIG_SCREEN_VIBRATION = { .name = "vibration", .time = true, .enter = vib_enter, .step = vib_step,
                                             .draw = vib_draw, .press = vib_press, .tap = vib_tap, .drag = vib_drag };
 
+// ----- Wrist gestures: the watch's own turn and shake of the wrist, and what each does here -----
+
+static const char *const WRIST_DOES[] = { "Nothing", "Play or pause", "Next song", "Recent apps", "Flashlight" };
+#define NDOES (int)(sizeof WRIST_DOES / sizeof WRIST_DOES[0])
+static const char *const WRIST_KEY[2] = { "wrist.turn", "wrist.shake" };
+static int wrist_does(int which)
+{
+    char v[4] = "";
+    if (!settings_get(WRIST_KEY[which], v, sizeof v)) return which ? 1 : 2;
+    return v[0] >= '0' && v[0] < '0' + NDOES ? v[0] - '0' : 0;
+}
+/// Off once, on this system's first start: the stock's own setting may have been left on, where a turn of the wrist opened
+/// one of its screens. After that the switch says.
+void fig__wrist_first(void)
+{
+    char v[4] = "";
+    if (board_gestures(-1) < 0 || settings_get("wrist.set", v, sizeof v)) return;
+    board_gestures(0);
+    settings_set("wrist.set", "1");
+}
+/// A gesture the board read, with the screen on (0: the wrist turned, 1: shaken).
+void fig__wrist(int which)
+{
+    extern void fig__recent_open(void);
+    if (which < 0 || which > 1 || board_gestures(-1) != 1 || fig_dialog_any() || fig_nav_moving()) return;
+    cp_media_t c;
+    fig_media_cmd_t cmd;
+    switch (wrist_does(which)) {
+    case 1: case 2:
+        cp_media(&c);                                    // the phone's app, else the stock's own link
+        if (c.state != CP_MEDIA_ON && !fig_media_get(&c.now)) return;
+        cmd = wrist_does(which) == 2 ? FIG_MEDIA_NEXT : c.now.playing ? FIG_MEDIA_PAUSE : FIG_MEDIA_PLAY;
+        if ((c.state == CP_MEDIA_ON ? cp_media_cmd(cmd, 0) : fig_media_cmd(cmd)) != FIG_OK) return;
+        break;
+    case 3: fig__recent_open(); break;
+    case 4:
+        for (int k = 0; k < fig_app_count(); k++) {
+            const fig_app_t *a = fig_app_at(k);
+            if (strcmp(a->id, "flashlight") || !a->on_open || fig_app_foreground() == a) continue;
+            a->on_open();
+        }
+        break;
+    default: return;
+    }
+    fig__vib_buzz(1);                                    // felt: the eyes may be elsewhere
+}
+extern const fig_screen_t FIG_SCREEN_WRIST;
+static rows_t *Wp;
+static int wrist_fill(void)
+{
+    const bool on = board_gestures(-1) == 1;
+    memset(Wp->kind, 0, sizeof Wp->kind);
+    Wp->head = "Wrist gestures";
+    Wp->b[1] = (fig_button_t){ .icon = -1, .label = "Wrist gestures", .sub = "With the screen on",
+                               .trailing = on ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF };
+    if (!on) { Wp->kind[2] = 2; Wp->b[2].label = "Off for the watch's own system too"; return 3; }
+    int n = 2;
+    for (int g = 0; g < 2; g++) {
+        Wp->kind[n] = 1; Wp->b[n++].label = g ? "Shake your wrist" : "Turn your wrist";
+        for (int k = 0, now = wrist_does(g); k < NDOES; k++)
+            Wp->b[n++] = (fig_button_t){ .icon = -1, .label = WRIST_DOES[k], .kind = now == k ? FIG_BTN_TONAL : FIG_BTN_CONTAINER,
+                                         .trailing = now == k ? FIG_TRAIL_RADIO_ON : FIG_TRAIL_RADIO_OFF };
+    }
+    return n;
+}
+static void wrist_enter(void)
+{
+    if (!fig__screen_mem(&Wp, sizeof(rows_t), &FIG_SCREEN_WRIST)) return;
+    int n = wrist_fill();
+    rows_layout(Wp, n);
+}
+static void wrist_step(float dt)
+{
+    if (!Wp) return;
+    int n = wrist_fill();
+    if (n != Wp->L.n) rows_layout(Wp, n);
+    fig_list_step(&Wp->L, dt);
+}
+static void wrist_draw(const fig_xf_t *f, float a) { if (Wp) fig_list_draw(&Wp->L, f, a); }
+static void wrist_press(float x, float y, bool d) { if (Wp) fig_list_press(&Wp->L, x, y, d); }
+static void wrist_tap(float x, float y)
+{
+    int i = Wp ? fig_list_hit(&Wp->L, x, y) : -1;
+    if (i < 1 || Wp->kind[i]) return;
+    fig_sfx(FIG_SFX_CLICK);
+    if (i == 1) { board_gestures(board_gestures(-1) != 1); return; }
+    const int g = (i - 2) / (1 + NDOES), k = (i - 2) % (1 + NDOES) - 1;
+    settings_set(WRIST_KEY[g], (char[2]){ (char)('0' + k), 0 });
+}
+static bool wrist_drag(int p, int axis, float dx, float dy, float v) { return Wp && fig_list_drag(&Wp->L, p, axis, dy); }
+const fig_screen_t FIG_SCREEN_WRIST = { .name = "wrist gestures", .time = true, .enter = wrist_enter, .step = wrist_step,
+                                        .draw = wrist_draw, .press = wrist_press, .tap = wrist_tap, .drag = wrist_drag };
+
 // ----- Display: Brightness (the M pill as a row: it drags in place) and Screen off after (radio rows) -----
 
 static const int OFF_AFTER[] = { 10, 15, 30, 60, 300 };
@@ -276,17 +392,17 @@ __attribute__((weak)) int board_aod_set(uint8_t mode) { (void)mode; return -1; }
 __attribute__((weak)) int board_autobright_get(void) { return -1; }
 __attribute__((weak)) int board_autobright_set(bool on) { (void)on; return -1; }
 static int8_t raiseOn = -1, aodMode = -1, autoBright = -1;
-static int8_t rowRaise = -1, rowAod = -1, rowAuto = -1;
+extern int fig__launcher_picks(int set);
+static int8_t rowCharge = -1, rowRaise = -1, rowAod = -1, rowAuto = -1, rowPicks = -1;
 static rows_t *Dp;
 #define Dsp (*Dp)
-static void bright_format(float v, char *out, int n) { snprintf(out, n, "%d", (int)roundf(v * BRIGHT_STOPS)); }
+static void bright_format(float v, char *out, int n) { int b = (int)roundf(v * BRIGHT_STOPS); if (b) snprintf(out, n, "%d", b); else snprintf(out, n, "Auto"); }
 static void bright_changed(float v, bool done, void *ctx)
 {
     (void)ctx;
-    int b = (int)roundf(v * BRIGHT_STOPS);
-    if (done) fig_brightness_set(b); else fig_brightness_preview(b);
-    if (autoBright == 1) autoBright = 0;
+    fig__bright_step_set((int)roundf(v * BRIGHT_STOPS), done);
 }
+static float bright_now(void) { return fig__bright_step() / (float)BRIGHT_STOPS; }
 static int display_fill(void)
 {
     memset(Dsp.kind, 0, sizeof Dsp.kind);
@@ -301,12 +417,18 @@ static int display_fill(void)
                                      .trailing = on ? FIG_TRAIL_RADIO_ON : FIG_TRAIL_RADIO_OFF };
     }
     int n = ROW_EXTRA;
-    rowRaise = rowAod = rowAuto = -1;
+    rowRaise = rowAod = rowAuto = rowCharge = rowPicks = -1;
     if (raiseOn >= 0) {
         rowRaise = (int8_t)n;
         Dsp.b[n++] = (fig_button_t){ .icon = -1, .label = "Raise to wake",
                                      .sub = fig_dnd() ? "Off while Do not disturb is on" : "Lift your wrist to turn the screen on",
                                      .trailing = raiseOn ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF };
+    }
+    if (raiseOn >= 0) {
+        rowCharge = (int8_t)n;
+        Dsp.b[n++] = (fig_button_t){ .icon = -1, .label = "Charging screen",
+                                     .sub = "Stays on while it charges",
+                                     .trailing = fig__charge_look(-1) ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF };
     }
     if (aodMode >= 0) {
         static const char *const AOD_SUB[3] = { "Off", "Scheduled \xC2\xB7 all day", "Smart \xC2\xB7 minimal OLED" };
@@ -321,6 +443,12 @@ static int display_fill(void)
         Dsp.b[n++] = (fig_button_t){ .icon = -1, .label = "Auto-brightness",
                                      .sub = "Adjust to ambient light",
                                      .trailing = autoBright ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF };
+    }
+    if (fig_has(FIG_HW_KNOB)) {
+        const bool on = fig__launcher_picks(-1);
+        rowPicks = (int8_t)n;
+        Dsp.b[n++] = (fig_button_t){ .icon = -1, .label = "Crown picks apps", .sub = on ? "A turn goes app to app" : "A turn only scrolls the apps",
+                                     .trailing = on ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF };
     }
     Dsp.b[n++] = (fig_button_t){ .icon = -1, .label = "Tiles",
                                  .sub = "Enable or hide home tiles",
@@ -337,16 +465,17 @@ static void display_enter(void)
     autoBright = (int8_t)board_autobright_get();
     int n = display_fill();
     rows_layout(&Dsp, n);
-    Pl->rowV = brightness / (float)BRIGHT_STOPS;
-    Pl->row = (fig_pill_t){ .axis = FIG_PILL_H, .size = FIG_PILL_M, .value = &Pl->rowV, .stops = BRIGHT_AT, .n = BRIGHT_STOPS,
+    Pl->rowV = bright_now();
+    Pl->row = (fig_pill_t){ .axis = FIG_PILL_H, .size = FIG_PILL_M, .value = &Pl->rowV, .stops = BRIGHT_AT + fig__bright_least(), .n = BRIGHT_STOPS + 1 - fig__bright_least(),
                             .icon = FIG_ICON_LIGHT_MODE, .format = bright_format, .changed = bright_changed, .no_fold = true, .nub = 112 };
     fig_pill_init(&Pl->row);
 }
 static void display_step(float dt)
 {
     if (!Dp || !Pl) return;
+    if (autoBright >= 0) autoBright = (int8_t)board_autobright_get();       // (its slider's Auto too)
     display_fill(); fig_list_step(&Dsp.L, dt);
-    if (!Pl->row.st.dragging) Pl->rowV = brightness / (float)BRIGHT_STOPS;
+    if (!Pl->row.st.dragging) Pl->rowV = bright_now();
     fig_pill_step(&Pl->row, dt);
 }
 static void display_draw(const fig_xf_t *f, float a) { if (Pl) Pl->rowShown = false; if (Dp) fig_list_draw(&Dsp.L, f, a); }
@@ -359,6 +488,8 @@ static void display_tap(float x, float y)
     if (Pl && Pl->rowShown && fig_pill_tap(&Pl->row, x, y)) return;
     int i = fig_list_hit(&Dsp.L, x, y);
     if (i == rowRaise && raiseOn >= 0) { fig_sfx(FIG_SFX_CLICK); raiseOn = (int8_t)board_raise_wake(!raiseOn); return; }
+    if (i == rowCharge && raiseOn >= 0) { fig_sfx(FIG_SFX_CLICK); fig__charge_look(!fig__charge_look(-1)); return; }
+    if (i == rowPicks && i > 0) { fig_sfx(FIG_SFX_CLICK); fig__launcher_picks(!fig__launcher_picks(-1)); return; }
     if (i == rowAod && aodMode >= 0) {
         // Off (0) -> Smart (2) -> Scheduled (1) -> Off (0)
         uint8_t next = (aodMode == 0) ? 2 : (aodMode == 2) ? 1 : 0;
@@ -422,12 +553,12 @@ static void bright_enter(void)
 {
     pills_alloc(&FIG_SCREEN_BRIGHTNESS);
     if (!Pl) return;
-    Pl->brightV = brightness / (float)BRIGHT_STOPS;
-    Pl->bright = (fig_pill_t){ .axis = FIG_PILL_V, .size = FIG_PILL_DISC, .value = &Pl->brightV, .stops = BRIGHT_AT, .n = BRIGHT_STOPS,
+    Pl->brightV = bright_now();
+    Pl->bright = (fig_pill_t){ .axis = FIG_PILL_V, .size = FIG_PILL_DISC, .value = &Pl->brightV, .stops = BRIGHT_AT + fig__bright_least(), .n = BRIGHT_STOPS + 1 - fig__bright_least(),
                                .icon = FIG_ICON_LIGHT_MODE, .format = bright_format, .changed = bright_changed };
     fig_pill_init(&Pl->bright);
 }
-static void bright_step(float dt) { if (!Pl) return; if (!Pl->bright.st.dragging) Pl->brightV = brightness / (float)BRIGHT_STOPS; fig_pill_step(&Pl->bright, dt); }
+static void bright_step(float dt) { if (!Pl) return; if (!Pl->bright.st.dragging) Pl->brightV = bright_now(); fig_pill_step(&Pl->bright, dt); }
 static void bright_moving(const fig_xf_t *f, float a) { if (Pl) fig_pill_draw(f, a, &Pl->bright); }
 static bool bright_box(int b[4]) { return Pl && fig_pill_moving_box(&Pl->bright, b); }
 static void bright_press(float x, float y, bool down) { if (Pl) fig_pill_press(&Pl->bright, x, y, down); }
@@ -475,17 +606,17 @@ static const char *const AB[][2] = {
 };
 static char appsLine[16], screenLine[48], *diagLine;
 static bool aboutHasDiag;
-#define DIAG_MAX 400
+#define DIAG_MAX 640
 __attribute__((weak)) bool board_diag(char *out, int n) { (void)out; (void)n; return false; }
 /// Row i's value (the board's own: board.h)
 static const char *about_title(int i)
 {
-    if (i == (aboutHasDiag ? 7 : 6)) return "Port";
+    if (i == (aboutHasDiag ? 7 : 6)) return "Firmware";
     return AB[i - 1][0];
 }
 static const char *about_value(int i)
 {
-    if (i == (aboutHasDiag ? 7 : 6)) return "Made By IDK";
+    if (i == (aboutHasDiag ? 7 : 6)) return "Ported by IDK";
     switch (i) {
     case 1: return nameLine;
     case 2: return board_name();
@@ -502,13 +633,13 @@ static void about_item(fig_list_t *L, int i, const fig_xf_t *f, float a, float w
     if (i == 0) { fig_list_header(f, a, "About", w / 2, 32); return; }
     fig_rrect(f, 0, 0, w, h, r, th->surfaceContainer, a);
     fig_text(&FIG_TYPE_TITLE_MEDIUM, about_title(i), f, 28, 24, th->onSurface, a);
-    fig_layer(fig_text_layer(&FIG_TYPE_BODY_LARGE, about_value(i), 358, (aboutHasDiag && i == 6) ? 16 : 4, FIG_TEXT_LEFT), f, 28, 24 + 36 + 4, th->onSurfaceVariant, a);
+    fig_layer(fig_text_layer(&FIG_TYPE_BODY_LARGE, about_value(i), 358, (aboutHasDiag && i == 6) ? 20 : 4, FIG_TEXT_LEFT), f, 28, 24 + 36 + 4, th->onSurfaceVariant, a);
 }
 static void about_enter(void)
 {
     if (!abp) abp = fig_list_alloc();
     if (!abp) return;
-    snprintf(systemLine, sizeof systemLine, "figOS " FIG_OS_VERSION ", %s", fig_os_commit());
+    snprintf(systemLine, sizeof systemLine, FIG_OS_NAME ", %s\nBased on figOS " FIG_OS_VERSION, fig_os_commit());
     snprintf(appsLine, sizeof appsLine, "%d", fig_app_count());              // (the names: Settings › Apps)
     extern const char *link_device_name(void);
     snprintf(nameLine, sizeof nameLine, "%s", link_device_name());
@@ -519,7 +650,7 @@ static void about_enter(void)
     ab.n = aboutHasDiag ? 8 : 7; ab.draw = about_item;
     ab.h[0] = FIG_LIST_HEADER_H; ab.w[0] = FIG_LIST_HEADER_W; ab.r0[0] = 0;
     for (int i = 1; i < ab.n; i++) {
-        const fig_text_layer_t *t = fig_text_layer(&FIG_TYPE_BODY_LARGE, about_value(i), 358, (aboutHasDiag && i == 6) ? 16 : 4, FIG_TEXT_LEFT);
+        const fig_text_layer_t *t = fig_text_layer(&FIG_TYPE_BODY_LARGE, about_value(i), 358, (aboutHasDiag && i == 6) ? 20 : 4, FIG_TEXT_LEFT);
         ab.h[i] = (int16_t)(24 + 36 + 4 + (t ? t->box_h : 36) + 24); ab.w[i] = FIG_ROW_W; ab.r0[i] = FIG_RADIUS_L;
     }
     fig_list_reset(&ab, FIG_LIST_PAD_TOP, FIG_LIST_PAD_BOTTOM, false);
@@ -577,6 +708,21 @@ extern const fig_screen_t FIG_SCREEN_APP;
 static rows_t *Pp;                        // an app's page
 static int rowFace = -1, rowOpen = -1;
 static int8_t rowPerm[FIG_PERM_KINDS];
+/// Where it came from, in Pp->sub[0] (looked up once: the page is filled again each frame).
+static void app_fact(const fig_app_t *a)
+{
+    char *o = Pp->sub[0];
+    const size_t cap = sizeof Pp->sub[0];
+    snprintf(o, cap, a->optional ? "Part of the watch, from the Store" : fig__wasm_is(a) ? "Installed" : "Part of the watch");
+    fig_wasm_info_t *in = fig__wasm_is(a) ? heap_caps_calloc(FIG_WASM_MAX, sizeof *in, MALLOC_CAP_SPIRAM) : NULL;
+    const int k = in ? fig__wasm_list(in, FIG_WASM_MAX) : 0;
+    for (int i = 0; i < k; i++) if (!strcmp(in[i].id, a->id)) {
+        const unsigned long kb = (in[i].size + 1023) / 1024;
+        if (in[i].version) snprintf(o, cap, "Installed, %lu KB, build %lu", kb, (unsigned long)in[i].version);
+        else snprintf(o, cap, "Installed, %lu KB", kb);
+    }
+    heap_caps_free(in);
+}
 static void app_fill(void)
 {
     const fig_app_t *a = appShown;
@@ -601,11 +747,15 @@ static void app_fill(void)
                                      .trailing = v == FIG_PERM_ALLOWED ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF };
     }
     if (a->on_open) { rowOpen = n; Pp->b[n++] = (fig_button_t){ .icon = FIG_ICON_PLAY, .label = "Open" }; }
+    Pp->b[n++] = (fig_button_t){ .icon = FIG_ICON_INFO, .label = "About", .sub = Pp->sub[0], .kind = FIG_BTN_PLAIN };
     Pp->L.n = n;
 }
+/// An app's page, from wherever it was asked for (the launcher's long press).
+void fig__app_page(const fig_app_t *app) { appShown = app; fig_nav_push(&FIG_SCREEN_APP, FIG_ENTER_PUSH); }
 static void app_enter(void)
 {
     if (!fig__screen_mem(&Pp, sizeof(rows_t), &FIG_SCREEN_APP) || !appShown) return;
+    app_fact(appShown);
     app_fill();
     rows_layout(Pp, Pp->L.n);
 }

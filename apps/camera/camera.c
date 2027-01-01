@@ -109,7 +109,7 @@ static void draw(const fig_xf_t *f, float a)
     if (c.state == CP_CAM_TOUCH) { fig__phone_page(f, a, FIG_ICON_SMARTPHONE, "Open it on your phone", "Tap the camera notification there"); return; }
     if (c.state == CP_CAM_OWN) { fig__phone_page(f, a, FIG_ICON_SMARTPHONE, "Open on your phone", "The phone's camera app shows only there"); return; }
     if (c.state == CP_CAM_FAILED || c.state == CP_CAM_OFF) {
-        fig__phone_page(f, a, FIG_ICON_SMARTPHONE, cp_err_title(c.err), c.err == CP_ERR_PERMISSION ? "Allow the camera in IDK Companion" : cp_err_text(c.err));
+        fig__phone_page(f, a, FIG_ICON_SMARTPHONE, cp_err_title(c.err), c.err == CP_ERR_PERMISSION ? "Allow the camera in VeloOS on the phone" : cp_err_text(c.err));
         return;
     }
     if (!seeing(&c) || !c.px) { fig_text_mid(&FIG_TYPE_TITLE_MEDIUM, "Opening the camera", f, C, 290, th->onSurface, a); return; }
@@ -261,5 +261,5 @@ static void draw_icon(const fig_xf_t *f, float a, float cx, float cy, float d)
     fig_circle(f, cx, cy + 0.06f * r, 0.15f * r, th->onPrimary, a);
 }
 
-const fig_app_t CAMERA_APP = { .id = "camera", .name = "Camera", .icon = FIG_ICON_CENTER_FOCUS, .draw_icon = draw_icon, .seed = 0xFFB0CF,
+const fig_app_t CAMERA_APP = { .id = "camera", .name = "Camera", .icon = FIG_ICON_CENTER_FOCUS, .draw_icon = draw_icon, .seed = 0xFFB0CF, .optional = true,
                                .on_open = on_open, .on_frame = on_frame, .on_lock = stop };

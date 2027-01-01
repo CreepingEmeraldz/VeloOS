@@ -191,17 +191,83 @@ void fig_dialogs_close_now(void)
 }
 bool fig_dialog_any(void) { return al_.live || cf_.live; }
 
+// ----- a dialog's way in and out as a motion the board shows (board.h board_move HOME, as nav.c's transitions) -----
+//
+// What it goes to is drawn once, at rest, and the display moves the two: the dialog over the screen, or over the alert it
+// answers. A board that doesn't (board_moves) draws it as ever, from 1.25 down to its size.
+enum { D_BARE, D_ALERT, D_CONFIRM };
+static struct { bool on, tried, fresh; uint8_t rested, to; unsigned gen; float last, dt; } MV;
+static int shows(void) { return cf_.on ? D_CONFIRM : al_.on ? D_ALERT : D_BARE; }
+static float move_out(void)
+{
+    if (swipe.on) return clamp01(swipe.p);
+    return 1 - clamp01((MV.to == D_CONFIRM || (MV.to == D_BARE && MV.rested == D_CONFIRM) ? &cf_ : &al_)->vis.value);
+}
+int fig__dialog_move(bool alone)
+{
+    const bool way = swipe.on || (al_.live && (!al_.on || fig_spring_moving(&al_.vis))) || (cf_.live && (!cf_.on || fig_spring_moving(&cf_.vis)));
+    const int to = swipe.on ? D_BARE : shows();
+    if (MV.on && (!gfx_moving() || !way || !alone || MV.gen != alertGen || (to != MV.to && to != MV.rested))) {
+        MV.on = false;
+        // (there; let go and back; or something else comes, from the nearer of the two)
+        if (gfx_moving()) gfx_move_end(way ? (MV.to == D_BARE) == (move_out() > 0.5f) : shows() == MV.to);
+        MV.tried = way;
+    }
+    if (!way) { MV.rested = shows(); MV.tried = false; return 0; }
+    if (!MV.on) {
+        if (MV.tried || !board_moves()) return 0;
+        if (!alone || gfx_moving() || to == MV.rested || (to == D_ALERT && MV.rested == D_CONFIRM)) { MV.tried = true; return 0; }
+        MV.on = MV.fresh = true; MV.to = to; MV.gen = alertGen; MV.last = move_out(); MV.dt = 0;
+        return 1;
+    }
+    const float out = move_out();
+    // (a finger is followed, not foreseen)
+    gfx_move(BOARD_MOVE_HOME, MV.to != D_BARE, out, (swipe.on && !swipe.rel) || MV.dt <= 0 ? 0 : (out - MV.last) / MV.dt, (float[3]){ 0 });
+    MV.last = out;
+    return 2;
+}
+void fig__dialog_at_rest(void (*draw)(void))
+{
+    const dlg_t al = al_, cf = cf_;
+    const fig_spring_t par = parent;
+    const bool sw = swipe.on;
+    dlg_t *d = MV.to == D_CONFIRM ? &cf_ : &al_;
+    swipe.on = al_.live = cf_.live = false;
+    if (MV.to != D_BARE) { d->live = true; fig_spring_snap(&d->vis, 1); fig_spring_snap(&d->al, 1); }
+    fig_spring_snap(&parent, MV.to != D_BARE);
+    draw();
+    al_ = al; cf_ = cf; parent = par; swipe.on = sw;
+}
+/// The board's motion ends under a pixel from its place: nothing is left to show.
+static void move_step(void)
+{
+    if (!MV.on || swipe.on) return;
+    const float end = 1.0f / FIG_REF_W;
+    if (shows() == D_BARE && (MV.to == D_BARE || MV.rested == D_BARE) && move_out() > 1 - end) { dlg_kill(&al_); dlg_kill(&cf_); fig_spring_snap(&parent, 0); }
+    else if (MV.to != D_BARE && shows() == MV.to && move_out() < end) {
+        dlg_t *d = MV.to == D_CONFIRM ? &cf_ : &al_;
+        fig_spring_snap(&d->vis, 1); fig_spring_snap(&d->al, 1); fig_spring_snap(&parent, 1);
+        if (d == &cf_) dlg_kill(&al_);
+    }
+}
+
 void fig_dialog_step(float dt)
 {
     init_once();
+    if (MV.on) {
+        if (MV.fresh) { MV.fresh = false; dt = fminf(dt, 1 / 60.0f); }  // (drawing that frame took its time: not the motion's)
+        MV.dt = dt;
+    }
     for (int i = 0; i < 2; i++) {
         dlg_t *d = i ? &cf_ : &al_;
         if (!d->live) continue;
         d->t += dt;
         fig_spring_step(&d->vis, dt); fig_spring_step(&d->al, dt);
-        if (!d->on && !fig_spring_moving(&d->al) && d->al.value < 0.01f) dlg_kill(d);
+        if (!d->on && !MV.on && !fig_spring_moving(&d->al) && d->al.value < 0.01f) dlg_kill(d);
     }
     fig_spring_step(&parent, dt);
+    if (MV.on && cf_.on) cf_.t = 0;                             // (its own motion begins once it is there)
+    move_step();
     if (cf_.live && cf_.on) {
         if (cf_.t > 0.1) { if (confOk) fig_spring_to(&confH, 302); else fig_spring_to(&confCorner, 72); }
         fig_spring_step(&confH, dt); fig_spring_step(&confCorner, dt);

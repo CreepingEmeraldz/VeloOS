@@ -1,4 +1,5 @@
 #include "fig_os.h"
+#include "fig_perm.h"
 #include "nav.h"
 #include "charge.h"
 #include "recovery.h"
@@ -64,6 +65,7 @@ const char *fig__nav_transition(void)
     static const char *const N[] = { "", "push", "pop", "sheet in", "sheet out", "rise in", "rise out", "open", "close", "home" };
     return N[T.k];
 }
+float fig__drag_v;
 bool fig_nav_showing(const fig_screen_t *s) { return T.k == T_NONE && depth && fig_nav_top() == s; }
 bool fig_nav_on_stack(const fig_screen_t *s) { for (int i = 0; i < depth; i++) if (stack[i].s == s) return true; return false; }
 
@@ -115,7 +117,16 @@ static void enter(const fig_screen_t *s, fig_enter_t how)
 
 static const fig_screen_t *snapS;
 static bool snapNo;                      // no memory for the picture in this transition: not asked for on each of its frames
-static void finish(void) { T.k = T_NONE; T.interactive = false; snapS = NULL; snapNo = false; gfx_snap_release(); }
+static const fig_screen_t *picS[2];      // the two screens kept as pictures the board moves (0 under, 1 on top; gfx_pics_*)
+static bool picFresh;                    // just drawn, both: that frame's time isn't the motion's
+static bool picNo;                       // not in this transition: no memory, or refused
+static unsigned moveNo;                  // which transition this is
+static void finish(void)
+{
+    T.k = T_NONE; moveNo++; T.interactive = false;
+    snapS = NULL; snapNo = false; gfx_snap_release();
+    picS[0] = picS[1] = NULL; picNo = false; gfx_pics_release();
+}
 static void leaving(const fig_app_t *to);
 static void touch_drop(void);         // (gestures, below) a finger's gesture ends where it is: the stack is changing
 
@@ -188,6 +199,7 @@ void fig_nav_push(const fig_screen_t *s, fig_enter_t how)
     if (how == FIG_ENTER_PUSH && openR > 0) how = FIG_ENTER_OPEN;
     if (how == FIG_ENTER_OPEN && openR <= 0) how = FIG_ENTER_PUSH;
     const fig_screen_t *prev = fig_nav_top();
+    gfx_sprites_drop();
     if (s && !s->app) leaving(NULL);
     enter(s, how);
     if (s && s->app) { extern void fig__recent_note(const fig_app_t *); fig__recent_note(s->app); }
@@ -207,7 +219,8 @@ void fig_nav_push(const fig_screen_t *s, fig_enter_t how)
         fig_spring_init(&T.aa, 1, (fig_spring_spec_t){ 1400, 1 }, 0.002f); fig_spring_to(&T.aa, 0.6f);
     } else {
         T.k = how == FIG_ENTER_SHEET ? T_SHEET_IN : T_RISE_IN;
-        fig_spring_init(&T.p, 0, FIG_SPRING_WEAR_EXPRESSIVE_DEFAULT_SPATIAL, 0.0005f); fig_spring_to(&T.p, 1);
+        // (out of the middle, the app drawer: slow enough to be seen growing)
+        fig_spring_init(&T.p, 0, s == &FIG_SCREEN_LAUNCHER && board_moves() ? OPEN_SPEC : FIG_SPRING_WEAR_EXPRESSIVE_DEFAULT_SPATIAL, 0.0005f); fig_spring_to(&T.p, 1);
     }
 }
 
@@ -217,6 +230,7 @@ bool fig__nav_dark;                      // (os.c: the screen went off over it, 
 static void leaving(const fig_app_t *to)
 {
     extern void fig__recent_look(const fig_app_t *app, const fig_screen_t *s);
+    gfx_sprites_drop();                  // (a still screen's pictures: the memory is the next one's)
     if (T.k != T_NONE || depth < 2 || fig__nav_dark || fig__charge_on()) return;
     const fig_screen_t *s = fig_nav_top();
     if (s->app && s->app != to) fig__recent_look(s->app, s);
@@ -252,6 +266,15 @@ void fig__nav_back_to(const fig_screen_t *s)
     start_out(true);
 }
 
+/// The top screen gone at once, without a motion: what opens next comes over the one under it.
+void fig__nav_pop_now(void)
+{
+    touch_drop();
+    if (T.k != T_NONE || depth < 2) return;
+    gfx_sprites_drop();
+    depth--;
+}
+
 static bool is_out(tkind k) { return k == T_POP || k == T_SHEET_OUT || k == T_RISE_OUT || k == T_OPEN_OUT || k == T_HOME; }
 
 /// A running transition ends now, where it was going (a finger's: where it is).
@@ -281,25 +304,31 @@ void fig_nav_home(void)
     fig_spring_init(&T.p, 0, OPEN_SPEC, 0.0005f); fig_spring_to(&T.p, 1);
 }
 
-void fig_nav_launcher(void)
+/// A screen of the system's over the home, from wherever the user is (the launcher, the recent apps): back from it is home.
+static void shell(const fig_screen_t *to)
 {
-    if (wrong_task("fig_nav_launcher", (defer_t){ .op = D_LAUNCHER })) return;
     leaving(NULL);
     touch_drop();
     settle();
     if (!depth) return;
-    if (fig_nav_top() == &FIG_SCREEN_LAUNCHER) return;
-    if (depth == 1) { fig_nav_push(&FIG_SCREEN_LAUNCHER, FIG_ENTER_RISE); return; }
+    if (fig_nav_top() == to) return;
+    if (depth == 1) { fig_nav_push(to, FIG_ENTER_RISE); return; }
     // [face, launcher, the screen being left]: it goes with the home motion, the launcher comes up under it
-    bool had = depth >= 3 && stack[1].s == &FIG_SCREEN_LAUNCHER;      // it was under the app: as it was left
+    bool had = depth >= 3 && stack[1].s == to;      // it was under the app: as it was left
     const fig_screen_t *top = fig_nav_top();
     stack[2] = stack[depth - 1];
-    stack[1].s = &FIG_SCREEN_LAUNCHER; stack[1].how = FIG_ENTER_RISE; if (!had) stack[1].sa = 0;
+    stack[1].s = to; stack[1].how = FIG_ENTER_RISE; if (!had) stack[1].sa = 0;
     depth = 3;
-    if (!had) { const fig_screen_t *was = cur_screen; cur_screen = &FIG_SCREEN_LAUNCHER; if (FIG_SCREEN_LAUNCHER.enter) FIG_SCREEN_LAUNCHER.enter(); cur_screen = was; }
-    T.a = top; T.b = &FIG_SCREEN_LAUNCHER; T.interactive = T.tween = false; T.k = T_HOME;
+    if (!had) { const fig_screen_t *was = cur_screen; cur_screen = to; if (to->enter) to->enter(); cur_screen = was; }
+    T.a = top; T.b = to; T.interactive = T.tween = false; T.k = T_HOME;
     fig_spring_init(&T.p, 0, OPEN_SPEC, 0.0005f); fig_spring_to(&T.p, 1);
 }
+void fig_nav_launcher(void)
+{
+    if (wrong_task("fig_nav_launcher", (defer_t){ .op = D_LAUNCHER })) return;
+    shell(&FIG_SCREEN_LAUNCHER);
+}
+void fig__nav_shell(const fig_screen_t *to) { shell(to); }       // (on the frame loop: sys/recents_ui.c)
 
 void fig_nav_jump(const fig_screen_t *s)
 {
@@ -687,7 +716,7 @@ static void finger_up(double t)
         if (!G.moved && b) { const fig_screen_t *was = cur_screen; cur_screen = s; const void *wasB = fig__blame_push(s->app); fig_top_bar_open(b, k); fig__blame_pop(wasB); cur_screen = was; }
         return;
     }
-    if (G.owned) { CALL(s, drag, FIG_DRAG_END, G.axis, G.x - G.x0, G.y - G.y0, vtrack_velocity(G.axis ? &G.vy : &G.vx)); return; }
+    if (G.owned) { fig__drag_v = vtrack_velocity(G.axis ? &G.vy : &G.vx); CALL(s, drag, FIG_DRAG_END, G.axis, G.x - G.x0, G.y - G.y0, fig__drag_v); return; }
     if (G.moved || G.wasEdge) return;                                // (its press ended at the slop)
     CALL(s, press, G.x, G.y, false);
     CALL(s, tap, G.x0, G.y0);
@@ -704,7 +733,7 @@ void fig_nav_touch_cancel(void)
     if (G.raw) { G.rawCancel = true; CALL(s, raw, false, G.x, G.y, G.t0); G.raw = false; return; }   // fig_nav_raw_cancel(): no tap
     if (G.edgeBtn) { G.edgeBtn = false; return; }
     if (G.barSlot >= 0) { G.barSlot = -1; barPressed = -1; return; }
-    if (G.owned) { CALL(s, drag, FIG_DRAG_END, G.axis, G.x - G.x0, G.y - G.y0, 0); return; }
+    if (G.owned) { fig__drag_v = 0; CALL(s, drag, FIG_DRAG_END, G.axis, G.x - G.x0, G.y - G.y0, 0); return; }
     if (!G.moved && !G.wasEdge) CALL(s, press, G.x, G.y, false);
 }
 
@@ -721,6 +750,9 @@ static void touch_drop(void)
     fig_nav_touch_cancel();
     G.down = true; G.ignore = true;
 }
+
+/// A long press did something: nothing more of that finger's counts till it lifts.
+void fig__nav_touch_taken(void) { touch_drop(); }
 
 void nav_touch(bool on, float x, float y, double t)
 {
@@ -805,7 +837,7 @@ static void step_transition(float dt)
     }
     default:
         if (T.interactive) return;
-        if (T.tween) { T.tt += dt; T.p.value = clamp01(T.tt / 0.3f); if (T.tt >= 0.3f) { T.p.value = 1; T.p.resting = true; } }
+        if (T.tween) { T.tt += T.tt > 0 ? dt : fminf(dt, 1 / 30.0f); T.p.value = clamp01(T.tt / 0.3f); if (T.tt >= 0.3f) { T.p.value = 1; T.p.resting = true; } }
         else fig_spring_step(&T.p, dt);
         if (T.tween ? T.tt >= 0.3f : !fig_spring_moving(&T.p)) {
             bool out = is_out(T.k);
@@ -841,6 +873,24 @@ const fig_theme_t *nav_theme_of(const fig_screen_t *s)
 const fig_theme_t *fig_theme(void) { return cur_theme ? cur_theme : fig_theme_for_seed(fig_system_seed()); }
 void fig__set_theme(const fig_theme_t *t) { cur_theme = t; }
 
+/// What a screen's top bar looks like, as a number (0: it can't be told, or the clock is in it).
+static uint32_t bar_key(const fig_top_bar_t *b, int pressed)
+{
+    uint32_t h = 2166136261u;
+    #define KEY(v) (h = (h ^ (uint32_t)(v)) * 16777619u)
+    KEY(b->n); KEY(pressed); KEY(b->hidden * 4096); KEY((uintptr_t)cur_theme);
+    for (int i = 0; i < b->n && i < FIG_TOP_BAR_MAX; i++) {
+        const fig_slot_t *s = &b->slot[i];
+        if (s->kind == FIG_SLOT_TIME || s->draw_avatar) return 0;
+        KEY(s->kind); KEY(s->tone); KEY(s->icon); KEY(s->count); KEY(s->label ? 1 : 0);
+        for (const char *c = s->label; c && *c; c++) KEY((uint8_t)*c);
+    }
+    #undef KEY
+    return h ? h : 1;
+}
+#define BAR_BLACK 52                    // a list under a top bar: gone above this, all there from BAR_CLEAR on
+#define BAR_CLEAR 92
+
 static const fig_xf_t *outer;          // nav_draw's f
 static float outerA;
 // what each screen's drawing took this frame (gfx logs it with a slow frame); in PSRAM (internal RAM is the scarce kind)
@@ -867,6 +917,14 @@ static void draw(const fig_screen_t *s, fig_xf_t f, float a)
         const fig_field_t *F = fig_field(s->field);
         fig_gfx_fill_circle(FIG_X(&g, 233), FIG_Y(&g, 233), 234 * g.k, F->field, a);
     }
+    // under a moving list its top bar stands still: what is above BAR_BLACK is kept from frame to frame (gfx.h gfx_band)
+    const int entry = entry_of(s);
+    const float scrolled = entry >= 0 ? stack[entry].sa : 0;
+    bool band = false;
+    if (gfx_live_now() && !s->field && s == fig_nav_top() && a >= 1 && g.k == 1 && g.tx == 0 && g.ty == 0 && T.k == T_NONE && !fig_menu_up() && (isnan(scrolled) || scrolled >= 32)) {
+        const fig_top_bar_t *now = fig__nav_bar(s);
+        band = now && bar_key(now, barPressed) && gfx_band(BAR_BLACK);
+    }
     s->draw(&g, a);
     if (s->draw_moving && !fig__nav_still_only) s->draw_moving(&g, a);   // its moving part (API 1.9), over the rest
     if (s->edge_action) {                          // the scaffold's bottom action, through the same transform
@@ -877,6 +935,7 @@ static void draw(const fig_screen_t *s, fig_xf_t f, float a)
         FIG_SEM(host_sem_part(SEM_PART_SCREEN));
     }
     const fig_top_bar_t *bar = fig__nav_bar(s);
+    if (band && !bar) gfx_band_kept(0);
     if (bar) {                                     // its top bar, through the same transform (its blind's slot not under the blind)
         if (!gfx_probing()) {
             fig__top_bar_check(s->name, bar);
@@ -885,11 +944,14 @@ static void draw(const fig_screen_t *s, fig_xf_t f, float a)
         bool top = s == fig_nav_top();
         if (!(top && fig__menu_covers_slot(&skip, &others))) skip = -1;
         // a list scrolled under the bar: what passes under it fades out, so its text never reads through the capsule
-        int si = entry_of(s);
-        if (si >= 0 && !(stack[si].sa <= 0)) {
-            float off = stack[si].sa;
-            fig_scrim(&g, a * (isnan(off) ? 1 : clamp01(off / 32)), 52, 92);
+        const uint32_t key = band ? bar_key(bar, barPressed) : 0;
+        const bool kept = band && gfx_band_kept(key);
+        if (band) {                                // (the same words in a probe and in a frame that has it already)
+            gfx_hash_bytes(&key, sizeof key);
+            gfx_hash_hold(true);
+            if (kept) gfx_frame_clip(0, BAR_BLACK, FIG_REF_W, FIG_REF_H);
         }
+        if (entry >= 0 && !(scrolled <= 0)) fig_scrim(&g, a * (isnan(scrolled) ? 1 : clamp01(scrolled / 32)), BAR_BLACK, BAR_CLEAR);
         if (s->field) {                            // on a colour field the capsule is a tone of it, its ink the field's
             static fig_theme_t *bt;
             if (!bt) bt = heap_caps_calloc(1, sizeof *bt, MALLOC_CAP_SPIRAM);
@@ -903,6 +965,7 @@ static void draw(const fig_screen_t *s, fig_xf_t f, float a)
         }
         FIG_SEM(host_sem_part(SEM_PART_CHROME));
         fig__top_bar_draw(&g, a, bar, top && T.k == T_NONE ? barPressed : -1, skip, others);
+        if (band) { if (kept) gfx_frame_clip_off(); gfx_hash_hold(false); }
         FIG_SEM(host_sem_part(SEM_PART_SCREEN));
     }
     fig__in_screen = false;
@@ -962,6 +1025,47 @@ static void under_disc(const fig_screen_t *s, fig_xf_t f, float a, float cx, flo
 }
 /// The black disc covers the whole glass (opaque): what's under it can't show.
 static bool covers_glass(float cx, float cy, float r, float al) { return al >= 0.95f && hypotf(cx - 233, cy - 233) + 233 <= r; }
+
+// Where the board's hardware scales pictures (gfx_hw_img565), both screens of a transition are pictures it moves, and the CPU
+// draws neither after the first frame. They stand still for the third of a second it takes.
+static fig_xf_t uF, oF;                  // this frame: where the screen under and the one on top are
+static float uA, oA;
+/// Both as pictures, kept from frame to frame. Not in a probe, nor under a dialog's transform.
+static bool pics_of(const fig_screen_t *under, const fig_screen_t *top)
+{
+    if (!gfx_hw_img565 || picNo || fig__nav_still_only) return false;
+    if (gfx_probing()) { gfx_hash_dirty(); return false; }              // (it draws them another way: it can't say what changed)
+    int x0, y0, x1, y1;
+    if (outer->k != 1 || outer->tx != 0 || outer->ty != 0 || outerA < 0.996f || gfx__frame_clip_px(&x0, &y0, &x1, &y1)) return false;
+    if (picS[0] == under && picS[1] == top) return true;
+    if (picS[0] == top && picS[1] == under && top) { gfx_pics_swap(); picS[0] = under; picS[1] = top; return true; }   // (a finger let it go back)
+    bool ok = gfx_pics_alloc();
+    if (!ok) { text_flush(); ok = gfx_pics_alloc(); }                   // (the text cache is as big, and is made again as it's drawn)
+    const fig_screen_t *const s[2] = { under, top };
+    int64_t t0 = esp_timer_get_time();
+    for (int i = 0; i < 2 && ok; i++) {
+        if (!(ok = gfx_pic_begin())) break;
+        draw(s[i], FIG_XF_ID, 1);
+        gfx_pic_end(i);
+        picS[i] = s[i];
+    }
+    if (!ok) { picNo = true; picS[0] = picS[1] = NULL; gfx_pics_release(); ESP_LOGW("nav", "no memory for a transition's pictures"); return false; }
+    nav_prof_add("both pictures", t0);
+    picFresh = true;
+    return true;
+}
+/// The frame from them: the one under on black (rows [y0, y1), 0 alpha: not at all), the other over it, or on black, in its
+/// disc of radius r (0: a sheet, square). false: the board refused; nothing is drawn, and it isn't asked again this time.
+static bool pics_draw(bool over, float r, float y0, float y1)
+{
+    int64_t t0 = esp_timer_get_time();
+    const int a = (int)floorf(y0 < 0 ? 0 : y0), b = (int)ceilf(y1 > FIG_REF_H ? FIG_REF_H : y1);
+    bool ok = uA <= 0.004f || b <= a || gfx_pic_blit(0, uF.k, uF.tx, uF.ty, uA, false, 0, a, b);
+    ok = ok && (oA <= 0.004f || gfx_pic_blit(1, oF.k, oF.tx, oF.ty, oA, over, r, 0, FIG_REF_H));
+    if (!ok) { picNo = true; picS[0] = picS[1] = NULL; }
+    nav_prof_add("pictures", t0);
+    return ok;
+}
 
 // ----- ScrollAway (M3 ScrollAway.kt; the round shell's prototype, index.html appChrome) -----
 // maxScrollOut 36 dp, motion fraction 1 → 0.5 (scale and alpha, pivot at the top centre), maxOffset 24 dp up; hiding is
@@ -1035,6 +1139,72 @@ static void sa_step(float dt)
     SA.first = false;
 }
 
+// ----- a transition the board shows (board.h board_move) -----
+//
+// The springs and the fingers above stay what they are; what differs is what's drawn: the destination once, at rest, and
+// then only where the two pictures are. Its screens don't step meanwhile (they would move unseen), and it ends once it is
+// under a pixel from its end. The looks are nav_draw's, but the screen under stands still (the board scales one picture at
+// a time: the one on top).
+static struct { unsigned no, tried; int depth, rd; const fig_screen_t *s; board_move_t how; bool freshTop, fresh; tkind k; float last, dt, from[3]; } MV = { .tried = ~0u };
+
+static float move_out(void)
+{
+    float p = clamp01(T.p.value);
+    if (T.k == T_PUSH) return clamp01(T.bx.value / (W / 2));
+    if (T.k == T_SHEET_IN || T.k == T_RISE_IN || T.k == T_OPEN_IN) return 1 - p;
+    if (T.tween) { float q = 1 - p; return 1 - q * q * q; }                  // the button's back: eased out
+    return p;
+}
+static board_move_t move_how(void)
+{
+    switch (T.k) {
+    case T_PUSH: return BOARD_MOVE_PAGE;
+    case T_SHEET_IN: return BOARD_MOVE_UP;
+    // (the app drawer comes out of the middle as it fades in, as One UI's, and goes back into it; with a finger too)
+    case T_RISE_IN: return T.b == &FIG_SCREEN_LAUNCHER ? BOARD_MOVE_DRAWER : BOARD_MOVE_DOWN;
+    case T_SHEET_OUT: return gk == FIG_GRAB_BACK && T.interactive ? BOARD_MOVE_RIGHT : BOARD_MOVE_UP;
+    case T_RISE_OUT: return gk == FIG_GRAB_BACK && T.interactive ? BOARD_MOVE_RIGHT : T.a == &FIG_SCREEN_LAUNCHER ? BOARD_MOVE_DRAWER : BOARD_MOVE_DOWN;
+    case T_OPEN_IN: case T_OPEN_OUT: return BOARD_MOVE_GROW;
+    case T_HOME: return BOARD_MOVE_HOME;
+    default: return BOARD_MOVE_RIGHT;
+    }
+}
+void fig__nav_rest(bool on)
+{
+    bool out = is_out(on ? T.k : MV.k);
+    if (on) {
+        MV.k = T.k; MV.rd = depth;
+        if (out) depth--;
+        T.k = T_NONE; MV.depth = depth; MV.s = fig_nav_top();
+        SA.first = true; sa_step(0);                                     // TimeText as it stands there
+    } else { T.k = MV.k; depth = MV.rd; SA.first = true; sa_step(0); }
+}
+int fig__nav_move(bool alone)
+{
+    if (gfx_moving() && !alone && T.k != T_NONE && MV.no == moveNo) { touch_drop(); settle(); }   // a card or a dialog comes over it: it lands
+    if (gfx_moving() && (T.k == T_NONE || MV.no != moveNo)) gfx_move_end(depth == MV.depth && fig_nav_top() == MV.s);
+    if (T.k == T_NONE || !board_moves()) return 0;
+    if (!gfx_moving()) {
+        if (MV.tried == moveNo) return 0;                                // (drawn from its start, or it can't be kept back)
+        MV.tried = moveNo;
+        if (!alone || (is_out(T.k) && (depth < 2 || stack[depth - 2].s != T.b))) return 0;
+        MV.no = moveNo; MV.how = move_how(); MV.freshTop = !is_out(T.k);
+        MV.from[0] = stack[depth - 1].ox; MV.from[1] = stack[depth - 1].oy; MV.from[2] = stack[depth - 1].or_;
+        MV.fresh = true; MV.last = move_out();
+        return 1;
+    }
+    float out = move_out();
+    // (a finger is followed, not foreseen)
+    gfx_move(MV.how, MV.freshTop, out, T.interactive || MV.dt <= 0 ? 0 : (out - MV.last) / MV.dt, MV.from);
+    MV.last = out;
+    return 2;
+}
+static bool move_there(void)
+{
+    if (!gfx_moving() || T.interactive || T.tween || T.k == T_NONE) return false;
+    return fabsf(T.k == T_PUSH ? T.bx.value / (W / 2) : T.p.value - T.p.target) < 1.0f / W;
+}
+
 /// A screen's ScrollAway alpha, from its offset alone (screens in a transition).
 static float sa_alpha_of(const fig_screen_t *s)
 {
@@ -1075,8 +1245,16 @@ static float time_of(const fig_screen_t *s)
 
 void nav_step(float dt)
 {
-    step_transition(dt);
-    // each visible screen steps
+    if (gfx_moving()) {
+        if (MV.fresh) { MV.fresh = false; dt = fminf(dt, 1 / 60.0f); }   // (drawing the destination took its time: not the motion's)
+        MV.dt = dt;
+        step_transition(dt);
+        if (move_there()) settle();
+        if (T.k != T_NONE) return;                                       // two still pictures: nothing steps under them
+    } else {
+        step_transition(picFresh ? fminf(dt, 1 / 30.0f) : dt);
+        picFresh = false;
+    }
     // each visible screen steps, but one sliding away is frozen: what it shows doesn't change while it leaves (the
     // pushed-over screen, and the top one going back or being put away)
     if (T.k == T_NONE) CALL(fig_nav_top(), step, dt);
@@ -1151,6 +1329,13 @@ float nav_draw(const fig_xf_t *of, float oa, const char **leadOut)
         break;
     }
     case T_PUSH:
+        if (pics_of(T.a, T.b)) {
+            uF = (fig_xf_t){ T.as.value, T.ax.value, 0 }; oF = (fig_xf_t){ T.bs.value, T.bx.value, 0 };
+            oA = clamp01(T.ba.value);
+            uA = covers_glass(233 + oF.tx, 233, 233 * oF.k, oA) ? 0 : clamp01(T.aa.value);
+            q = oA;
+            if (pics_draw(true, 233 * oF.k, 0, FIG_REF_H)) break;
+        }
         if (!covers_glass(233 + T.bx.value, 233, 233 * T.bs.value, clamp01(T.ba.value)))
             under_disc(T.a, (fig_xf_t){ T.as.value, T.ax.value, 0 }, clamp01(T.aa.value), 233 + T.bx.value, 233, 233 * T.bs.value,
                        clamp01(T.ba.value));
@@ -1159,6 +1344,11 @@ float nav_draw(const fig_xf_t *of, float oa, const char **leadOut)
         break;
     case T_POP: {
         float p = clamp01(T.p.value), sa = lerpf(1, 0.8f, p);
+        if (pics_of(T.b, T.a)) {
+            uF = (fig_xf_t){ lerpf(0.8f, 1, p), lerpf(-W / 2, 0, p), 0 }; oF = (fig_xf_t){ sa, p * W, 0 };
+            uA = lerpf(0.5f, 1, p); oA = 1; q = p;
+            if (pics_draw(true, 233 * sa, 0, FIG_REF_H)) break;
+        }
         draw(T.b, (fig_xf_t){ lerpf(0.8f, 1, p), lerpf(-W / 2, 0, p), 0 }, lerpf(0.5f, 1, p));
         black_disc_o(233 + p * W, 233, 233 * sa, 1);
         draw(T.a, (fig_xf_t){ sa, p * W, 0 }, 1);
@@ -1167,6 +1357,10 @@ float nav_draw(const fig_xf_t *of, float oa, const char **leadOut)
     }
     case T_SHEET_IN: {
         float p = clamp01(T.p.value), y = lerpf(-W, 0, p);
+        if (pics_of(T.a, T.b)) {
+            uF = FIG_XF_ID; uA = 1 - 0.5f * p; oF = (fig_xf_t){ 1, 0, y }; oA = 1; q = p;
+            if (pics_draw(true, 0, y + W, W)) break;
+        }
         draw_rows(T.a, FIG_XF_ID, 1 - 0.5f * p, y + W, W);
         draw(T.b, (fig_xf_t){ 1, 0, y }, 1);
         q = p;
@@ -1174,6 +1368,10 @@ float nav_draw(const fig_xf_t *of, float oa, const char **leadOut)
     }
     case T_SHEET_OUT: {
         float p = clamp01(T.p.value), y = -p * W;
+        if (pics_of(T.b, T.a)) {
+            uF = FIG_XF_ID; uA = 1 - 0.5f * (1 - p); oF = (fig_xf_t){ 1, 0, y }; oA = 1; q = p;
+            if (pics_draw(true, 0, y + W, W)) break;
+        }
         draw_rows(T.b, FIG_XF_ID, 1 - 0.5f * (1 - p), y + W, W);
         draw(T.a, (fig_xf_t){ 1, 0, y }, 1);
         q = p;
@@ -1181,6 +1379,10 @@ float nav_draw(const fig_xf_t *of, float oa, const char **leadOut)
     }
     case T_RISE_IN: {
         float p = clamp01(T.p.value), y = lerpf(W, 0, p);
+        if (pics_of(T.a, T.b)) {
+            uF = (fig_xf_t){ lerpf(1, 0.92f, p), 0, 0 }; uA = 1 - 0.6f * p; oF = (fig_xf_t){ 1, 0, y }; oA = 1; q = p;
+            if (pics_draw(true, 0, 0, y)) break;
+        }
         draw_rows(T.a, (fig_xf_t){ lerpf(1, 0.92f, p), 0, 0 }, 1 - 0.6f * p, 0, y);
         draw(T.b, (fig_xf_t){ 1, 0, y }, 1);
         q = p;
@@ -1197,6 +1399,11 @@ float nav_draw(const fig_xf_t *of, float oa, const char **leadOut)
         float r0 = stack[si].or_ / 233.0f, k = lerpf(r0, 1, o);
         float cx = lerpf(stack[si].ox, 233, o), cy = lerpf(stack[si].oy, 233, o);
         float al = clamp01((o - 0.15f) / 0.3f);
+        if (pics_of(under, app)) {
+            uF = (fig_xf_t){ lerpf(1, 1.06f, o), 0, 0 }; oF = (fig_xf_t){ k, cx - 233, cy - 233 };
+            uA = covers_glass(cx, cy, 233 * k, al) ? 0 : lerpf(1, 0.1f, o); oA = al; q = p;
+            if (pics_draw(true, 233 * k, 0, FIG_REF_H)) break;
+        }
         if (!covers_glass(cx, cy, 233 * k, al))              // nearly open: the app covers it all, the screen under isn't drawn
             under_disc(under, (fig_xf_t){ lerpf(1, 1.06f, o), 0, 0 }, lerpf(1, 0.1f, o), cx, cy, 233 * k, al);
         draw(app, (fig_xf_t){ k, cx - 233, cy - 233 }, al);
@@ -1207,6 +1414,11 @@ float nav_draw(const fig_xf_t *of, float oa, const char **leadOut)
         // no blending: the face (dimmed, zooming in from 1.08) is drawn under the top screen, which is opaque (a black
         // disc under it) and dims to black by 40 %; the face only comes up from 30 %, so they barely overlap
         float p = clamp01(T.p.value), pa = clamp01(1 - p / 0.4f), pb = clamp01((p - 0.3f) / 0.5f);
+        if (pics_of(T.b, T.a)) {
+            uF = (fig_xf_t){ 1.08f - 0.08f * ease_standard(p), 0, 0 }; oF = (fig_xf_t){ 1 - 0.3f * p, 0, 0 };
+            uA = pb; oA = pa; q = p;
+            if (pics_draw(false, pb > 0 ? 233 * oF.k : 0, 0, FIG_REF_H)) break;
+        }
         if (pb > 0) draw(T.b, (fig_xf_t){ 1.08f - 0.08f * ease_standard(p), 0, 0 }, pb);
         if (pa > 0) {
             float k = 1 - 0.3f * p;
@@ -1218,6 +1430,10 @@ float nav_draw(const fig_xf_t *of, float oa, const char **leadOut)
     }
     case T_RISE_OUT: {
         float p = clamp01(T.p.value), y = p * W;
+        if (pics_of(T.b, T.a)) {
+            uF = (fig_xf_t){ lerpf(0.92f, 1, p), 0, 0 }; uA = lerpf(0.4f, 1, p); oF = (fig_xf_t){ 1, 0, y }; oA = 1; q = p;
+            if (pics_draw(true, 0, 0, y)) break;
+        }
         draw_rows(T.b, (fig_xf_t){ lerpf(0.92f, 1, p), 0, 0 }, lerpf(0.4f, 1, p), 0, y);
         draw(T.a, (fig_xf_t){ 1, 0, y }, 1);
         q = p;

@@ -81,3 +81,29 @@ shot 8-after-a-lock
 swipe back
 wait 1
 expect screen face
+# put away: a swipe left past the last one, or right on the first; with others beside it the first swipe pages
+open tiles
+wait 1
+home
+wait 1
+open timer
+wait 1
+home
+wait 1
+button top double
+wait 1.2
+expect screen recents
+swipe left
+wait 1
+expect screen recents
+expect text 2048
+film put-away 12 1
+swipe left
+wait 1
+expect screen face
+button top double
+wait 1.2
+expect screen recents
+swipe right
+wait 1
+expect screen face

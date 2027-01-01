@@ -44,11 +44,11 @@ static void take(const char *s, int n)
     while (k < 5 && i < n) {
         int neg = s[i] == '-', x = 0, digits = 0;
         for (i += neg; i < n && s[i] >= '0' && s[i] <= '9'; i++) { if (x < 100000000) x = x * 10 + s[i] - '0'; digits++; }
-        if (!digits) return fail(FIG_S("IDK Companion on your phone is too old for this."));
+        if (!digits) return fail(FIG_S("VeloOS on your phone is too old for this."));
         v[k++] = neg ? -x : x;
         while (i < n && s[i] == ' ') i++;
     }
-    if (k < 5) return fail(FIG_S("IDK Companion on your phone is too old for this."));
+    if (k < 5) return fail(FIG_S("VeloOS on your phone is too old for this."));
     C.magic = KEPT;
     C.at = now < 0 ? -1 : now - v[4] / 60;
     for (int j = 0; j < 2; j++) { C.pct[j] = v[2 * j]; C.end[j] = now + (v[2 * j + 1] + 59) / 60; }
@@ -65,7 +65,7 @@ FIG_EXPORT(step) void step(float dt)
         if (n < 6 || memcmp(m, "R1A", 3) || (uint8_t)m[3] != (uint8_t)seq || !waiting) continue;
         if (m[5] & 2) fail(m + 6, n - 6); else take(m + 6, n - 6);
     }
-    if (waiting && fig_now() - since > 45) fail(FIG_S("No answer. Open IDK Companion on your phone."));
+    if (waiting && fig_now() - since > 45) fail(FIG_S("No answer. Open VeloOS on your phone."));
 }
 FIG_EXPORT(edge_tap) void edge_tap(void) { fig_sfx(FIG_SFX_CLICK); ask(); }
 
@@ -90,7 +90,7 @@ FIG_EXPORT(draw) void draw(void)
         if (waiting) {
             fig_icon(FIG_I_TIMELAPSE, 233, 150, 64, FIG_C_PRIMARY, 1);
             fig_text(FIG_T_TITLE_MEDIUM, FIG_S("Asking your phone"), 233, 204, FIG_ALIGN_CENTER, FIG_C_ON_SURFACE, 1);
-            fig_text_box(FIG_T_BODY_MEDIUM, FIG_S("Allow it in IDK Companion the first time."), 73, 252, 320, 3, FIG_ALIGN_CENTER, FIG_C_ON_SURFACE_VARIANT, 1);
+            fig_text_box(FIG_T_BODY_MEDIUM, FIG_S("Allow it in VeloOS on the phone the first time."), 73, 252, 320, 3, FIG_ALIGN_CENTER, FIG_C_ON_SURFACE_VARIANT, 1);
         } else {
             fig_icon(FIG_I_INFO, 233, 96, 64, FIG_C_PRIMARY, 1);
             fig_text(FIG_T_TITLE_MEDIUM, FIG_S("No usage yet"), 233, 144, FIG_ALIGN_CENTER, FIG_C_ON_SURFACE, 1);

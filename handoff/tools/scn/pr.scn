@@ -1,0 +1,11 @@
+wait 1
+home
+wait 0.6
+button top press
+wait 1.5
+expect screen apps
+down 233 200
+wait 0.3
+shot pressed
+up
+wait 1
