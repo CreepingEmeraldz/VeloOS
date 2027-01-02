@@ -42,7 +42,7 @@ measured on a real watch are in <a href="#how-it-got-fast">How it got fast</a>.<
 
 ## What's new
 
-### VeloOS `0x10041` and Companion 2.15 · 2 January 2027
+### VeloOS `0x10041` and Companion 2.16 · 2 January 2027
 
 <p align="center">
 <img src="docs/images/veloos/update-41.webp" width="812" alt="The face editor's Time page with Arabic numerals, the Mouse app connecting to a PC, a WhatsApp chat with Reply, and the Bluetooth page in Settings">
@@ -61,6 +61,7 @@ measured on a real watch are in <a href="#how-it-got-fast">How it got fast</a>.<
   update finishes on a watch that is nearly full.
 - **Which build is this?** Settings › About now says when it was built, for example `0x10041/0102-0717`.
 - **Companion 2.15:** a setup and a short tour, a choice of which apps may notify the watch, a clearer design, and the watch drawn in its own colour.
+- **Companion 2.16:** the Store tab shows new apps as soon as you open it.
 - **The store** counts downloads, without keeping anything about who downloaded.
 
 Thanks to [CreepingEmeraldz](https://github.com/CreepingEmeraldz) for the Bluetooth page, the flashlight fix, the page dots, the upright charging
