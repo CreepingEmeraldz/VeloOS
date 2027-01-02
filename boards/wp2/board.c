@@ -1812,9 +1812,22 @@ static uint32_t bright_panel(int pct)              // the panel value: figOS's 1
     int k = pct * 8 / 100, r = pct * 8 % 100;
     return k >= 8 ? AT[8] : (uint32_t)(AT[k] + (AT[k + 1] - AT[k]) * r / 100);
 }
+// An app asking for the panel at full (the flashlight) goes over automatic brightness. Showing a value of figOS's own
+// turns automatic off without saving that, so leaving it only has to show automatic again.
+static bool boost;
+void board_brightness_boost(bool on)
+{
+    if (on == boost) return;
+    boost = on;
+    last_bright = -1;
+    if (!on && board_autobright_get() == 1) {
+        uint32_t v = 0x100u;
+        ((int (*)(uint32_t *))0x101B9A8B)(&v);
+    }
+}
 void board_brightness(int pct)
 {
-    if (board_autobright_get() == 1) return;
+    if (board_autobright_get() == 1 && !boost) return;
     int panel = (int)bright_panel(pct);
     if (panel == last_bright) return;
     last_bright = panel;
