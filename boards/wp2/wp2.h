@@ -109,6 +109,9 @@ bool wp2_de_room(void);                   // one more goes in without a frame fo
 int32_t wp2_de_copy(const struct wp2_de_px *to, const struct wp2_de_px *src, uint32_t alpha, bool over, bool fresh, uint32_t back);
 // the phone app of the stock (Nothing X) connected over Bluetooth: the stock's link flag, set by that app's time sync
 bool wp2_phone_link(void);
+// bluetooth.c: turned off in Settings (until a restart); its upkeep while it is
+bool wp2_bt_off(void);
+void wp2_bt_tick(void);
 // FMC Companion connected (it talks to the stub, so the link flag stays off)
 bool wp2_host_link(void);
 // findphone.c: FMC Companion's answer to a ring, whether the phone rings
