@@ -232,10 +232,7 @@ static void w_draw(const fig_xf_t *f, float a)
         if (l) fig_layer(l, &g, C - l->box_w / 2, 246, th->onSurfaceVariant, o);
         if (i == 0) fig_text_mid(&FIG_TYPE_LABEL_MEDIUM, "Ported by IDK", &g, C, 304, th->primary, o);
     }
-    for (int i = 0; i < NPAGES; i++) {                   // where in them, over the pages: the bottom is the button's
-        const float near = clamp01(1 - fabsf((float)i - W.pos.value));
-        fig_circle(f, C + ((float)i - (float)(NPAGES - 1) / 2) * 18, 34, 4 + 2 * near, fig_color_mix(th->outlineVariant, th->primary, near), a);
-    }
+    fig_page_indicator_top(f, a, NPAGES, W.pos.value);     // over the pages: the bottom is the button's
 }
 static bool w_drag(int phase, int axis, float dx, float dy, float v)
 {

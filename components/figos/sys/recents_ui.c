@@ -476,10 +476,8 @@ static void draw(const fig_xf_t *f, float a)
     if (!R) return;
     if (!ringN) { fig__phone_page(f, a, FIG_ICON_APPS, "No recent apps", "The apps you open are kept here"); return; }
     const fig_theme_t *th = fig_theme();
-    // which of them, at the top
-    const float gap = ringN > 6 ? 16 : 20;
-    for (int i = 0; ringN > 1 && i < ringN; i++)
-        fig_circle(f, FIG_REF_C + (i - (ringN - 1) / 2.0f) * gap, 12, 6, fig_color_mix(th->surfaceContainerHigh, th->onBackground, 1 - fminf(fabsf(i - R->pos.value), 1)), a);
+    // which of them, at the top (the bottom is "Close all"'s)
+    fig_page_indicator_top(f, a, ringN, fminf(fmaxf(R->pos.value, 0), (float)(ringN - 1)));
     // the farther ones first: the middle one stands over them
     int mid = (int)(R->pos.value + 0.5f);
     for (int i = 0; i < ringN; i++) if (i != mid) one(f, a, i);
