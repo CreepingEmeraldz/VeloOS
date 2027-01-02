@@ -1,0 +1,25 @@
+# the store's list flung while its icons still come in: a row is drawn again in sight, and the display is never made to let go for it
+wait 5
+companion on
+companion store 20
+open shop
+wait 0.7
+swipe up
+wait 0.2
+swipe up
+wait 0.2
+swipe down
+wait 0.3
+swipe up
+wait 0.2
+swipe up
+wait 0.3
+drag 233 400 233 100 0.15
+wait 0.2
+drag 233 100 233 400 0.15
+wait 2
+swipe up
+wait 1.5
+shot end
+home
+wait 0.5

@@ -23,6 +23,7 @@ const char *fig__health_words(fig_health_setting_t what, int v, char *b, size_t 
     case FIG_HEALTH_STRESS_HIGH: snprintf(b, n, v ? "Above %d" : "Off", v); break;
     case FIG_HEALTH_GOAL_STEPS: if (v < 1000) snprintf(b, n, "%d steps", v); else snprintf(b, n, "%d,%03d steps", v / 1000, v % 1000); break;
     case FIG_HEALTH_GOAL_KCAL: snprintf(b, n, "%d kcal", v); break;
+    case FIG_HEALTH_WATER: if (!v) snprintf(b, n, "Off"); else if (v % 60) snprintf(b, n, v < 60 ? "Every %d min" : "Every %d h 30 min", v < 60 ? v : v / 60); else snprintf(b, n, v == 60 ? "Every hour" : "Every %d hours", v / 60); break;
     case FIG_HEALTH_GOAL_ACTIVE: snprintf(b, n, "%d min", v); break;
     case FIG_HEALTH_GOAL_STAND: snprintf(b, n, "%d hours", v); break;
     case FIG_HEALTH_GOAL_SLEEP: if (v % 60) snprintf(b, n, "%d h %d min", v / 60, v % 60); else snprintf(b, n, "%d hours", v / 60); break;
@@ -33,6 +34,10 @@ const char *fig__health_words(fig_health_setting_t what, int v, char *b, size_t 
         else snprintf(b, n, "%d:%02d %s", h % 12 ? h % 12 : 12, v % 60, h < 12 ? "AM" : "PM");
         break;
     }
+    case FIG_HEALTH_MOVE: snprintf(b, n, !v ? "Off" : v == 1 ? "Every hour" : "Every %d hours", v); break;
+    case FIG_HEALTH_REMIND_FROM: case FIG_HEALTH_REMIND_UNTIL:
+        if (fig__clock_24h()) snprintf(b, n, "%d:00", v % 24); else snprintf(b, n, "%d %s", v % 12 ? v % 12 : 12, v % 24 < 12 ? "AM" : "PM");
+        break;
     default: snprintf(b, n, v > 0 ? "On" : "Off"); break;
     }
     return b;

@@ -29,7 +29,10 @@ void wp2_proof_cmd(const char *a, const char *rest)
 {
     (void)rest;
     uint8_t key[32], ask[32], secret[32], out[64], zero = 0;
-    if (!unhex(WP2_PROOF_KEY, key, 32)) { printf("@ERR proof: this build has no key\n"); return; }
+    if (!unhex(WP2_PROOF_KEY, key, 32)) {                       // (a build without the key: 0x10041 on, unless PROOF=1)
+        printf("@ERR proof: %s\n", sizeof WP2_PROOF_KEY == 1 ? "this build is open to everyone" : "its key is none");
+        return;
+    }
     if (!unhex(a, ask, 32)) { printf("@ERR proof: a question of 64 hex digits\n"); return; }
     crypto_x25519(secret, key, ask);
     for (int i = 0; i < 32; i++) zero |= secret[i];

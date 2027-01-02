@@ -5,7 +5,6 @@ apps/calendar/scenarios/tour.scn
 apps/forecast/scenarios/tour.scn
 apps/gemini/scenarios/tour.scn
 apps/memo/scenarios/tour.scn
-apps/whatsapp/scenarios/tour.scn
 apps/camera/scenarios/tour.scn
 apps/heart/scenarios/denied.scn
 apps/heart/scenarios/face.scn

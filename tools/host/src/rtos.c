@@ -588,6 +588,7 @@ void heap_caps_free(void *p)
         if (hmap[i].p == p) { heap_live[hmap[i].pool] -= hmap[i].n; hmap[i].p = (void *)1; break; }   // 1: a tombstone
     free(p);
 }
+size_t host_heap_left(void) { return pool_free(1); }
 size_t host_heap_live(bool psram) { return heap_live[psram]; }
 /// `heap [KB]`: what is live, the blocks of KB (default 8) or more, each with who asked for it as an address of the program
 /// (llvm-symbolizer --obj=figos-host.exe says the line).

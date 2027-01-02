@@ -1,0 +1,88 @@
+# WhatsApp, installed: the question; no phone; the chats; a chat; an answer; the kept ones
+console app file ../../wasm-apps/whatsapp/whatsapp.wasm
+companion on
+companion chats 5
+wait 1
+open whatsapp
+wait 1.5
+shot 00-ask
+expect text Allow WhatsApp to read your messages
+tap 305 357
+wait 2
+expect text Mom
+shot 05-chats
+drag 233 380 233 180 0.3
+wait 1
+tap 233 330
+wait 3
+shot 05b-pictures
+swipe back
+wait 1.5
+expect text Football
+drag 233 380 233 120 0.3
+wait 1.3
+shot 06-more
+drag 233 120 233 400 0.3
+wait 1
+drag 233 120 233 400 0.3
+wait 1.3
+tap 233 230
+wait 1.8
+expect text Reply
+shot 07-chat
+drag 233 150 233 380 0.3
+wait 1.3
+shot 08-earlier
+drag 233 380 233 80 0.2
+wait 1.3
+tap 233 340
+wait 1.2
+expect text Say it
+shot 09-answer
+drag 233 380 233 120 0.3
+wait 1.3
+shot 10-ready
+tap 233 233
+wait 0.6
+shot 11-sending
+wait 5
+expect text Reply
+expect text On my way
+shot 12-sent
+swipe back
+wait 1.5
+shot 12b-back
+home
+wait 1
+companion off
+wait 1
+open whatsapp
+wait 14
+expect text Saved
+expect text Mom
+shot 13-kept
+tap 233 230
+wait 14
+expect text On my way
+shot 14-kept-chat
+home
+wait 1
+companion on
+companion chats denied
+wait 1
+console app remove whatsapp
+wait 1
+console app file ../../wasm-apps/whatsapp/whatsapp.wasm
+wait 1
+open whatsapp
+wait 1
+tap 161 357
+wait 1.5
+shot 15-no
+perm whatsapp messages on
+wait 2
+shot 16-denied
+companion chats 0
+tap 233 420
+wait 1.5
+shot 17-none

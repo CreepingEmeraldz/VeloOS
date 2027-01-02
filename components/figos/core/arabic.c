@@ -88,10 +88,11 @@ static inline uint32_t lam_alef(uint32_t next, bool prev_joins)
     }
 }
 
-static inline bool is_digit(uint32_t cp) { return (cp >= '0' && cp <= '9') || (cp >= 0x0660u && cp <= 0x0669u); }
+static inline bool is_digit(uint32_t cp) { return (cp >= '0' && cp <= '9') || (cp >= 0x0660u && cp <= 0x0669u) || (cp >= 0x06F0u && cp <= 0x06F9u); }
 /// A letter that runs left to right: Latin, Greek, Cyrillic (not × or ÷).
 static inline bool is_letter(uint32_t cp)
 {
+    if (cp >= 0x0900u) return (cp < 0x2000u) || (cp >= 0x2E80u && cp < 0xD800u) || (cp >= FIG_WORD_LEFT && cp < FIG_WORD_SIGN);
     return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0xC0u && cp <= 0x52Fu && cp != 0xD7u && cp != 0xF7u);
 }
 /// What stands inside a number, or right beside it.
@@ -140,9 +141,11 @@ bool fig_arabic_has(const char *s, const char *end)
     const uint8_t *e = end ? (const uint8_t *)end : 0;
     while (e ? p < e : *p != 0) {
         uint8_t b = *p;
-        if (b >= 0xD8 && b <= 0xDB) return true;   // U+0600..U+06FF
-        if (b == 0xEF && (!e || p + 2 < e) && (p[1] == 0xB9 || p[1] == 0xBA || p[1] == 0xBB))
-            return true;                           // U+FE70..U+FEFF
+        if (b >= 0xD7 && b <= 0xDF) return true;   // U+05C0..U+07FF
+        if (b == 0xD6 && (!e || p + 1 < e) && p[1] >= 0x90) return true;              // U+0590..
+        if (b == 0xE0 && (!e || p + 1 < e) && p[1] >= 0xA0 && p[1] <= 0xA3) return true;      // U+0800..U+08FF
+        if (b == 0xEF && (!e || p + 2 < e) && ((p[1] == 0xAC && p[2] >= 0x9D) || (p[1] >= 0xAD && p[1] <= 0xB7) || (p[1] == 0xB9 && p[2] >= 0xB0) || p[1] == 0xBA || (p[1] == 0xBB && p[2] <= 0xBC)))
+            return true;                           // U+FB1D..U+FDFF, U+FE70..U+FEFC
         p++;
     }
     return false;
@@ -155,7 +158,7 @@ bool fig_arabic_rtl(const char *s, const char *end)
         uint32_t cp = 0;
         s = ar_utf8_next(s, end ? end : s + 4, &cp);
         if (is_digit(cp) || cp == 0x060Cu || cp == 0x061Bu || cp == 0x061Fu) continue;
-        const int way = fig_arabic_cp(cp) ? 1 : is_letter(cp) ? -1 : 0;
+        const int way = fig_rtl_cp(cp) && !fig_rtl_sign(cp) ? 1 : is_letter(cp) ? -1 : 0;
         if (!first) first = way;
         more += way;
     }
@@ -177,15 +180,27 @@ int fig_arabic_visual_line(const char *s, const char *end, uint32_t *out, int ca
 {
     if (!s || !out || cap <= 0) return 0;
     uint32_t raw[256];
-    int nr = 0;
+    int n = 0;
     const char *p = s;
     const char *e = end;
-    while ((e ? p < e : *p != 0) && nr < 256) {
+    while ((e ? p < e : *p != 0) && n < 256) {
         uint32_t cp = 0;
         p = ar_utf8_next(p, e ? e : p + 4, &cp);
         if (!e && cp == 0) break;
-        if (is_haraka(cp)) continue;
-        raw[nr++] = cp;
+        raw[n++] = cp;
+    }
+    return fig_arabic_visual_cps(raw, n, out, cap);
+}
+
+int fig_arabic_visual_cps(uint32_t *raw, int count, uint32_t *out, int cap)
+{
+    int nr = 0;
+    for (int i = 0; i < count; i++) if (!is_haraka(raw[i])) raw[nr++] = raw[i];
+    // (Persian's and Urdu's kaf, he and ye, as Arabic's, whose forms the font has: a ye has its dots only where it joins the next)
+    for (int i = nr - 1; i >= 0; i--) {
+        if (raw[i] == 0x06A9u) raw[i] = 0x0643u;
+        else if (raw[i] == 0x06C1u) raw[i] = 0x0647u;
+        else if (raw[i] == 0x06CCu) raw[i] = i + 1 < nr && joins_prev(raw[i + 1]) ? 0x064Au : 0x0649u;
     }
 
     // 1. Contextual Arabic joining + Lam-Alef ligatures (logical order).
@@ -220,7 +235,7 @@ int fig_arabic_visual_line(const char *s, const char *end, uint32_t *out, int ca
     int more = 0, first = 0;
     for (int i = n - 1; i >= 0; i--) {
         const uint32_t cp = out[i];
-        d[i] = is_digit(cp) ? NUMBER : fig_arabic_cp(cp) && cp != 0x060Cu && cp != 0x061Bu && cp != 0x061Fu ? RIGHT : is_letter(cp) ? LEFT : NEUTRAL;
+        d[i] = is_digit(cp) ? NUMBER : fig_rtl_cp(cp) && !fig_rtl_sign(cp) ? RIGHT : is_letter(cp) ? LEFT : NEUTRAL;
         if (d[i] == LEFT || d[i] == RIGHT) { first = d[i]; more += d[i] == RIGHT ? 1 : -1; }
     }
     const bool rtl = more ? more > 0 : first != LEFT;

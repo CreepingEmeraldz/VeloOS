@@ -175,17 +175,23 @@ FIG_HEALTH_VALUES(G_STEPS, ACTIVITY_APP, "Steps", FIG_HEALTH_GOAL_STEPS, 3000, 4
 FIG_HEALTH_VALUES(G_KCAL, ACTIVITY_APP, "Calories", FIG_HEALTH_GOAL_KCAL, 200, 300, 400, 500, 600, 700, 800, 1000);
 FIG_HEALTH_VALUES(G_MIN, ACTIVITY_APP, "Exercise", FIG_HEALTH_GOAL_ACTIVE, 15, 20, 30, 45, 60, 90, 120);
 FIG_HEALTH_VALUES(G_STAND, ACTIVITY_APP, "Stand", FIG_HEALTH_GOAL_STAND, 6, 8, 10, 12, 14);
-static int set_n(void) { return 5; }
+FIG_HEALTH_VALUES(WATER, ACTIVITY_APP, "Water reminders", FIG_HEALTH_WATER, 0, 30, 60, 90, 120, 180, 240);
+FIG_HEALTH_VALUES(STANDUP, ACTIVITY_APP, "Stand reminders", FIG_HEALTH_MOVE, 0, 1, 2, 3, 4);
+FIG_HEALTH_VALUES(FROM, ACTIVITY_APP, "From", FIG_HEALTH_REMIND_FROM, 6, 7, 8, 9, 10, 11, 12);
+FIG_HEALTH_VALUES(UNTIL, ACTIVITY_APP, "Until", FIG_HEALTH_REMIND_UNTIL, 17, 18, 19, 20, 21, 22, 23, 24);
+static int set_n(void) { return 8; }
 static void set_i(int i, fig_menu_item_t *o)
 {
     if (i == 0) fig__health_pick(o, "Steps", FIG_HEALTH_GOAL_STEPS, &G_STEPS);
     else if (i == 1) fig__health_pick(o, "Calories", FIG_HEALTH_GOAL_KCAL, &G_KCAL);
     else if (i == 2) fig__health_pick(o, "Exercise", FIG_HEALTH_GOAL_ACTIVE, &G_MIN);
     else if (i == 3) fig__health_pick(o, "Stand", FIG_HEALTH_GOAL_STAND, &G_STAND);
-    else { fig__health_switch(o, "Move reminders", "9:00 to 21:00", FIG_HEALTH_MOVE); o->apart = true; }
+    else if (i == 5) fig__health_pick(o, "Water reminders", FIG_HEALTH_WATER, &WATER);
+    else if (i == 6) fig__health_pick(o, "From", FIG_HEALTH_REMIND_FROM, &FROM);
+    else if (i == 7) fig__health_pick(o, "Until", FIG_HEALTH_REMIND_UNTIL, &UNTIL);
+    else { fig__health_pick(o, "Stand reminders", FIG_HEALTH_MOVE, &STANDUP); o->apart = true; }
 }
-static void set_p(int i) { if (i == 4) fig__health_flip(&ACTIVITY_APP, FIG_HEALTH_MOVE); }
-static const fig_menu_t SETTINGS = { .app = &ACTIVITY_APP, .title = "Goals", .count = set_n, .item = set_i, .pick = set_p };
+static const fig_menu_t SETTINGS = { .app = &ACTIVITY_APP, .title = "Goals", .count = set_n, .item = set_i };
 static const fig_top_bar_t *bar(void)
 {
     static const fig_top_bar_t B = { .n = 1, .slot = { { .kind = FIG_SLOT_BLIND, .icon = FIG_ICON_TARGET, .label = "Goals", .menu = &SETTINGS } }, .hidden = 1 };

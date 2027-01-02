@@ -1,0 +1,53 @@
+# the watch as a computer's touchpad
+companion on
+wait 1
+console app file ../../wasm-apps/mouse/mouse.wasm
+wait 0.5
+open mouse
+wait 1.5
+shot 00-ask
+expect text control a computer
+tap 305 357
+wait 1
+shot 01-pair
+wait 2.5
+shot 02-on
+tap 233 300
+wait 0.5
+expect companion mouse buttons 1
+drag 120 200 330 290 0.4
+down 200 200
+move 260 260
+frames 2
+shot 03-finger
+up
+knob +3 0.3
+wait 0.3
+expect companion wheel -
+tap 233 420
+wait 0.4
+expect companion mouse buttons 2
+down 233 233
+wait 0.7
+shot 04-drag
+up
+wait 0.5
+tap 233 30
+wait 0.8
+shot 05-menu
+expect text Tilt
+tap 233 214
+wait 1.2
+expect text Tilt to move
+shot 06-tilt
+accel 0.25 0 0.97
+wait 1
+accel 0 0 1
+wait 0.5
+tap 233 250
+wait 0.3
+trace on
+swipe back
+wait 1
+expect no-text Tilt to move
+expect companion mouse closed

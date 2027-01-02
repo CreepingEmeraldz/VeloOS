@@ -1,3 +1,18 @@
+# The night still counted: "I'm up" ends it, and its record comes
+console watch sleep counting
+open sleep
+wait 1.5
+expect text Still counting
+shot 00-counting
+tap 233 30
+wait 1
+expect text I'm up
+shot 00-im-up
+tap 233 360
+wait 4
+expect no-text Still counting
+home
+wait 1
 # Its settings: the goal and the reminder of bed
 console watch sleep on
 open sleep

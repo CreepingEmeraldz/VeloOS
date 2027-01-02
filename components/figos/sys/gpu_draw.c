@@ -73,7 +73,7 @@ void fig__gpu_want(bool on) { asked = on; }
 const char *fig__gpu_state(void)
 {
     static char s[64];
-    if (!want) snprintf(s, sizeof s, "%s", bad[0] ? bad : "Off. Experimental");
+    if (!want) snprintf(s, sizeof s, "%s", bad[0] ? bad : "Off");
     else if (!shape_gpu) snprintf(s, sizeof s, "Starting");
     else snprintf(s, sizeof s, "On: %lu shapes, %lu rows%s", (unsigned long)shape_gpu_done, (unsigned long)gfx_gpu_pics_done,
                   !gfx_gpu_pics || (gfx_race.done && !gfx_race.gpu) ? " (not rows)" : "");
@@ -83,8 +83,9 @@ const char *fig__gpu_state(void)
 static void off(const char *why)
 {
     want = false; tried = true;
+    const bool rows = gfx_gpu_pics != NULL;
     board_gpu(false);
-    gfx_sprites_give();                                         // (its pictures have a border the others don't need)
+    if (rows) gfx_sprites_give();                               // (its pictures have a border the others don't need)
     settings_set("gpu", "0");
     settings_set("gpu.try", "0");
     snprintf(bad, sizeof bad, "%s", why);
@@ -125,8 +126,7 @@ static void turn_on(double now)
     onAt = now;
     gfx_gpu_pics_done = 0;
     gfx_race = (gfx_race_t){ 0 };
-    gfx_sprites_give();
-    if (!gfx_gpu_pics) fig__gpu_note("Rows stay with the Display Engine.", false);
+    if (gfx_gpu_pics) gfx_sprites_give();                       // (they are made anew, with its border)
     if (board_gpu_rows()[0]) fig__gpu_note(board_gpu_rows(), false);
     fig__gpu_note(shape_gpu_alpha ? "GPU on, its check was right." : "GPU on for solid shapes, its check was right.", false);
 }
@@ -154,7 +154,7 @@ static void cmd_gpu(const char *a, const char *rest)
 void fig__gpu_start(void)
 {
     char v[4] = "";
-    want = !fig_safe_mode() && settings_get("gpu", v, sizeof v) && v[0] == '1';
+    want = !fig_safe_mode() && !(settings_get("gpu", v, sizeof v) && v[0] == '0');   // (on unless turned off: by the user, or for going wrong)
     const char *no = board_gpu(false);
     there = !(no && !no[0]);
     if (!there) want = false;
@@ -162,7 +162,8 @@ void fig__gpu_start(void)
 }
 void fig__gpu_step(double now)
 {
-    if (now < START_S || fig_nav_moving()) return;
+    extern bool fig__fast_scroll, fig__finger(void);
+    if (now < START_S || fig_nav_moving() || fig__fast_scroll || fig__finger()) return;    // (its check stands the screen still a moment)
     if (!said) {                                                 // what happened before this start, or just now
         said = true;
         char s[64] = "";

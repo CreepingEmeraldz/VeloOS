@@ -509,7 +509,7 @@ static void screen_timer(double tn, bool input)
         return;
     }     // (sys/charge.c)
     if (idle >= after) { ESP_LOGI(TAG, "screen off after %d s", after); lock(tn); return; }
-    dim(idle >= after - DIM_S);
+    dim(!glance && idle >= after - DIM_S);           // (a glance's five seconds at full: dimmed for three of them it looked like a fault)
 }
 
 static void buttons(double tn)
@@ -1030,7 +1030,8 @@ static void frame_inner(float dt, double tn)
     }
     { extern void fig__clock_step(void); fig__clock_step(); }   // SNTP's word, the last known time (sys/clock.c)
     fig__imu_frame(fig_now());                     // the IMU's readings for the apps that started it (imu.h)
-    { extern void fig__watch_frame(double now); fig__watch_frame(fig_now()); fig__health_frame(fig_now()); }   // heart rate, GPS (core/watch.c)
+    { extern void fig__watch_frame(double now); fig__watch_frame(fig_now()); fig__health_frame(fig_now()); }
+    { extern void fig__storage_tidy(double now); fig__storage_tidy(fig_now()); }   // another firmware's old files (sys/storage_ui.c)   // heart rate, GPS (core/watch.c)
     {   // on the charger: the screen comes on, the charging motion plays and stays (sys/charge.c)
         const bool plays = fig__charge_on();
         const int news = fig__charge_step(fig_now(), locked);
@@ -1117,19 +1118,35 @@ static void frame_inner(float dt, double tn)
     // the pictures of what moved stay while the screen does: the next flick has them (a transition or another screen has
     // better use for the memory). What they show is looked at again as a finger comes down, or as something moves with none
     static double movedAt;
-    static bool heldOn, moved;
+    static bool heldOn, moved, arriving;             // (arriving: what is there is the next screen's, below)
+    if (!fig_nav_moving()) arriving = false;
     if (listMoves ? !moved && !on : on && !heldOn) gfx_sprites_recheck();
     if (listMoves) movedAt = fn;
-    else if (fig_nav_moving() || fig_dialog_any()) gfx_sprites_drop();
+    else if ((fig_nav_moving() && !arriving) || fig_dialog_any()) gfx_sprites_drop();
     else if (movedAt > 0 && fn - movedAt > 1.2 && !on) { movedAt = 0; gfx_sprites_spare(); }
     if (moved != listMoves) {
         extern uint32_t gfx_sprites_late;
-        static uint32_t late;
-        if (moved) ESP_LOGI(TAG, "scrolled %s: %lu pictures drawn on the way", fig_nav_top()->name, (unsigned long)(gfx_sprites_late - late));
-        late = gfx_sprites_late;
+        extern uint32_t gfx_sprites_missed;
+        extern uint32_t gfx_sprites_unpacked;
+        static uint32_t late, missed, packed;
+        if (moved) ESP_LOGI(TAG, "scrolled %s: %lu pictures drawn on the way, %lu had no memory, %lu were packed", fig_nav_top()->name, (unsigned long)(gfx_sprites_late - late), (unsigned long)(gfx_sprites_missed - missed), (unsigned long)(gfx_sprites_unpacked - packed));
+        late = gfx_sprites_late; missed = gfx_sprites_missed; packed = gfx_sprites_unpacked;
+#if defined(GFX_HW_COV_SELFTEST)                    // (the simulator of the watch alone)
+        static gfx_live_cost_t was;
+        const gfx_live_cost_t c = gfx_live_cost;
+        if (moved) {
+            #define D(k) (unsigned)(c.part[k].us - was.part[k].us)
+            const unsigned n = c.part[GFX_PART_SCREEN].n - was.part[GFX_PART_SCREEN].n;
+            ESP_LOGI(TAG, "cost %s: %u frames, us: screen %u = wait %u late %u packed %u ahead %u shapes %u (%u) looks %u bars %u clears %u; end %u over %u. By the display %u, by the CPU %u; let go %u; %d KB of pictures, %u free", fig_nav_top()->name, n,
+                D(GFX_PART_SCREEN), D(GFX_PART_WAIT), D(GFX_PART_LATE), D(GFX_PART_PACKED), D(GFX_PART_AHEAD), D(GFX_PART_SHAPES), (unsigned)(c.part[GFX_PART_SHAPES].n - was.part[GFX_PART_SHAPES].n),
+                D(GFX_PART_LOOKS), D(GFX_PART_BARS), (unsigned)(c.clears_us - was.clears_us), D(GFX_PART_END), D(GFX_PART_OVER),
+                (unsigned)(c.pics - was.pics), (unsigned)(c.part[GFX_PART_PACKED].n - was.part[GFX_PART_PACKED].n), (unsigned)(c.released - was.released), gfx_sprites_kb(), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+            #undef D
+        }
+        was = c;
+#endif
     }
     heldOn = on; moved = listMoves;
-    if (gfx_sprites_short()) { text_trim(); text_trim(); }      // (the rows are pictures now: their text is not looked at till it stops)
     // a transition the board shows itself (board.h board_move): the screen it goes to drawn once, then only moved. A top
     // bar's blind on its way down or up is one too
     const bool plain = blind_alone() && !fig__charge_on() && !fig_mic_live();
@@ -1148,6 +1165,21 @@ static void frame_inner(float dt, double tn)
         fig__nav_rest(false);
         gfx_end();
         mv = fig__nav_move(true);
+    }
+    if (mv == 2 && !on && !listMoves && !fig__menu_settling()) {
+        // the display moves it, and this thread has nothing to do till it is there: the pictures of the next screen's first scroll. (They were begun
+        // once it stood still, and who scrolled at once had every row drawn on the way.) A step of them is shorter than a refresh's wait
+        phase = "pictures (a transition)";
+        const int64_t pt0 = fig__perf_on ? probe_clock() : 0;
+        arriving = true;
+        fig__nav_rest(true);
+        gfx_sprites_away(true); gfx_sprites_rest(true);
+        gfx_probe_begin();
+        draw_all();
+        gfx_probe_hash(NULL);
+        gfx_sprites_rest(false); gfx_sprites_away(false);
+        fig__nav_rest(false);
+        if (pt0) perfProbeUs += (uint32_t)(probe_clock() - pt0);
     }
     if (mv) { gfx_skip(); skippedLast = false; return; }
     if (listMoves && board_moves()) {                // its frames one after another, no part of them kept
@@ -1222,7 +1254,7 @@ static void frame_inner(float dt, double tn)
     static bool ringShown;                           // the last frame was the ring's, and this is its hash
     const bool ringWas = ringShown;
     ringShown = false;
-    if (retained && fig__face_ring(&rr, rb) && !fig_mic_live()) {   // a face's ring: drawn alone over the rest (face.c)
+    if (retained && !fig__charge_on() && fig__face_ring(&rr, rb) && !fig_mic_live()) {   // a face's ring: drawn alone over the rest (face.c; the charging screen has parts of its own)
         // (standing between two steps: nothing is drawn or sent, as for any other face)
         phase = "probe (the face's ring)";
         int64_t pt0 = fig__perf_on ? probe_clock() : 0;
@@ -1330,8 +1362,10 @@ double fig__live_period(int hz, double mine, double whole, fig__live_pace_t *p)
     p->n++;
     p->mine += (mine - p->mine) * k; p->whole += (whole - p->whole) * k;
     // (the stock firmware's threads have what is left of the period: a third of it at least, over any dozen frames)
-    if (p->fast) p->fast = p->mine < fast * 0.68 && p->whole < fast * 0.97;
-    else p->fast = p->n >= 2 && p->mine < fast * 0.58 && p->whole < fast * 0.88;
+    // (a frame that runs over waits for no edge, so a few of them in a fast run cost a refresh each; the slow rate costs one every frame.
+    // 0x10041's lists took 15.8 ms on the whole and 10.2 of this thread: at the limits of before, half of them went at 30)
+    if (p->fast) p->fast = p->mine < fast * 0.72 && p->whole < fast * 1.06;
+    else p->fast = p->n >= 2 && p->mine < fast * 0.63 && p->whole < fast * 0.96;
     return p->fast ? fast : 1.0 / hz;
 }
 

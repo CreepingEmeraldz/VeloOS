@@ -63,11 +63,12 @@ struct Header {
     message: extern "C" fn(*const u8, u32),
     post: extern "C" fn(*mut fx::Layer, u32, u32) -> i32,
     de: unsafe extern "C" fn(u32, u32, u32, *mut fx::Overlay, u32) -> i32,
+    app_list: extern "C" fn(),
 }
 
 #[unsafe(link_section = ".header")]
 #[used]
-static HEADER: Header = Header { stub: STUB, message, post: fx::post, de: fx::wp2_de };
+static HEADER: Header = Header { stub: STUB, message, post: fx::post, de: fx::wp2_de, app_list };
 
 const STUB: StubHeader = StubHeader {
     face_proc: Some(face),
@@ -107,6 +108,17 @@ extern "C" fn message(record: *const u8, len: u32) {
         (0..n).for_each(|k| entry.add(at + k).write_volatile(id(whole - n + k)));
         entry.add(0xFB).write_volatile(0);
         entry.add(3).write_volatile(n as u8);
+    }
+}
+
+// In place of the launcher's call that opens the stock's app list (0x1005E834 at 0x1005DC50): the crown, unhandled, with the face
+// alone on the stack. While a stock popup covers figOS the popup gets the key, not figOS, and the list opened over a black face.
+// The stock clock in figOS's place keeps its list: the way out.
+const APP_LIST: usize = 0x1005_E834;
+extern "C" fn app_list() {
+    if stub_ram().loader_state != 1 {
+        let open: extern "C" fn() = unsafe { core::mem::transmute(APP_LIST | 1) };
+        open();
     }
 }
 
@@ -210,6 +222,21 @@ fn lock(on: bool) {
 // The firmware image carries figOS in res_e (/NAND:E/S.pkg): a package there whose header (with its body CRC) differs
 // from the installed one is copied over it, once after each flash. The copy goes to the slot's .tmp file first, then
 // replaces the package, as a BLE install does.
+/// A watch that ran another firmware (the App Loader's, FMC's) may have its packages still there, and no room for this one. Only
+/// before figOS is written (after a flash), and only those firmwares' names: never S (figOS, its settings), W and M (the stock's, the emoji).
+fn make_room() {
+    for c in (b'0'..=b'9').chain(b'A'..=b'Z') {
+        if matches!(c, b'S' | b'W' | b'M') {
+            continue;
+        }
+        for ext in [b"pkg", b"new", b"tmp", b"dat", b"wgt"] {
+            let mut p = *b"/NAND:/wp2apps/0.pkg\0";
+            p[15] = c;
+            p[17..20].copy_from_slice(ext);
+            fs::unlink(&p);
+        }
+    }
+}
 fn install(sd_path: &[u8], slot: u8) {
     let open: extern "C" fn(*const u8) -> *mut c_void = unsafe { core::mem::transmute(SD_FOPEN | 1) };
     let read: extern "C" fn(*mut c_void, *mut u8, i32) -> i32 = unsafe { core::mem::transmute(SD_FREAD | 1) };
@@ -227,31 +254,70 @@ fn install(sd_path: &[u8], slot: u8) {
         ok
     };
     let head = read(sd, buf.as_mut_ptr(), HEADER_SIZE as i32) == HEADER_SIZE as i32;
-    if head && !(same && have == buf[..HEADER_SIZE]) {
-        let tmp = slot_path(slot, true);
-        fs::mkdir(DIR);
-        fs::unlink(&tmp);
-        if fs::open(&mut file, &tmp, fs::WRITE | fs::CREATE) >= 0 {
-            let mut ok = fs::write(&mut file, &buf[..HEADER_SIZE]) == HEADER_SIZE as i32;
-            while ok {
-                let n = read(sd, buf.as_mut_ptr(), buf.len() as i32);
-                if n <= 0 {
-                    break;
-                }
-                ok = fs::write(&mut file, &buf[..n as usize]) == n;
-            }
-            ok &= fs::close(&mut file) >= 0;
-            let pkg = slot_path(slot, false);
-            if ok {
+    close(sd);
+    if !head || (same && have == buf[..HEADER_SIZE]) {
+        return;
+    }
+    let (tmp, pkg) = (slot_path(slot, true), slot_path(slot, false));
+    fs::mkdir(DIR);
+    fs::unlink(&tmp);
+    make_room();
+    // Both packages need room for a moment. Where there is none the old one goes first, or a full watch would keep it for
+    // good; cut off in between, the next PRELOAD does it again: this firmware's package stays in res_e.
+    for lean in [false, true] {
+        let sd = open(sd_path.as_ptr());
+        if sd.is_null() {
+            return;
+        }
+        if lean {
+            fs::unlink(&pkg);
+        }
+        let done = copy(sd, read, &mut buf, &mut file, &tmp);
+        close(sd);
+        match done {
+            Copied::All => {
                 fs::unlink(&pkg);
-                ok = fs::rename(&tmp, &pkg) >= 0;
+                if fs::rename(&tmp, &pkg) < 0 {
+                    fs::unlink(&tmp);
+                }
+                return;
             }
-            if !ok {
-                fs::unlink(&tmp); // ponytail: a full disk keeps the old package (or none: the boot splash stays)
+            Copied::NoRoom => {
+                fs::unlink(&tmp);
+            }
+            Copied::NoSource => {
+                fs::unlink(&tmp); // (the old one stays)
+                return;
             }
         }
     }
-    close(sd);
+}
+enum Copied {
+    All,
+    NoRoom,
+    NoSource,
+}
+fn copy(sd: *mut c_void, read: extern "C" fn(*mut c_void, *mut u8, i32) -> i32, buf: &mut [u8; 1024], file: &mut File, tmp: &[u8]) -> Copied {
+    if fs::open(file, tmp, fs::WRITE | fs::CREATE) < 0 {
+        return Copied::NoRoom;
+    }
+    let mut ok = true;
+    let mut n = 0;
+    while ok {
+        n = read(sd, buf.as_mut_ptr(), buf.len() as i32);
+        if n <= 0 {
+            break;
+        }
+        ok = fs::write(file, &buf[..n as usize]) == n;
+    }
+    ok &= fs::close(file) >= 0;
+    if n < 0 {
+        Copied::NoSource
+    } else if ok {
+        Copied::All
+    } else {
+        Copied::NoRoom
+    }
 }
 
 // The figOS image's view proc, loaded at PRELOAD. StubRam's loader_* fields hold it (the shared stub's view.rs uses

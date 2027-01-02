@@ -28,6 +28,9 @@
 //   FIG_EXPORT(list_row) void list_row(int i, float w, float h, float r, int pressed) { … }   // its list (fig_list):
 //                                                      //   row i drawn in its own coordinates, (0, 0) … (w, h)
 //   FIG_EXPORT(list_tap) void list_tap(int i) { … }    // a tap on row i (tap() has the taps beside the rows)
+//   FIG_EXPORT(touch) void touch(int on, float x, float y) // its first page reads the finger itself, every sample (1), its lift (0)
+//                                                      //   or its loss to the OS (-1: no tap), in place of tap, press and
+//                                                      //   drag. The top bar's button, the EdgeButton and the left edge stay the OS's
 //   FIG_EXPORT(face) void face(void) { … }             // a watch face asks for its value: fig_face_value (nothing: an
 //                                                      //   empty slot). Only an app with a frame()
 //   FIG_EXPORT(face_draw) void face_draw(void) { … }   // the app is a watch face too: it draws the whole glass, from the
@@ -258,6 +261,56 @@ FIG_IMPORT(face_palette) int fig_face_palette(const int *colors, int bytes);
 /// round the middle, and the box (w 0: none), where face_draw() draws nothing. While the rest stands still a frame is
 /// face_moving() alone, some 3 times cheaper.
 FIG_IMPORT(face_ring) void fig_face_ring(float r, float x, float y, float w, float h);
+
+// ----- from here to the helpers: pictures, and messages of the app's own (VeloOS of 2027; an older figOS refuses an app that uses fig_image*) -----
+/// Pictures: a JPEG (baseline, as Android's Bitmap.compress makes; from the phone, the store, or in the app) read into one of
+/// FIG_IMAGES places; 466 x 466 px together at most (one of the whole glass, or a cover of 300 and some small ones). Made at the size it
+/// is shown, it is sharp. n 0: that one goes. Not in draw(). FIG_OK, FIG_ERR_ARG (not one it reads), FIG_ERR_TOO_BIG, FIG_ERR_NO_MEM.
+/// They go when the app is unloaded (5 s after its screen went, unless it has frame()): set them in enter().
+#define FIG_IMAGES 4
+#define FIG_IMAGE_COVER (-1)          // in place of i: the cover of what plays on the phone (none yet: size 0; it comes by itself)
+#define FIG_ERR_NO_MEM (-15)
+FIG_IMPORT(image_set) int fig_image_set(int i, const void *jpeg, int n);
+/// width << 16 | height, 0 when there is none.
+FIG_IMPORT(image_size) int fig_image_size(int i);
+/// In draw(), a list's row too: the picture i over the box (x, y, w, h), its corners rounded by r (w / 2: a circle).
+FIG_IMPORT(image) void fig_image(int i, float x, float y, float w, float h, float r, float alpha);
+// fig_phone_send and fig_phone_recv also carry the app's own messages, to and from an app of yours on the phone: "W1" and up to 126 bytes
+// that are yours (begin them with something of your own: another app may be open). While its screen shows, every "W1" message that
+// comes over the link is in fig_phone_recv; call it each step(), from the first. 32 wait at most: number the parts of anything longer.
+
+// ----- from here to the helpers: pages, the phone's chats, a computer's mouse (VeloOS of 2027; an older figOS refuses an app that uses them) -----
+/// Pages over the app's first one, each left by the OS's back (or fig_close): fig_page_push opens the next (its number, 0: it couldn't),
+/// and every callback then asks fig_page() which page it is for (while one slides over another both are drawn). enter() runs for
+/// each as it opens. A page has its own list and EdgeButton (set them in its enter()); the top bar and touch() are the first page's.
+#define FIG_PAGES 4
+FIG_IMPORT(page) int fig_page(void);
+FIG_IMPORT(page_push) int fig_page_push(void);
+/// The chats whose messages reached the phone as notifications. The user is asked the first time (FIG_ERR_BUSY: the question is on
+/// the screen). app 1: WhatsApp's. Ask again when something came (out[4] changed). What came last is kept for when the phone is away.
+FIG_IMPORT(chats_open) int fig_chats_open(int app);
+/// lines 0: the chats; 1: the messages of the one that is open. out: FIG_CHATS_*, the error (fig_phone_why), how many there are, a number that
+/// changes with them, and one that changes when a notification came. Returns FIG_OK, FIG_ERR_BUSY (not asked yet), FIG_ERR_DENIED, or
+/// FIG_ERR_NOT_FOUND (allowed: open them).
+enum { FIG_CHATS_NONE, FIG_CHATS_COMING, FIG_CHATS_HERE, FIG_CHATS_FAILED /* what there is was kept */ };
+FIG_IMPORT(chats_state) int fig_chats_state(int lines, int *out, int bytes);
+/// Opens a chat by its id, in the enter() of the page that shows it: while that page is there its messages come with no card.
+FIG_IMPORT(chat_open) int fig_chat_open(int id);
+/// Chat i: id, time, unread | group << 8, its face (a fig_image number, 0: none), then its name and its last words, each ended by a 0.
+/// Message i (lines 1): time, mine | sticker << 1, its picture, then who and the text. Times are seconds since 1970 by the watch's clock.
+/// The bytes written, 0 past the end.
+FIG_IMPORT(chat_get) int fig_chat_get(int lines, int i, void *out, int cap);
+/// An answer: in words the user picked, said (the OS records, shows and sends it) or typed. Back in the chat after it.
+enum { FIG_REPLY_TEXT, FIG_REPLY_VOICE, FIG_REPLY_TYPE };
+FIG_IMPORT(chat_reply) int fig_chat_reply(int id, int how, const char *s, int n);
+FIG_IMPORT(phone_why) int fig_phone_why(int error, int more, char *out, int cap);      // its title; more 1: what to do. The length
+/// The phone as the Bluetooth mouse of a computer paired with it, while the app is in front. The user is asked the first time, as above.
+FIG_IMPORT(mouse_open) int fig_mouse_open(int on);
+/// FIG_MOUSE_* | the computer's name's length << 8, the name in out; or FIG_ERR_BUSY, _DENIED, _NOT_FOUND (open it), _OFFLINE (no phone).
+enum { FIG_MOUSE_ASKS, FIG_MOUSE_CANT, FIG_MOUSE_OFF, FIG_MOUSE_WAITS /* no computer paired */, FIG_MOUSE_GOING, FIG_MOUSE_ON };
+FIG_IMPORT(mouse_state) int fig_mouse_state(char *name, int cap);
+/// dx, dy, wheel: -127…127 since the last; buttons: 1 left, 2 right, held until told otherwise. Some forty a second go over the link.
+FIG_IMPORT(mouse_move) int fig_mouse_move(int dx, int dy, int buttons, int wheel);
 
 // ----- helpers (no libc needed) -----
 static inline int fig_strlen(const char *s) { int n = 0; while (s[n]) n++; return n; }

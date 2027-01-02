@@ -38,13 +38,20 @@ bool wp2_rgb_busy(void);
 // a transition's two pictures, moved by the composer at each vsync until the next wp2_present_rgb: how as board_move_t,
 // out and speed (a second) with 1 = 65536, icon as board_move's from; the stats since the last call: frames, ms, the longest gap
 void wp2_move(uint8_t *top, uint8_t *under, uint32_t how, int32_t out, int32_t speed, const int32_t icon[3]);
+// board.h board_move_over, _busy
+bool wp2_move_over(const uint8_t *px, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1);
+bool wp2_move_over_busy(const uint8_t *px);
 void wp2_move_stats(uint32_t out[3]);
 // the same for transitions [0] and moving lists [1] since the last clear, and how many there were
 void wp2_move_kinds(bool clear, uint32_t out[2][4]);
 uint32_t wp2_holds_lost(void);       // transitions whose last picture was let go without figOS's own frame
 // whole frames one after another, each at the next vsync, without the surface: a frame (false: not shown, send it as
 // any); it waits for its vsync; the one before it is still being read
-bool wp2_live_frame(const uint8_t *px);
+// (bands: n of board.h's board_band_t, 0: all of it; format: what the engine calls their pictures')
+bool wp2_live_frame(const uint8_t *px, const void *bands, uint32_t n, uint32_t format);
+bool wp2_live_lost(void);
+bool wp2_live_flat(bool first);          // the frames have their pictures in their own pixels (first: from now on); true: nobody reads the pictures
+uint32_t wp2_de_timeouts(void);
 bool wp2_live_due(void);
 bool wp2_live_read(void);
 // the memory the C heap lives in: one arena of the stock's RES heap, taken when the view was laid out

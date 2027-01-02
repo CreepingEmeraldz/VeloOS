@@ -1,0 +1,9 @@
+battery 80
+console app file ../../wasm-apps/analog/analog.wasm
+frames 3
+face app analog
+wait 2
+shot b80
+battery 33
+wait 2
+shot b33

@@ -6,6 +6,7 @@
 struct fig_app;
 
 #define FIG_WASM_MAX 32                    // installed apps, at most (each a slot: its trampolines, ~0.5 KB of PSRAM)
+#define FIG_FACES_MAX 8                    // of them with a watch face, at most
 #define FIG_WASM_ID_MAX 15                 // an installed app's id (its store keys hold it: "c.ID.GEN.NNN" ≤ 31 bytes)
 #define FIG_WASM_SIZE_MAX (256 * 1024)     // a module, at most
 /// Apps in the OS's list, built-in and installed (os.c MAXAPPS): 16 built in and 32 installed. Each costs
@@ -25,6 +26,8 @@ const char *fig__wasm_install(const uint8_t *bytes, uint32_t size, uint32_t vers
 bool fig__wasm_take(uint8_t *bytes, uint32_t size, uint32_t version);
 const char *fig__wasm_uninstall(const char *id);
 int fig__wasm_count(void);
+/// The installed ones with a watch face (FIG_FACES_MAX at most).
+int fig__wasm_faces(void);
 /// Installed app snapshot for Settings › System › Memory & storage.
 typedef struct {
     char id[FIG_WASM_ID_MAX + 1];
@@ -45,6 +48,8 @@ void fig__wasm_screen_off(void);
 bool fig__wasm_is(const struct fig_app *a);
 /// An installed app's face loaded, memory given back for it if need be (never inside a draw); chosen: the user picked it, so
 /// one that broke or found no memory gets another try. false: it can't run now. (Not an installed app's: true.)
+/// What tells this build of an installed app from another (0: not one).
+uint32_t fig__wasm_version(const struct fig_app *a);
 bool fig__wasm_face_load(const struct fig_app *a, bool chosen);
 /// Its memory back, unless the app is in use (the face, a screen, background work).
 void fig__wasm_face_rest(const struct fig_app *a);

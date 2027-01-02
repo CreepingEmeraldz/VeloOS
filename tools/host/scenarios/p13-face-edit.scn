@@ -18,6 +18,10 @@ expect text Minute ring
 shot 03-style-ring
 swipe left
 wait 0.8
+expect text Time
+shot 03-time
+swipe left
+wait 0.8
 expect text Color
 shot 04-color
 swipe up

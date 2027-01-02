@@ -209,7 +209,7 @@ Reference apps:
 | `apps/stress`, `apps/oxygen` | a measurement the user starts (`fig_measure_*`): an EdgeButton that is Measure or Stop, the loading indicator while it runs, off the wrist and no answer as their own words, stopped when the screen goes; the last value, and scrolled, the day by hour, the week and what the numbers mean (`ui/health_page.h`: every health app's page of cards; `fig_health_past`: the last seven days), and as a complication |
 | `apps/calendar`, `apps/gemini`, `apps/media` (Media and Music), `apps/camera`, `apps/dialer`, `apps/shop` | what the phone gives through IDK Companion (`core/companion.h`, docs/r1-extensions.md; the CMF Watch Pro 2 only): each state of the link as a screen, answers that come later, pictures (`cp_pic`) asked for while their screen shows and given back after; all of a screen's memory taken on enter and freed once it left the stack |
 | `apps/memo` | Notes on the CMF Watch Pro 2: an optional app (`fig_app_t.optional`), got from the watch's Store |
-| `apps/whatsapp` | the phone's chats from their notifications (`cp_chats`, `cp_lines`): a list with unread counts, a chat's messages, a reply by voice or a short answer; each state of the phone as words; optional |
+| `wasm-apps/whatsapp`, `wasm-apps/mouse` | installable apps of more than one page (`fig_page_push`): the phone's chats with their pictures, answered by voice or a short answer; the phone as a computer's mouse, moved by the tilt or as a touchpad (`touch`). Not in the firmware: the Store has them |
 | `apps/weather` | the HTTPS client and the place: a JSON API, refresh and backoff, stale data shown as "--" (`valid_until`), a scenario that plays the network (`http reply`), a tile, a complication; one reading and a forecast row (calm, no ring); the top bar: the place as its one button, no clock; its blind: the places, then Settings (a switch, an action, a fact) |
 
 ## The API
@@ -229,7 +229,7 @@ or unloaded: its statics, its Link registration, its HTTP callbacks and its `on_
 no "app closed" callback. A screen has `.enter` (pushed) and no leave: a screen going away is the app noticing it, in
 `on_frame` or `.step`, with `fig_nav_showing` or `fig_nav_on_stack`; `on_lock` says the screen turned off. Keep what must
 survive a restart in the store; statics are lost on a restart. The OS holds up to 48 apps in all, built-in and
-installed, and at most 32 of them installed. This repository's `main/` registers 11. `fig_app_register` returns an
+installed, and at most 32 of them installed, of these at most 8 with a watch face. This repository's `main/` registers 11. `fig_app_register` returns an
 error for a duplicate, a bad id or one app too many, and the OS shows that error at boot. Apps run in one address space
 with the OS. Ids organise storage and routing, and they are no security boundary between native apps.
 
@@ -649,6 +649,8 @@ fig_vibrate(40, 0.5f);                    // one buzz (≤ 2 s); a pattern is th
 
 - The watch's speaker and mic are the usual ones: `fig_sfx` plays (the click and the armed tick stay the motor's),
   `fig_mic_*` records (`FIG_HW_SPEAKER`, `FIG_HW_MIC`), as on any board.
+- The night's record comes once the watch counts it as over: the system ends it when the user has walked about in the morning;
+  `fig_sleep_counting(&APP)` says it isn't yet, `fig_sleep_end(&APP)` ends it on the user's word ("I'm up" in Sleep; `console watch sleep counting` plays it).
 - The last seven days: `fig_health_past(&APP, out)`, `FIG_HEALTH_PAST` of them, today last (a `.day` of 0: no record).
 - What the system measures by itself, its limits and goals (`fig_health_setting`, `fig_health_set`: heart rate every 5
   minutes, high and low limits, goals, bedtime …) are one set of values for all apps; −1: this board can't. The system
@@ -658,7 +660,7 @@ fig_vibrate(40, 0.5f);                    // one buzz (≤ 2 s); a pattern is th
 - Heart rate, the records and location are personal data: never log them, never send them off the device without the
   user saying so. Settings › Apps › the app shows each answer with its switch; a revoked one stops the sensor.
 - Wrist gestures (Settings › Wrist gestures; the CMF Watch Pro 2, `board_gestures`): turning and shaking the wrist, as the stock's algorithms
-  tell them, each with an action (`wrist.turn`, `wrist.shake`: nothing, play or pause, next song, recent apps, flashlight). The switch is the
+  tell them, each with an action (`wrist.turn`, `wrist.shake`: nothing, play or pause, next or previous song, recent apps, flashlight, Do not disturb, all apps, screen off, or an app the user picks). The switch is the
   stock's own setting; VeloOS turns it off once, on its first start. Console: `wrist turn|shake`. Not for apps.
 - Brightness has Auto below its lowest step on a board with a light sensor (Settings › Display, its page, quick settings).
 - A reading comes about once a second; bpm 0 is "none yet or off the wrist". Each read is cheap (cached a second).
@@ -669,7 +671,8 @@ fig_vibrate(40, 0.5f);                    // one buzz (≤ 2 s); a pattern is th
 - Installed apps: the same as imports (`hr_start`, `hr_bpm`, `gps_get`, `health_today`, `media_*`, `weather_*`,
   `vibrate`: `tools/wasm/figos_app.h`), and, from figOS of 2026-12-22 on, its menu in the top bar (`top_bar`, `menu_row`), the
   crown (`rotary()`), sounds and the alarm, notifications, a value and a chip on the faces, left-to-right swipes and the
-  tilt. `wasm-apps/` has 2048, Orbit, Tilt Maze, Pomodoro and Calendar (`agenda`), the watch's store apps, written with them (`util.h`).
+  tilt. `wasm-apps/` has 2048, Orbit, Tilt Maze, Pomodoro, Calendar (`agenda`), WhatsApp and Mouse, the watch's store apps, written with them (`util.h`).
+  The firmware's own optional apps are Calendar, Music, Notes and Camera; any other goes to the Store as a module.
 - Scenarios, the simulator and a board on a desk play them with the console's `watch` (`console watch …` in a
   scenario): `watch hr 72|off-wrist|off`, `watch gps LAT LON [ALT]|nofix|off`, `watch health KCAL GOAL LO HI [STEPS GOAL [MINUTES GOAL STAND GOAL]]|off`,
   `watch measure VALUE|fail|off-wrist|off` (with `watch health`: a measurement's answer, 3 s after it starts),
@@ -1271,6 +1274,7 @@ supports them, `bin/figos dev --target board`.
 | `record DIR`, `record stop` | every frame as PNGs; `figos sim APP SCENARIO` records automatically for the GIF/MP4 (60 s at most): `record stop` before a long wait |
 | `battery N [charging]`, `tilt G`, `accel X Y Z`, `shake`, `seed N` | the board's inputs |
 | `ambient on\|off` (host) | an always-on display: the screen off, the panel lit, the face drawn once a minute |
+| `raise` (host) | the wrist raised with the screen off: the watch wakes it for five seconds, at full brightness to the end |
 | `aod 0\|1\|2` (host) | the watch's always-on setting: off, all day, smart (`tools/host/scenarios/p13-aod-faces.scn`) |
 | `companion on\|off\|deaf`, `companion playing\|paused TITLE\|ARTIST [POS DUR]`, `companion nothing\|noaccess`, `companion queue N\|none\|drop`, `companion gemini HEARD\|ANSWER`, `companion gemini error 1…4`, `companion write WORDS`, `companion weather TEMP WMO CITY\|off\|error E`, `companion wallpaper NAME\|bad\|none\|moving`, `companion calendar N\|denied\|off`, `companion found N\|error E`, `companion player NAME`, `companion handsfree on\|off` (the watch can call by itself: `board_call`), `companion camera ok\|touch\|denied\|off`, `companion store N\|off\|error E`, `companion get ok\|error E`, `companion update none\|VERSION\|NOTES`, `companion update error E`, `companion reply ok\|fail`, `companion call ok\|denied\|fail`, `companion sos call\|alarm\|dial\|fail`, `companion note\|silent PKG\|APP\|TITLE\|TEXT`, `companion clear`, `companion chats N\|denied`, `expect companion WORDS` (host) | the phone with IDK Companion (docs/r1-extensions.md; `tools/host/src/companion_host.c`): its link (deaf: nothing answers), its player and queue, what Gemini answers, what becomes of a reply, a call, an SOS; and what it was asked |
 | `knob +N\|-N [S]`, `knob press\|hold [S]\|down\|up` (host) | a board with a knob (the CrowPanel): N detents over S s / its press (the top button); the window: wheel or `[` `]` turn it, `\` or Enter press it |
@@ -1454,6 +1458,8 @@ FIG_EXPORT(draw) void draw(void)                        // 466 × 466 coordinate
 - Its palettes, for the user to pick one: `int p = fig_face_palette(MAIN, sizeof MAIN)` first in `face_draw` and
   `face_aod`: an array of colours (`FIG_RGB` or roles), up to 8, one that stands for each palette. Edit shows them as a
   row of dots (a swipe, the crown or a tap picks); the answer is the index, and the face draws in its colours.
+- While a face stands still the OS keeps what `face_draw` drew and asks it again only when the second, the date, the battery or
+  12/24 hours changes. A face that asks for anything else there (`fig_clock_ms`, `fig_now`, a sensor) is run at every frame, several ms each.
 - A ring that turns smoothly (`wasm-apps/regulator`'s seconds): draw it in the export `face_moving()` from `fig_clock_ms()`,
   and call `fig_face_ring(r, x, y, w, h)` in `face_draw`, every time: `face_moving` keeps outside the circle r and in the
   box, and `face_draw` draws nothing there. While the rest stands still the CMF Watch Pro 2 redraws the ring alone, so
@@ -1465,6 +1471,12 @@ FIG_EXPORT(draw) void draw(void)                        // 466 × 466 coordinate
   NAME.svg --out wasm-apps/NAME/NAME.icon` and `FIG_ICON("NAME.icon");` after `FIG_APP` (`wasm-apps/tiltmaze`).
 - A scrolling list: `fig_list(heights, bytes, top)` and the exports `list_row` (a row in its own coordinates) and
   `list_tap`; it is the OS's (Wear's list: crown, fling, shrinking rows). `fig_text_box` wraps and measures text.
+- More pages than one (from VeloOS 0x10041 on, as the three lines after this; an older figOS refuses an app that uses them): `fig_page_push()` opens the next, every callback
+  asks `fig_page()` which one it is for, back is the OS's. `touch(on, x, y)`, an export, reads the finger itself on the first page.
+- Pictures from the phone: `fig_image` in `draw` and in a list's row.
+- The phone's chats (`fig_chats_open`, `fig_chat_get`, `fig_chat_reply`) and the phone as a computer's mouse (`fig_mouse_*`): each asks the user
+  the first time (`FIG_PERM_MESSAGES`, `FIG_PERM_INPUT`; Settings › Apps turns them off).
+- An app of yours on the phone: `fig_phone_send` and `fig_phone_recv` carry messages that begin with "W1" as they are (up to 126 bytes more).
 - The phone's calendar, reminders, web requests: `fig_phone_send` and `fig_phone_recv`, FMC Companion's RPC
   (`wasm-apps/agenda`). In a scenario `console watch phone`, then the replies with `console app phone HEX`.
 - No libc I/O: string.h and math.h link from wasi-sdk's libc, printf doesn't (`fig_itoa`, `fig_log`).

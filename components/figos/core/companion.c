@@ -1,5 +1,7 @@
 // IDK Companion's messages (companion.h, docs/r1-extensions.md). The state is one block in PSRAM, made at the first use.
 #include "companion.h"
+#include "letters.h"
+#include "gfx.h"
 #include "figos.h"
 #include "../sys/face.h"
 
@@ -41,7 +43,12 @@ typedef struct { cp_state_t state; cp_err_t err; double until; } req_t;
 #define BLOB_MAX 4096                    // a notification, a list of chats, a chat: in parts of BLOB_PART bytes
 #define BLOB_PART 118
 #define NOTES_WAIT 6
-typedef struct { uint8_t kind, id, asked; uint16_t w, h; uint16_t *px; uint32_t v; double at, used; } pic_t;
+// jpg: what came, kept (but for the camera's and the covers): its pixels are made from it when it is drawn, and only the last few of a kind
+// have any. 32 icons of the store's were 330 KB of pixels, and its list had no memory left for its rows' pictures (a watch's report of 0x10041)
+typedef struct { uint8_t kind, id, asked; uint16_t w, h; uint16_t *px; uint8_t *jpg; int len; uint32_t v; double at, used; uint8_t moves, shown; double from; } pic_t;
+// moves: how many pictures it is (a sticker, a GIF; 0: one that stands still): jpg is then "MV", how many, 10 ms each, their lengths, their JPEGs
+#define MOVES_MAX 20
+#define MOVES_S 12                       // it plays so long from when it comes in sight, then stands still on its first
 
 static struct {
     tx_t tx[TXN];
@@ -102,6 +109,7 @@ static struct {
     uint32_t wxV;
     double wxAskedAt;
     // the phone's camera: the picture shown and the one coming, made while it's open
+    cp_mouse_t mouse;
     cp_cam_t cam;
     double camAliveAt;
     // the store
@@ -525,22 +533,79 @@ static pic_t *pic_at(int kind, int id, bool make)
     *p = (pic_t){ .kind = (uint8_t)kind, .id = (uint8_t)id };
     return p;
 }
-/// One picture at a time: the phone's radio takes a second or so for each, and two mixed would both be lost.
-static bool pic_coming(double t)
+static bool pic_have(const pic_t *p) { return p->px || p->jpg; }
+/// Small ones are asked for three at a time: the phone sends them one after the other (Pictures.kt), so the next is on its way while
+/// this one still comes. Larger ones one by one: the radio takes a second or so for each.
+static bool pic_coming(int kind, double t)
 {
+    int n = 0;
     for (int i = 0; i < S->picN; i++) {
         const pic_t *p = &S->pic[i];
-        if (p->kind != CP_PIC_CAMERA && !p->px && p->asked && p->asked < PIC_NONE && t - p->at < PIC_WAIT_S) return true;
+        if (p->kind == CP_PIC_CAMERA || pic_have(p) || !p->asked || p->asked >= PIC_NONE || t - p->at >= PIC_WAIT_S) continue;
+        if (p->kind != kind) return true;
+        n++;
     }
-    return false;
+    return n >= (kind == CP_PIC_ICON || kind == CP_PIC_QUEUE || kind == CP_PIC_FOUND || kind == CP_PIC_FACE ? 3 : 1);
+}
+/// How many of a kind have pixels (0: as they came, all of them).
+static const uint8_t *pic_jpeg(const pic_t *p, int i, int *len)
+{
+    *len = p->len;
+    if (!p->moves) return p->jpg;
+    const uint8_t *l = p->jpg + 4, *b = l + 2 * p->moves;
+    for (int k = 0; k < i; k++) b += l[2 * k] | l[2 * k + 1] << 8;
+    *len = l[2 * i] | l[2 * i + 1] << 8;
+    return b;
+}
+static int pic_keep(int kind) { return kind == CP_PIC_ICON || kind == CP_PIC_QUEUE || kind == CP_PIC_FOUND || kind == CP_PIC_FACE ? 4 : kind == CP_PIC_SHOT || kind == CP_PIC_NOTE ? 2 : 0; }
+static void pic_free(int i) { heap_caps_free(S->pic[i].px); heap_caps_free(S->pic[i].jpg); S->pic[i] = S->pic[--S->picN]; }
+/// Its pixels, from its JPEG. The one of its kind drawn longest ago gives its own for them (not one of this moment's: those are on the glass).
+static bool pic_pixels(pic_t *p, double t)
+{
+    int w, h, n = 0, old = -1, len;
+    const uint8_t *jpg = pic_jpeg(p, 0, &len);
+    if (!fig__jpeg_size(jpg, (size_t)len, &w, &h)) return false;
+    for (int i = 0; i < S->picN; i++) {
+        pic_t *q = &S->pic[i];
+        if (q == p || q->kind != p->kind || !q->px || !q->jpg) continue;
+        n++;
+        if (t - q->used > 0.3 && (old < 0 || q->used < S->pic[old].used)) old = i;
+    }
+    uint16_t *px = NULL;
+    if (n >= pic_keep(p->kind) && old >= 0) {
+        pic_t *q = &S->pic[old];
+        if (q->w == w && q->h == h) px = q->px; else heap_caps_free(q->px);
+        q->px = NULL;
+    }
+    if (!px) px = heap_caps_malloc((size_t)(w * h) * 2, MALLOC_CAP_SPIRAM);
+    if (!px) return false;
+    if (!fig__jpeg(jpg, (size_t)len, px, w, h)) { heap_caps_free(px); return false; }
+    p->shown = 0;
+    p->px = px; p->w = (uint16_t)w; p->h = (uint16_t)h;
+    return true;
+}
+/// The next of one that moves, when it is time: not while a list goes by, whose rows would all be drawn anew for it.
+static void pic_move(pic_t *p, double t, double before)
+{
+    if (gfx_live_now() || fig_nav_moving()) { p->from = t; return; }
+    if (t - before > 0.5) p->from = t;
+    const int ms = p->jpg[3] * 10, k = t - p->from > MOVES_S ? 0 : (int)((t - p->from) * 1000 / ms) % p->moves;
+    int len, w, h;
+    if (k == p->shown) return;
+    const uint8_t *b = pic_jpeg(p, k, &len);
+    if (fig__jpeg_size(b, (size_t)len, &w, &h) && w == p->w && h == p->h && fig__jpeg(b, (size_t)len, p->px, w, h)) p->v = ++S->picV;
+    p->shown = (uint8_t)k;
 }
 const uint16_t *cp_pic(cp_pic_kind_t kind, int id, int *w, int *h, uint32_t *version)
 {
     if (!st()) return NULL;
     pic_t *p = pic_at(kind, id, true);
     if (!p) return NULL;
-    double t = p->used = fig_now();
-    if (!p->px && p->asked < 3 && (!p->asked || t - p->at > PIC_AGAIN_S) && cp_on() && S->txn < TXN / 2 && !pic_coming(t))   // (a list's icons don't fill the queue the buttons use)
+    const double t = fig_now(), before = p->used;
+    p->used = t;
+    if (!p->px && p->jpg) pic_pixels(p, t);
+    if (p->px && p->moves) pic_move(p, t, before);
+    if (!pic_have(p) && p->asked < 3 && (!p->asked || t - p->at > PIC_AGAIN_S) && cp_on() && S->txn < TXN / 2 && !pic_coming(kind, t))   // (a list's icons don't fill the queue the buttons use)
         if (cp_send((uint8_t[]){ 'R', '1', 'J', 1, (uint8_t)kind, (uint8_t)id }, 6) == FIG_OK) { p->asked++; p->at = t; }
     if (w) *w = p->w;
     if (h) *h = p->h;
@@ -551,7 +616,7 @@ void cp_pic_drop(cp_pic_kind_t kind)
 {
     if (!S || !S->pic) return;
     for (int i = S->picN - 1; i >= 0; i--)
-        if (S->pic[i].kind == kind) { heap_caps_free(S->pic[i].px); S->pic[i] = S->pic[--S->picN]; }
+        if (S->pic[i].kind == kind) pic_free(i);
     if (!S->picN) { heap_caps_free(S->pic); S->pic = NULL; }
     if (S->jpgKind == kind) { heap_caps_free(S->jpg); S->jpg = NULL; S->jpgKind = 0; }
 }
@@ -565,16 +630,57 @@ void cp_pic_trim(cp_pic_kind_t kind, int keep)
             if (old < 0 || S->pic[i].used < S->pic[old].used) old = i;
         }
         if (n <= keep || fig_now() - S->pic[old].used < 0.5) return;      // (that one is on the glass)
-        heap_caps_free(S->pic[old].px); S->pic[old] = S->pic[--S->picN];
+        pic_free(old);
     }
+}
+bool cp_pic_here(cp_pic_kind_t kind, int id) { const pic_t *p = S ? pic_at(kind, id, false) : NULL; return p && (pic_have(p) || p->asked >= 3); }
+bool cp_pic_want(cp_pic_kind_t kind, int id)
+{
+    if (!st() || pic_coming(kind, fig_now())) return false;
+    pic_t *p = pic_at(kind, id, true);
+    if (!p || pic_have(p) || p->asked) return false;
+    cp_pic(kind, id, NULL, NULL, NULL);
+    return p->asked != 0;
+}
+const uint8_t *cp_pic_jpeg(cp_pic_kind_t kind, int id, int *n) { const pic_t *p = S ? pic_at(kind, id, false) : NULL; *n = p && p->jpg ? p->len : 0; return p ? p->jpg : NULL; }
+bool cp_pic_put(cp_pic_kind_t kind, int id, const void *jpeg, int n)
+{
+    int w, h;
+    pic_t *p;
+    if (n < 1 || n > PIC_BYTES || !fig__jpeg_size(jpeg, (size_t)n, &w, &h) || w > PIC_SIDE || h > PIC_SIDE || !st() || !(p = pic_at(kind, id, true)) || pic_have(p)) return false;
+    if (!(p->jpg = heap_caps_malloc((size_t)n, MALLOC_CAP_SPIRAM))) return false;
+    memcpy(p->jpg, jpeg, (size_t)n);
+    p->len = n; p->w = (uint16_t)w; p->h = (uint16_t)h; p->v = ++S->picV;
+    return true;
 }
 static bool pic_whole(int kind, int id)                  // all of the JPEG is here
 {
     if (kind == CP_PIC_WALL) return id ? fig__wall_frame(id, S->jpg, S->jpgLen) : fig__wall_set(S->jpg, S->jpgLen);
     int w, h;
+    if (S->jpgLen > 8 && S->jpg[0] == 'M' && S->jpg[1] == 'V') {        // one that moves: in place of the still one that came first
+        pic_t *p = pic_at(kind, id, false), was = { 0 };
+        const int n = S->jpg[2];
+        int all = 4 + 2 * n, len;
+        if (!p || !pic_keep(kind) || n < 2 || n > MOVES_MAX || S->jpg[3] < 4 || S->jpgLen < all) return false;
+        for (int i = 0; i < n; i++) all += S->jpg[4 + 2 * i] | S->jpg[5 + 2 * i] << 8;
+        was.jpg = S->jpg; was.len = S->jpgLen; was.moves = (uint8_t)n;
+        const uint8_t *b = pic_jpeg(&was, 0, &len);
+        if (all != S->jpgLen || !fig__jpeg_size(b, (size_t)len, &w, &h) || w > PIC_SIDE || h > PIC_SIDE) return false;
+        heap_caps_free(p->px); heap_caps_free(p->jpg);
+        p->px = NULL; p->jpg = S->jpg; p->len = S->jpgLen; p->moves = (uint8_t)n; p->from = fig_now(); S->jpg = NULL;
+        p->w = (uint16_t)w; p->h = (uint16_t)h; p->v = ++S->picV;
+        gfx_sprites_recheck();
+        return true;
+    }
     if (!fig__jpeg_size(S->jpg, (size_t)S->jpgLen, &w, &h) || w > PIC_SIDE || h > PIC_SIDE) return false;
     pic_t *p = pic_at(kind, id, false);
     if (!p) return false;                                // (nobody waits for it any more)
+    if (pic_keep(kind)) {                                // it is kept as it came
+        heap_caps_free(p->px); heap_caps_free(p->jpg);
+        p->px = NULL; p->jpg = S->jpg; p->len = S->jpgLen; p->moves = 0; S->jpg = NULL;
+        p->w = (uint16_t)w; p->h = (uint16_t)h; p->v = ++S->picV;
+        return true;
+    }
     if (p->w != w || p->h != h || !p->px) {
         heap_caps_free(p->px);
         p->px = heap_caps_malloc((size_t)(w * h) * 2, MALLOC_CAP_SPIRAM);
@@ -595,12 +701,12 @@ static void on_picture(const uint8_t *m, int n)          // m: after "R1J": 0x10
     if (m[0] == 0x15) { fig__wall_play(); fig_comp_changed("figos.wall"); return; }   // all its frames are here: shown once now
     if (m[0] == 0x11) {                                  // it has none
         pic_t *p = pic_at(m[1], m[2], false);
-        if (p && !p->px) p->asked = PIC_NONE;
+        if (p && !pic_have(p)) p->asked = PIC_NONE;
         return;
     }
     if (m[0] != 0x10 || n < 9) return;
     pic_t *wait = pic_at(m[1], m[2], false);
-    if (wait) wait->at = fig_now();                      // (it is on its way: waited for)
+    if (wait) for (int i = 0; i < S->picN; i++) if (S->pic[i].kind == m[1] && S->pic[i].asked && !pic_have(&S->pic[i])) S->pic[i].at = fig_now();   // (it is on its way, those asked for after it behind it: waited for)
     int len = m[4] | m[5] << 8, at = m[6] | m[7] << 8, k = n - 8;
     if (!len || len > PIC_BYTES || at % PIC_PART || at + k > len || (k != PIC_PART && at + k != len)) return;
     if (!S->jpg || m[1] != S->jpgKind || m[2] != S->jpgId || m[3] != S->jpgSeq || len != S->jpgLen) {
@@ -852,6 +958,28 @@ static void on_camera(const uint8_t *m, int n)           // m: after "R1C"
     }
 }
 
+// ----- the mouse -----
+
+int cp_mouse_open(bool on)
+{
+    if (!st()) return FIG_ERR_NO_MEM;
+    S->mouse = (cp_mouse_t){ 0 };
+    return cp_send((uint8_t[]){ 'R', '1', 'X', on ? 1 : 2 }, 4);
+}
+int cp_mouse_move(int dx, int dy, int buttons, int wheel)
+{
+    if (!S || S->txn) return FIG_ERR_BUSY;               // (nothing waits behind it: an old move is worth nothing)
+    const uint8_t m[8] = { 'R', '1', 'X', 3, (uint8_t)dx, (uint8_t)dy, (uint8_t)buttons, (uint8_t)wheel };
+    return board_phone_rpc(m, sizeof m);
+}
+void cp_mouse(cp_mouse_t *o) { if (S) *o = S->mouse; else memset(o, 0, sizeof *o); }
+static void on_mouse(const uint8_t *m, int n)            // m: after "R1X": 0x10, its state, the computer's name
+{
+    if (m[0] != 0x10 || n < 2 || m[1] > CP_MOUSE_ON) return;
+    S->mouse.state = (cp_mouse_state_t)m[1];
+    snprintf(S->mouse.name, sizeof S->mouse.name, "%.*s", n - 2, (const char *)m + 2);
+}
+
 // ----- the store -----
 
 int cp_store_ask(void)
@@ -947,8 +1075,10 @@ static void on_store(const uint8_t *m, int n)            // m: after "R1S"
         if (!total) { S->shelfN = 0; done(&S->store); S->shelfV++; return; }
         if (i >= total) return;
         cp_store_item_t *t = &S->shelf[i];
-        char rest[96];
+        char rest[96], was[sizeof t->id];
+        memcpy(was, t->id, sizeof was);
         pair(m + 6, n - 6, t->id, sizeof t->id, rest, sizeof rest);
+        if (strcmp(was, t->id)) for (int k = S->picN - 1; k >= 0; k--) if (S->pic[k].kind == CP_PIC_ICON && S->pic[k].id == i) pic_free(k);   // (another app's place now)
         pair((const uint8_t *)rest, (int)strlen(rest), t->name, sizeof t->name, t->about, sizeof t->about);
         t->flags = m[3]; t->kb = (uint16_t)(m[4] | m[5] << 8);
         S->shelfN = total;
@@ -1193,6 +1323,22 @@ static void on_notes(const uint8_t *m, int n)            // m: after "R1K"
     on_blob(m[1], b, len);
 }
 
+// ----- what the health apps do by themselves, and their goals: the phone reads and changes them (R1H 0x20, 0x21) -----
+
+extern const fig_app_t *fig__app_any(const char *id);
+static void on_health(const uint8_t *m, int n)           // m: after "R1H": 0x20 all of them; 0x21 which, its value (16 bits)
+{
+    const fig_app_t *a = fig__app_any("activity");
+    if (m[0] == 0x21 && n >= 4 && a) fig_health_set(a, (fig_health_setting_t)m[1], (int16_t)(m[2] | m[3] << 8));
+    uint8_t o[5 + 2 * FIG_HEALTH_SETTINGS] = { 'R', '1', 'H', 0x13, FIG_HEALTH_SETTINGS };
+    const bool may = a && fig_has(FIG_HW_HEALTH) && fig_permission(a, FIG_PERM_HEALTH) == FIG_PERM_ALLOWED;
+    for (int i = 0; i < FIG_HEALTH_SETTINGS; i++) {
+        const int v = may ? fig_health_setting((fig_health_setting_t)i) : -1;
+        o[5 + 2 * i] = (uint8_t)v; o[6 + 2 * i] = (uint8_t)(v >> 8);
+    }
+    cp_send(o, (int)sizeof o);
+}
+
 // ----- the phone's messages -----
 
 bool cp_msg(const void *msg, int n)
@@ -1208,6 +1354,9 @@ bool cp_msg(const void *msg, int n)
               on_camera(m + 3, n - 3); return true;
     case 'S': on_store(m + 3, n - 3); return true;
     case 'U': on_update(m + 3, n - 3); return true;
+    case 'L': fig__letters_msg(m + 3, n - 3); return true;
+    case 'H': on_health(m + 3, n - 3); return true;
+    case 'X': on_mouse(m + 3, n - 3); return true;
     case 'J': on_picture(m + 3, n - 3); return true;
     case 'B': fig__face_msg(m + 3, n - 3); return true;   // the watch faces (sys/face.c)
     case 'E': on_calendar(m + 3, n - 3); return true;
@@ -1249,6 +1398,7 @@ static void timeout(req_t *r, double t)
 
 void cp_step(void)
 {
+    fig__letters_step();
     if (!S && !link_now()) return;                        // no companion yet: nothing kept, nothing to do
     if (!st()) return;
     double t = fig_now();

@@ -582,6 +582,7 @@ static void circ_part(ctx_t *c, int y, float py, const circ_t *k, float cx, floa
 bool (*shape_gpu)(uint8_t *, const float *, const int *, int, bool, uint8_t, uint8_t, uint8_t, uint8_t, int, int, int, int);
 bool shape_gpu_alpha;
 uint32_t shape_gpu_done, shape_gpu_missed;
+bool shape_gpu_hold;
 
 #define TAU 6.28318531f
 #define GPU_POINTS 1024
@@ -590,8 +591,8 @@ static struct { float xy[2 * GPU_POINTS], cut[2 * GPU_POINTS]; int ends[GPU_CONT
 
 static bool gpu_begin(const ctx_t *c, const paint_t *p, float px)
 {
-    if (!(px >= GPU_LEAST)) return false;
-    if ((p->aq < 65280 && !shape_gpu_alpha) || c->rx0 || !gfx__on_frame() || gfx_board_busy()) return false;
+    if (!(px >= GPU_LEAST) || shape_gpu_hold) return false;
+    if ((p->aq < 65280 && !shape_gpu_alpha) || c->rx0 || !gfx__on_frame() || gfx_board_busy() || gfx_live_now()) return false;   // (a moving list's frame: the CPU, as its rows' pictures, and nothing to wait for)
     if (!gp) gp = heap_caps_malloc(sizeof *gp, MALLOC_CAP_SPIRAM);
     if (!gp) return false;
     gp->n = gp->nc = 0; gp->over = false;

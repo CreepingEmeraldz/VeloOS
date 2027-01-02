@@ -25,6 +25,7 @@ for a in "$@"; do
     case $a in --version-code=*) export FIGOS_BUILD=${a#*=} ;; esac
     prev=$a
 done
+export FIGOS_STAMP=${FIGOS_STAMP:-$(date +%m%d-%H%M)}   # two builds of one number are told apart by it (Settings > About)
 elf=thumbv7em-none-eabi/release
 # the stub: NOR, inside app.bin
 (cd "$here/stub" && cargo build --release)

@@ -1,0 +1,73 @@
+# a grid of 40 apps flung down and up three times (dbg.grid): how many of its lines are drawn on the way
+set dbg.grid 26
+set launcher grid
+wait 1
+press bottom
+wait 1.5
+drag 233 380 233 60 0.12
+wait 0.25
+drag 233 380 233 60 0.12
+wait 0.25
+drag 233 380 233 60 0.12
+wait 0.25
+drag 233 380 233 60 0.12
+wait 0.25
+drag 233 380 233 60 0.12
+wait 0.25
+wait 1
+drag 233 80 233 420 0.12
+wait 0.25
+drag 233 80 233 420 0.12
+wait 0.25
+drag 233 80 233 420 0.12
+wait 0.25
+drag 233 80 233 420 0.12
+wait 0.25
+wait 0.1
+wait 0.25
+wait 1
+drag 233 380 233 60 0.12
+wait 0.25
+drag 233 380 233 60 0.12
+wait 0.25
+drag 233 380 233 60 0.12
+wait 0.25
+drag 233 380 233 60 0.12
+wait 0.25
+drag 233 380 233 60 0.12
+wait 0.25
+wait 1
+drag 233 80 233 420 0.12
+wait 0.25
+drag 233 80 233 420 0.12
+wait 0.25
+drag 233 80 233 420 0.12
+wait 0.25
+drag 233 80 233 420 0.12
+wait 0.25
+wait 0.1
+wait 0.25
+wait 1
+drag 233 380 233 60 0.12
+wait 0.25
+drag 233 380 233 60 0.12
+wait 0.25
+drag 233 380 233 60 0.12
+wait 0.25
+drag 233 380 233 60 0.12
+wait 0.25
+drag 233 380 233 60 0.12
+wait 0.25
+wait 1
+drag 233 80 233 420 0.12
+wait 0.25
+drag 233 80 233 420 0.12
+wait 0.25
+drag 233 80 233 420 0.12
+wait 0.25
+drag 233 80 233 420 0.12
+wait 0.25
+wait 0.1
+wait 0.25
+wait 1
+shot end

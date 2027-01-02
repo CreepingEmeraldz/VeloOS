@@ -2,7 +2,7 @@
 //! The console's `detest` (boards/wp2 board.c): a rectangle filled by the stock's Display Engine ("de_acts", the 2D
 //! blitter its composer and LVGL use) in a buffer of figOS's. A probe: does it take RGB888 as its target, what does a
 //! call cost, does the composer mind. On figOS's thread, where a renderer's fills would come from.
-use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use wp2_core::load::sync_psram;
 
 // stock 1.0.0.73: the Zephyr `struct device` of "de_acts" { name, config, api, state, data }. Its api is the vendor
@@ -62,7 +62,7 @@ extern "C" fn wp2_de_fill(px: *mut u8, pitch: u32, w: u32, h: u32, argb: u32, n:
         if out[3] < 0 {
             break;
         }
-        out[4] = stock!(f(11), fn(usize, i32, i32) -> i32)(DE_DEV, inst, 500);
+        out[4] = if finished(inst) { 0 } else { -5 };
         if out[4] < 0 {
             // ponytail: the instance is left open (close waits for the command for ever); a probe, a restart frees it
             return;
@@ -76,14 +76,59 @@ extern "C" fn wp2_de_fill(px: *mut u8, pitch: u32, w: u32, h: u32, argb: u32, n:
 
 // a fill the engine didn't finish in time: it isn't asked again (its instance stays open, close would wait for ever)
 static GAVE_UP: AtomicBool = AtomicBool::new(false);
+static LEFT: AtomicI32 = AtomicI32::new(-1); // that instance
+static TIMEOUTS: AtomicU32 = AtomicU32::new(0);
+#[unsafe(no_mangle)]
+extern "C" fn wp2_de_timeouts() -> u32 { TIMEOUTS.load(Ordering::Relaxed) }
+
+/// Commands of the instance's not done yet.
+fn left(inst: i32) -> i32 {
+    unsafe { core::ptr::read_volatile((INSTANCES + 0x34 * inst as usize + 8) as *const i32) }
+}
+
+/// The instance's commands are all done; false: not in 500 ms. The stock's own poll waits for ever: its time is for one look, and it looks
+/// again while a command is out (0x2FFB27CE), so one the engine lost stopped figOS, and with it the watch.
+fn finished(inst: i32) -> bool {
+    let t = crate::millis();
+    while left(inst) > 0 {
+        let ms = crate::millis().wrapping_sub(t);
+        if ms > 500 {
+            LEFT.store(inst, Ordering::Relaxed);
+            GAVE_UP.store(true, Ordering::Relaxed);
+            TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        if ms >= 3 {
+            crate::sleep(1);
+        }
+        core::hint::spin_loop();
+    }
+    true
+}
+
+/// The engine isn't to be asked now: -1 it gave up, and hasn't come back; -2 a moving list's frame is on its way through it.
+fn not_now() -> i32 {
+    if GAVE_UP.load(Ordering::Relaxed) {
+        let inst = LEFT.load(Ordering::Relaxed);
+        if inst < 0 || left(inst) > 0 {
+            return -1;
+        }
+        let api = unsafe { *(DE_DEV as *const usize).add(2) as *const usize };
+        stock!(unsafe { *api.add(2) }, fn(usize, i32) -> i32)(DE_DEV, inst);
+        LEFT.store(-1, Ordering::Relaxed);
+        GAVE_UP.store(false, Ordering::Relaxed);
+    }
+    if crate::surface::live_out() { -2 } else { 0 }
+}
 
 /// figOS's thread: one fill as a renderer would ask for it (board.c detest times it): w × h px at px (pitch bytes a
 /// row) stored with argb, done when it returns 0. < 0 not done: -1 the engine gave up once, -2 `idle` and a frame of
 /// figOS's is still with the composer, -3 no instance, -4 the fill refused, -5 not finished in 500 ms.
 #[unsafe(no_mangle)]
 extern "C" fn wp2_de_rect(px: *mut u8, pitch: u32, w: u32, h: u32, argb: u32, idle: bool) -> i32 {
-    if GAVE_UP.load(Ordering::Relaxed) {
-        return -1;
+    match not_now() {
+        0 => {}
+        e => return e,
     }
     if idle && crate::surface::posting() {
         return -2;
@@ -99,8 +144,7 @@ extern "C" fn wp2_de_rect(px: *mut u8, pitch: u32, w: u32, h: u32, argb: u32, id
     // done, so they are read from PSRAM again after it
     sync_psram(px, pitch * (h - 1) + w * 3);
     let r = stock!(f(5), fn(usize, i32, *const Buf, u32) -> i32)(DE_DEV, inst, &buf, argb);
-    if r >= 0 && stock!(f(11), fn(usize, i32, i32) -> i32)(DE_DEV, inst, 500) < 0 {
-        GAVE_UP.store(true, Ordering::Relaxed);
+    if r >= 0 && !finished(inst) {
         return -5;
     }
     stock!(f(2), fn(usize, i32) -> i32)(DE_DEV, inst);
@@ -112,8 +156,9 @@ extern "C" fn wp2_de_rect(px: *mut u8, pitch: u32, w: u32, h: u32, argb: u32, id
 /// A8 mask (w × h, mpitch bytes a row, PSRAM) in argb's colour, its alpha times the mask. 0 done; < 0 as wp2_de_rect.
 #[unsafe(no_mangle)]
 extern "C" fn wp2_de_blend(px: *mut u8, pitch: u32, w: u32, h: u32, argb: u32, mask: *mut u8, mpitch: u32) -> i32 {
-    if GAVE_UP.load(Ordering::Relaxed) {
-        return -1;
+    match not_now() {
+        0 => {}
+        e => return e,
     }
     let api = unsafe { *(DE_DEV as *const usize).add(2) as *const usize };
     let f = |i: usize| unsafe { *api.add(i) };
@@ -130,8 +175,7 @@ extern "C" fn wp2_de_blend(px: *mut u8, pitch: u32, w: u32, h: u32, argb: u32, m
     // blend(dest, fg, fg_color, bg, bg_color): a buffer's colour is its pixels' (A8) and its alpha the plane's
     let fgp = if mask.is_null() { core::ptr::null() } else { &fg as *const Buf };
     let r = stock!(f(7), fn(usize, i32, *const Buf, *const Buf, u32, *const Buf, u32) -> i32)(DE_DEV, inst, &buf, fgp, argb, &buf, 0xFF00_0000);
-    if r >= 0 && stock!(f(11), fn(usize, i32, i32) -> i32)(DE_DEV, inst, 500) < 0 {
-        GAVE_UP.store(true, Ordering::Relaxed);
+    if r >= 0 && !finished(inst) {
         return -5;
     }
     stock!(f(2), fn(usize, i32) -> i32)(DE_DEV, inst);
@@ -161,8 +205,9 @@ impl Px {
 /// at alpha 0…255 on the colour `back` (0xRRGGBB), or over what is there. fresh: src may still be in the CPU's cache. 0 done; < 0 as wp2_de_rect.
 #[unsafe(no_mangle)]
 extern "C" fn wp2_de_copy(to: &Px, src: &Px, alpha: u32, over: bool, fresh: bool, back: u32) -> i32 {
-    if GAVE_UP.load(Ordering::Relaxed) {
-        return -1;
+    match not_now() {
+        0 => {}
+        e => return e,
     }
     let api = unsafe { *(DE_DEV as *const usize).add(2) as *const usize };
     let f = |i: usize| unsafe { *api.add(i) };
@@ -180,8 +225,7 @@ extern "C" fn wp2_de_copy(to: &Px, src: &Px, alpha: u32, over: bool, fresh: bool
     // (no back buffer: the driver fills with its colour)
     let under = if over { &t as *const Buf } else { core::ptr::null() };
     let r = stock!(f(7), fn(usize, i32, *const Buf, *const Buf, u32, *const Buf, u32) -> i32)(DE_DEV, inst, &t, &s, alpha.min(255) << 24, under, 0xFF00_0000 | back);
-    if r >= 0 && stock!(f(11), fn(usize, i32, i32) -> i32)(DE_DEV, inst, 500) < 0 {
-        GAVE_UP.store(true, Ordering::Relaxed);
+    if r >= 0 && !finished(inst) {
         return -5;
     }
     if queued < 0 {
@@ -201,7 +245,7 @@ const INSTANCES: usize = 0x3801_F29C; // the driver's, 0x34 bytes each; +8: comm
 #[unsafe(no_mangle)]
 extern "C" fn wp2_de_room() -> bool {
     let inst = QUEUE.load(Ordering::Relaxed);
-    inst < 0 || unsafe { core::ptr::read_volatile((INSTANCES + 0x34 * inst as usize + 8) as *const i32) } <= 0 || crate::surface::live_settled()
+    inst < 0 || left(inst) <= 0 || crate::surface::live_settled()
 }
 
 /// figOS's thread: what the CPU wrote to these n bytes goes out to PSRAM and leaves its cache (as wp2_de_rect's).
@@ -213,8 +257,9 @@ extern "C" fn wp2_de_begin(at: *mut u8, n: u32) {
 /// figOS's thread: src stretched over to on `back`, as wp2_de_copy's, only queued. 0, or < 0 as wp2_de_rect.
 #[unsafe(no_mangle)]
 extern "C" fn wp2_de_put(to: &Px, src: &Px, alpha: u32, fresh: bool, back: u32) -> i32 {
-    if GAVE_UP.load(Ordering::Relaxed) {
-        return -1;
+    match not_now() {
+        0 => {}
+        e => return e,
     }
     let api = unsafe { *(DE_DEV as *const usize).add(2) as *const usize };
     let f = |i: usize| unsafe { *api.add(i) };
@@ -243,8 +288,7 @@ extern "C" fn wp2_de_done() -> i32 {
     }
     let api = unsafe { *(DE_DEV as *const usize).add(2) as *const usize };
     let f = |i: usize| unsafe { *api.add(i) };
-    if stock!(f(11), fn(usize, i32, i32) -> i32)(DE_DEV, inst, 500) < 0 {
-        GAVE_UP.store(true, Ordering::Relaxed);
+    if !finished(inst) {
         return -5;
     }
     stock!(f(2), fn(usize, i32) -> i32)(DE_DEV, inst);

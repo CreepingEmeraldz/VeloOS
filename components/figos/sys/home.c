@@ -377,10 +377,12 @@ void fig__home_reset(void)
     P.pindT = 9; fig_spring_snap(&P.pindA, 0);
 }
 
+static bool slides(void);
 void fig__home_press(void)
 {
     init();
     if (fig__home_page() != FIG_PAGE_FACE || P.dragging) {
+        if (slides()) { P.dragging = false; go_page(FIG_PAGE_FACE, false); P.pos.resting = false; return; }   // on its way already: on to the face
         fig__home_reset();
         fig_spring_snap(&P.zoom, 0); fig_spring_to(&P.zoom, 1);
         return;
@@ -672,20 +674,27 @@ static bool mgr_drag(int phase, int axis, float dx, float dy, float v) { return 
 const fig_screen_t FIG_SCREEN_TILES = { .name = "tiles", .time = true, .enter = mgr_enter, .step = mgr_step, .draw = mgr_draw,
                                         .press = mgr_press, .tap = mgr_tap, .drag = mgr_drag };
 
-// ----- the tiles' editor (a tile held): each small in a ring, as the recent apps stand (recents_ui.c), "Add" after the last;
-// under the middle one: move it back, take it out, move it on -----
+// ----- the tiles' editor (a tile held): the tile shrinks from the whole glass to a round card, its neighbours beside it, "+" after the
+// last, the dots under them. Its minus (or a swipe up) takes it out; held, it is carried to another place; a tap grows it back to the page. -----
 
-#define E_Y 216.0f
-#define E_R0 118.0f                     // the middle one's ring, outside
-#define E_R1 66.0f                      // the next ones'
-#define E_STEP 200.0f
-#define E_BY 390.0f                     // the buttons' middle
-#define E_BX 104.0f                     // from one to the next
+#define E_Y 248.0f
+#define E_R0 130.0f                     // the middle one
+#define E_R1 74.0f                      // the next ones
+#define E_STEP 228.0f
+#define E_SIDE 84.0f                    // carried this far to a side: it changes places with the next one there
+#define E_AGAIN 0.7                     // s: held there, once more
+#define E_NONE (-1)
+#define E_ALL (-2)
 typedef struct {
     fig_spring_t pos, up;
-    int at, down;                       // down: the button under the finger, 1…3
+    fig_spring_t in;                    // 0: the middle one is the whole glass, 1: a card
+    fig_spring_t cx, cy, lift;          // the one carried: how far it is from the middle, and how much it is lifted
+    fig_spring_t slide;                 // the one it changed places with: 1 where it was → 0 where it goes
+    int at, moved, way, side;           // moved: that one (E_NONE; E_ALL: each from at on), way: it came from there
     float from, x0, y0;
-    bool paging, pulling, going;        // going: thrown up, on its way out
+    double downT, next;
+    bool paging, pulling, going;        // going: on its way out, thrown up or (shrinks) by its minus
+    bool shrinks, carried, eat, out, badge;      // eat: the lift of a hold is no tap. out: growing back to the page. badge: the minus is under the finger
 } tedit_t;
 static tedit_t *E;
 static const fig_screen_t TILE_EDIT, TILE_ADD;
@@ -694,7 +703,7 @@ static const char *tile_title(const fig_app_t *a) { return a->tile->title ? a->t
 static void e_go(int i)
 {
     const int n = ntiles();
-    i = i < 0 ? 0 : i > n ? n : i;      // (n: "Add")
+    i = i < 0 ? 0 : i > n ? n : i;      // (n: "+")
     if (i != E->at) fig_sfx(FIG_SFX_CLICK);
     E->at = i;
     fig_spring_to(&E->pos, (float)i);
@@ -707,6 +716,14 @@ static void edit_enter(void)
     E->at = TC->editSlot < 0 ? 0 : TC->editSlot >= n ? n - 1 : TC->editSlot;
     fig_spring_init(&E->pos, (float)E->at, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.002f);
     fig_spring_init(&E->up, 0, FIG_SPRING_WEAR_EXPRESSIVE_FAST_SPATIAL, 0.3f);
+    fig_spring_init(&E->in, 0, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.002f);
+    fig_spring_to(&E->in, 1);
+    fig_spring_init(&E->cx, 0, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.3f);
+    fig_spring_init(&E->cy, 0, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.3f);
+    fig_spring_init(&E->lift, 0, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.004f);
+    fig_spring_init(&E->slide, 0, FIG_SPRING_WEAR_STANDARD_DEFAULT_SPATIAL, 0.002f);
+    E->moved = E_NONE; E->way = E->side = 0; E->downT = 0;
+    E->paging = E->pulling = E->going = E->shrinks = E->carried = E->eat = E->out = E->badge = false;
 }
 static void e_remove(void)
 {
@@ -714,99 +731,205 @@ static void e_remove(void)
     if (!app) return;
     if (!tile_toggle(app->id)) { fig_sfx(FIG_SFX_FAILURE); return; }      // (the last one stays)
     go_page(P.page > npages() - 1 ? npages() - 1 : P.page, true);
+    E->moved = E_ALL; E->way = 1;                                           // those after it come up by one
+    fig_spring_snap(&E->slide, 1); fig_spring_to(&E->slide, 0);
+}
+/// The one carried and its neighbour on that side change places.
+static void e_swap(int way)
+{
+    const int was = E->at, to = was + way;
+    if (to < 0 || to >= ntiles()) return;
+    const int now = tiles_move(tile_app(was)->id, way);
+    if (now != to) return;
+    E->at = to;
+    fig_spring_to(&E->pos, (float)to);
+    E->moved = was; E->way = way;
+    fig_spring_snap(&E->slide, 1); fig_spring_to(&E->slide, 0);
+    fig_sfx(FIG_SFX_CLICK);
+}
+static void e_drop(void)
+{
+    if (!E->carried) return;
+    E->carried = false; E->side = 0;
+    fig_spring_to(&E->cx, 0); fig_spring_to(&E->cy, 0); fig_spring_to(&E->lift, 0);
+    fig_sfx(FIG_SFX_CLICK);
+}
+/// Back to the page: the middle one grows to the whole glass, and the page is there.
+static void e_leave(void)
+{
+    if (E->out) return;
+    e_drop();
+    fig_spring_to(&E->pos, (float)E->at);
+    E->out = true;
+    fig_spring_to(&E->in, 0);
 }
 static void edit_step(float dt)
 {
+    extern bool fig__nav_down(void);
     if (!E) return;
     fig_spring_step(&E->pos, dt);
     fig_spring_step(&E->up, dt);
-    { extern void fig__list_moves(bool on); fig__list_moves(E->paging || E->pulling || fig_spring_moving(&E->pos) || fig_spring_moving(&E->up)); }
+    const bool zooms = fig_spring_step(&E->in, dt);
+    fig_spring_step(&E->cx, dt); fig_spring_step(&E->cy, dt); fig_spring_step(&E->lift, dt);
+    if (!fig_spring_step(&E->slide, dt)) E->moved = E_NONE;
+    if (E->downT > 0 && !fig__nav_down()) E->downT = 0;
+    if (E->downT > 0 && fig_now() - E->downT >= 0.45 && E->at < ntiles() && !fig_spring_moving(&E->pos)) {       // held: it is lifted
+        E->downT = 0; E->eat = E->carried = true; E->side = 0;
+        fig_spring_to(&E->lift, 1);
+        fig_sfx(FIG_SFX_CLICK);
+    }
+    if (E->carried && !fig__nav_down()) e_drop();
+    if (E->carried) {
+        const int side = E->cx.value < -E_SIDE ? -1 : E->cx.value > E_SIDE ? 1 : 0;
+        if (side && (side != E->side || fig_now() >= E->next)) { e_swap(side); E->next = fig_now() + E_AGAIN; }
+        E->side = side;
+    }
+    { extern void fig__list_moves(bool on); fig__list_moves(E->paging || E->pulling || E->carried || zooms || E->moved != E_NONE || fig_spring_moving(&E->pos) || fig_spring_moving(&E->up) ||
+                                                            fig_spring_moving(&E->cx) || fig_spring_moving(&E->cy) || fig_spring_moving(&E->lift)); }
     if (E->going && E->up.value > 200) {
-        E->going = false;
-        fig_spring_init(&E->up, 0, FIG_SPRING_WEAR_EXPRESSIVE_FAST_SPATIAL, 0.3f);
+        E->going = E->shrinks = false;
+        fig_spring_snap(&E->up, 0);
         e_remove();
     }
+    if (E->out && !zooms) {
+        if (E->at < ntiles()) go_page(2 + E->at, true);
+        fig_nav_jump(NULL);
+    }
 }
-static void e_one(const fig_xf_t *f, float a, int i, int n)
+typedef struct { int i; bool minus; } ecard_t;
+/// A card: a tile as small as it stands there, whole, on its disc; "+" after the last. The minus is at its rim, up on the right.
+#define E_BADGE 30.0f
+static void e_badge_at(float x, float y, float r, float *bx, float *by) { *bx = x + r * 0.72f; *by = y - r * 0.72f; }
+static void e_badge(const fig_xf_t *f, float a, float x, float y, float r, float k)
 {
     const fig_theme_t *th = fig_theme();
-    const float d = i - E->pos.value, m = fminf(fabsf(d), 1), x = C + d * E_STEP;
-    float r = E_R0 + (E_R1 - E_R0) * m, y = E_Y;
-    if (fabsf(d) >= 2 || x + r < 0 || x - r > W) return;
-    if (i == E->at) { const float u = E->up.value; y -= u; a *= 1 - clamp01(u / 220); r *= 1 - 0.18f * clamp01(u / 220); }
-    if (a <= 0.004f) return;
-    if (i == n) {
-        fig_circle(f, x, y, r * 0.62f, th->surfaceContainerHigh, a);
-        fig_icon(f, FIG_ICON_ADD, x, y, FIG_ICON_SIZE_L * (1 - 0.35f * m), th->onSurface, a);
+    float bx, by;
+    const float br = E_BADGE * r / E_R0 * k;
+    e_badge_at(x, y, r, &bx, &by);
+    fig_circle(f, bx, by, br, th->onSurface, a);
+    fig_rrect(f, bx - br * 0.55f, by - br * 0.12f, br * 1.1f, br * 0.24f, FIG_RADIUS_FULL(br * 0.24f), th->errorDim, a);
+}
+static void e_face(const ecard_t *c, const fig_xf_t *f, float a, float x, float y, float r)
+{
+    const fig_theme_t *th = fig_theme();
+    fig_circle(f, x, y, r, th->surfaceContainer, a);
+    if (c->i >= ntiles()) {
+        const float l = r * 0.62f, w = r * 0.077f;
+        fig_rrect(f, x - l / 2, y - w / 2, l, w, FIG_RADIUS_FULL(w), th->onSurface, a);
+        fig_rrect(f, x - w / 2, y - l / 2, w, l, FIG_RADIUS_FULL(w), th->onSurface, a);
         return;
     }
-    const float near = clamp01(1 - m * 1.8f), k = (r - 6) / C;
-    fig_circle(f, x, y, r - 2, (fig_color_t){ 0, 0, 0 }, a);
-    if (near > 0.004f) {
-        const fig_xf_t g = fig_xf_in(f, (fig_xf_t){ k, x - C, y - C });
-        FIG_SEM(host_sem_mute(true));   // (a picture of it: nothing in it is read or tapped here)
-        tile_draw(i, &g, a * near);
-        FIG_SEM(host_sem_mute(false));
-    }
-    if (near < 1) app_icon(tile_app(i), f, a * (1 - near), x, y, r * 0.95f);
-    fig_gfx_arc(FIG_X(f, x), FIG_Y(f, y), (r - 1.5f) * f->k, 3 * f->k, 0, 2 * FIG_PI, fig_color_mix(th->outline, th->surfaceContainerHigh, m), a);
+    const fig_xf_t g = fig_xf_in(f, (fig_xf_t){ r / C, x - C, y - C });
+    FIG_SEM(host_sem_mute(true));       // (a picture of it: nothing in it is read or tapped here)
+    tile_draw(c->i, &g, a);
+    FIG_SEM(host_sem_mute(false));
+    if (c->minus) e_badge(f, a, x, y, r, 1);
 }
-static bool e_can(int b) { const int n = ntiles(); return E->at < n && (b == 1 ? E->at > 0 : b == 2 ? n > 1 : E->at < n - 1); }
+/// The same as the display moves it, drawn once a motion (gfx.h gfx_sprite): a little smaller than the middle one, for the memory of three.
+#define E_D 240
+static void e_picture(void *ctx, int x, int y)
+{
+    const fig_xf_t id = { (float)FIG_W / FIG_REF_W, 0, 0 };
+    e_face(ctx, &id, 1, (x + E_D / 2.0f) / id.k, (y + E_D / 2.0f) / id.k, E_D / 2.0f / id.k);
+}
+static void e_card(const fig_xf_t *f, float a, int i, float x, float y, float r, bool minus, bool over)
+{
+    const int n = ntiles();
+    if (a <= 0.004f || r < 2 || x + r < 0 || x - r > W) return;
+    ecard_t c = { i, minus && i < n };
+    const float s = r * f->k;
+    const uint32_t id = GFX_SPRITE_RICH | (c.minus ? 1u << 30 : 0) | (i < n ? ((uint32_t)(uintptr_t)tile_app(i) >> 3) & 0x3FFFFFFF : 2);
+    // (over others it is drawn: a picture is a square, black round its disc)
+    if (over || !gfx_live_now() || !gfx_sprite(&E, id, E_D, E_D, e_picture, &c, FIG_X(f, x) - s, FIG_Y(f, y) - s, 2 * s, 2 * s, 0, FIG_H, a)) e_face(&c, f, a, x, y, r);
+}
+/// Where the card i stands.
+static bool e_where(int i, float *x, float *y, float *r)
+{
+    const float in = E->in.value, pitch = E_STEP + (1 - in) * 160;
+    float d = i - E->pos.value;
+    if (i == E->moved || (E->moved == E_ALL && i >= E->at)) d += E->way * clamp01(E->slide.value);
+    const float m = fminf(fabsf(d), 1);
+    *x = C + d * pitch;
+    *y = C + (E_Y - C) * in;
+    *r = (E_R0 + (C - E_R0) * (1 - in)) * (1 - m) + E_R1 * m;
+    return fabsf(d) < 2;
+}
 static void edit_draw(const fig_xf_t *f, float a)
 {
     if (!E) return;
     const fig_theme_t *th = fig_theme();
     const int n = ntiles(), mid = (int)roundf(E->pos.value);
-    for (int i = 0; i <= n; i++) if (i != mid) e_one(f, a, i, n);
-    if (mid >= 0 && mid <= n) e_one(f, a, mid, n);
-    const float away = fabsf(E->pos.value - mid), na = a * clamp01(1 - away * 2.4f) * (1 - clamp01(E->up.value / 60));
-    if (na <= 0.004f || mid < 0 || mid > n) return;
-    const fig_text_layer_t *l = fig_text_layer(&FIG_TYPE_TITLE_LARGE, mid < n ? tile_title(tile_app(mid)) : "Add a tile", 270, 1, FIG_TEXT_CENTER);
-    if (l) fig_layer(l, f, C - 135 + (mid - E->pos.value) * 60, 44, th->onBackground, na);
-    static const int IC[3] = { FIG_ICON_CHEVRON_LEFT, FIG_ICON_REMOVE, FIG_ICON_CHEVRON_LEFT };
-    for (int b = 1; b <= 3 && mid < n; b++) {
-        const bool can = e_can(b);
-        const float x = C + (b - 2) * E_BX;
-        fig_circle(f, x, E_BY, 36, th->surfaceContainerHigh, na * (can ? 1 : FIG_STATE_DISABLED));
-        if (E->down == b) fig_circle(f, x, E_BY, 36, th->onSurface, na * FIG_STATE_PRESSED);
-        if (b < 3) fig_icon(f, IC[b - 1], x, E_BY, FIG_ICON_SIZE_M, th->onSurface, na * (can ? 1 : FIG_STATE_DISABLED));
-        else {                          // the chevron the other way: two strokes
-            const fig_color_t c = th->onSurface;
-            const float ca = na * (can ? 1 : FIG_STATE_DISABLED);
-            fig_gfx_line(FIG_X(f, x - 5), FIG_Y(f, E_BY - 9), FIG_X(f, x + 4), FIG_Y(f, E_BY), 3.4f * f->k, c, ca);
-            fig_gfx_line(FIG_X(f, x + 4), FIG_Y(f, E_BY), FIG_X(f, x - 5), FIG_Y(f, E_BY + 9), 3.4f * f->k, c, ca);
+    const float in = clamp01(E->in.value), lift = clamp01(E->lift.value);
+    const bool lifted = lift > 0.004f || E->cx.value != 0 || E->cy.value != 0, whole = in > 0.995f;
+    float x, y, r;
+    for (int i = 0; i <= n; i++) {
+        if (!e_where(i, &x, &y, &r)) continue;
+        if (i == E->at && lifted) { fig_circle(f, x, y, r, th->surfaceContainer, a * 0.4f); continue; }      // its place
+        float ca = a;
+        if (i == E->at) {
+            const float u = E->up.value;
+            if (E->shrinks) r *= 1 - clamp01(u / 200);
+            else { y -= u; ca *= 1 - clamp01(u / 220); r *= 1 - 0.18f * clamp01(u / 220); }
         }
+        e_card(f, ca, i, x, y, r, whole && !lifted, false);
+        if (!whole && in > 0.5f && i < n) e_badge(f, a, x, y, r, in * 2 - 1);                  // (it comes as the cards settle)
     }
+    if (lifted && E->at < n) {
+        e_where(E->at, &x, &y, &r);
+        e_card(f, a, E->at, C + E->cx.value, y + E->cy.value, E_R0 * (1 - 0.15f * lift), false, true);
+    }
+    if (E->badge && !lifted && whole) {
+        float bx, by;
+        e_badge_at(C, E_Y, E_R0, &bx, &by);
+        fig_circle(f, bx, by, E_BADGE, th->surfaceContainer, a * 0.2f);
+    }
+    fig_page_indicator(f, a * in, n + 1, fminf(fmaxf(E->pos.value, 0), (float)n));
+    const float away = fabsf(E->pos.value - mid), na = a * in * clamp01(1 - away * 2.4f) * (1 - clamp01(E->up.value / 60));
+    if (na <= 0.004f || mid < 0 || mid > n) return;
+    const fig_text_layer_t *l = fig_text_layer(&FIG_TYPE_TITLE_LARGE, mid < n ? tile_title(tile_app(mid)) : "Add tiles", 270, 1, FIG_TEXT_CENTER);
+    if (l) fig_layer(l, f, C - 135, 52, th->onBackground, na);
 }
-static int e_hit(float x, float y)
+static bool e_minus(float x, float y)
 {
-    if (y < E_BY - FIG_TARGET_MIN / 2 || fabsf(x - C) > 1.5f * E_BX) return 0;
-    return (int)((x - C + 1.5f * E_BX) / E_BX) + 1;
+    float bx, by;
+    e_badge_at(C, E_Y, E_R0, &bx, &by);
+    return E->at < ntiles() && hypotf(x - bx, y - by) < FIG_TARGET_MIN / 2.0f;
 }
-static void edit_press(float x, float y, bool down) { if (E) { E->down = down && E->at < ntiles() ? e_hit(x, y) : 0; if (down) { E->x0 = x; E->y0 = y; } } }
+static void edit_press(float x, float y, bool down)
+{
+    if (!E) return;
+    E->badge = down && !E->out && e_minus(x, y);
+    if (!down) return;
+    E->x0 = x; E->y0 = y; E->eat = false;
+    E->downT = !E->badge && !E->out && !E->going && E->in.target == 1 && E->at < ntiles() && hypotf(x - C, y - E_Y) < E_R0 ? fig_now() : 0;
+}
 static void edit_tap(float x, float y)
 {
-    if (!E || E->going) return;
-    const int b = E->at < ntiles() ? e_hit(x, y) : 0;
-    if (b) {
-        if (!e_can(b > 3 ? 3 : b)) { fig_sfx(FIG_SFX_FAILURE); return; }
+    if (!E || E->going || E->out) return;
+    E->downT = 0;
+    if (E->eat) { E->eat = false; e_drop(); return; }
+    if (e_minus(x, y)) {
+        if (ntiles() < 2) { fig_sfx(FIG_SFX_FAILURE); return; }          // (the last one stays)
         fig_sfx(FIG_SFX_CLICK);
-        if (b == 2) { E->going = true; fig_spring_to(&E->up, 260); return; }
-        const int to = tiles_move(tile_app(E->at)->id, b == 1 ? -1 : 1);
-        if (to >= 0) { E->at = to; fig_spring_to(&E->pos, (float)to); }
+        E->going = E->shrinks = true; fig_spring_to(&E->up, 260);
         return;
     }
-    if (y < E_Y - E_R0 - 10 || y > E_Y + E_R0 + 4) return;
+    if (fabsf(y - E_Y) > E_R0) return;
     if (fabsf(x - C) > E_R0) { e_go(E->at + (x > C ? 1 : -1)); return; }
     fig_sfx(FIG_SFX_CLICK);
     if (E->at == ntiles()) { fig_nav_push(&TILE_ADD, FIG_ENTER_PUSH); return; }
-    go_page(2 + E->at, true);           // the one in the middle: seen
-    fig_nav_back();
+    e_leave();                          // the one in the middle: seen
 }
 static bool edit_drag(int p, int axis, float dx, float dy, float v)
 {
-    if (!E || E->going) return false;
-    E->down = 0;
+    if (!E || E->out) return false;
+    E->downT = 0; E->badge = false;
+    if (E->carried) {
+        fig_spring_snap(&E->cx, dx); fig_spring_snap(&E->cy, dy);
+        if (p == FIG_DRAG_END) { E->eat = false; e_drop(); }
+        return true;
+    }
+    if (E->eat || E->going) return true;            // (the drag that carried one, ending)
     if (p == FIG_DRAG_BEGIN) {
         E->pulling = axis == 1 && E->at < ntiles() && hypotf(E->x0 - C, E->y0 - E_Y) < E_R0 + 20;
         E->paging = axis == 0;
@@ -830,13 +953,20 @@ static bool edit_drag(int p, int axis, float dx, float dy, float v)
     else fig_spring_to(&E->up, 0);
     return true;
 }
-static bool edit_claim(float x, float y) { (void)x; (void)y; return E && E->at > 0; }      // (on the first one a swipe right is back)
-static bool edit_rotary(int d) { if (!E || E->going) return false; const int was = E->at; e_go(E->at + (d > 0 ? 1 : -1)); return E->at != was; }
+static bool edit_claim(float x, float y) { (void)x; (void)y; return E && (E->at > 0 || E->carried); }      // (on the first one a swipe right is back)
+static bool edit_rotary(int d)
+{
+    if (!E || E->going || E->out) return false;
+    if (E->carried) { e_swap(d > 0 ? 1 : -1); return true; }
+    const int was = E->at;
+    e_go(E->at + (d > 0 ? 1 : -1));
+    return E->at != was;
+}
 static bool edit_top_press(void)
 {
-    if (E && E->at < ntiles()) go_page(2 + E->at, true);
+    if (!E) return false;
     fig_sfx(FIG_SFX_CLICK);
-    fig_nav_back();
+    if (E->at < ntiles()) e_leave(); else fig_nav_back();
     return true;
 }
 static const fig_screen_t TILE_EDIT = {
@@ -856,7 +986,7 @@ static const fig_app_t *add_app(int row)
 static void add_item(fig_list_t *L, int i, const fig_xf_t *f, float a, float w, float h, float r, bool pressed)
 {
     (void)L;
-    if (i == 0) { fig_list_header(f, a, "Add a tile", w / 2, 32); return; }
+    if (i == 0) { fig_list_header(f, a, "Add tile", w / 2, 32); return; }
     const fig_app_t *app = add_app(i);
     if (!app) {
         const fig_text_layer_t *l = fig_text_layer(&FIG_TYPE_BODY_LARGE, "Every tile is shown already", w - 48, 2, FIG_TEXT_CENTER);
@@ -911,20 +1041,48 @@ static void home_enter(void)
     P.swipeDx = 0; P.holdT = 0; P.held = false; P.pressed = 0;
 }
 
-// ----- going home as a motion the board shows (board.h board_move, as nav.c's transitions) -----
+// ----- its pages as a motion the board shows (board.h board_move, as nav.c's transitions) -----
 //
-// The face over the page it was gone home from: drawn once, at rest, and the display moves the two. Paging sideways is
-// drawn frame by frame, as in figOS: two whole pictures slid by the display took the page indicator with them.
-static struct { bool on, tried, fresh; float last, dt; int rested; } MV = { .rested = FIG_PAGE_FACE };
-static float move_out(void) { return clamp01(1 - P.zoom.value); }
+// Two pages side by side (SIDE), or the face over the page it was gone home from (HOME): the page that isn't on the panel
+// yet is drawn once, at rest, and the display moves the two. Past the pair's end the next one begins where it ended. The page
+// dots are in neither picture: they stay where they are over both, on rows of their own (gfx.h gfx_move_over). Drawn in the
+// pages they slid away with them; drawn frame by frame for their sake, both pages whole, paging was the slowest motion there was.
+static struct { bool on, tried, fresh, zoom; int lo, to, rested; float last, dt; } MV = { .rested = FIG_PAGE_FACE };
+static float dotsIn;                                                 // how much of them the last frame drawn had
+static void (*drawAll)(void);
+/// Where they are: from this row down, and half as wide (fig_page_indicator: radius C - 10, a band 24 wide, 20 from dot to dot).
+static int dots_row(void) { return (int)((FIG_REF_C + 223 * cosf((npages() - 1) * 10 / 223.0f) - 16) * FIG_H / FIG_REF_H) & ~1; }
+static float dots_half(void) { return (223 * sinf((npages() - 1) * 10 / 223.0f) + 16) * FIG_W / FIG_REF_W; }
+static float move_out(void) { return clamp01(MV.zoom ? 1 - P.zoom.value : MV.lo + 1 - P.pos.value); }
+static bool slides(void) { return MV.on && !MV.zoom; }
+static void dots_draw(void) { const fig_xf_t id = { 1, 0, 0 }; const float a = clamp01(P.pindA.value); if (a > 0.004f) fig_page_indicator(&id, a, npages(), P.pos.value); }
+static void at_rest(int page, void (*draw)(void))                    // the page as it will stand there, without the dots
+{
+    const __typeof__(P) was = P;
+    const float in = dotsIn;
+    P.dragging = false;
+    fig_spring_snap(&P.pos, page); fig_spring_snap(&P.zoom, 1); fig_spring_snap(&P.bounce, 1);
+    fig_spring_snap(&P.pindA, 0);
+    draw();
+    P = was; dotsIn = in;
+}
+static void rested_draw(void) { at_rest(MV.rested, drawAll); }
 int fig__home_move(bool alone)
 {
     init();
+    const float p = P.pos.value;
     const bool zoom = fig_spring_moving(&P.zoom) || P.zoom.value < 1, paging = P.dragging || fig_spring_moving(&P.pos);
-    const bool way = zoom && !paging && fig_nav_top() == &FIG_SCREEN_FACE && !fig_nav_moving() && !fig__face_editing();
-    if (MV.on && (!gfx_moving() || !way || !alone)) {
-        MV.on = false; MV.rested = (int)roundf(P.pos.value);
-        if (gfx_moving()) gfx_move_end(MV.rested == FIG_PAGE_FACE);
+    const bool way = (zoom != paging) && fig_nav_top() == &FIG_SCREEN_FACE && !fig_nav_moving() && !fig__face_editing();
+    const bool in = MV.zoom ? zoom : paging && p >= MV.lo && p <= MV.lo + 1;
+    if (MV.on && (!gfx_moving() || !way || !alone || !in)) {
+        const int at = (int)roundf(p);
+        const bool side = slides();
+        MV.on = false; MV.rested = at;
+        if (gfx_moving()) {
+            if (side && P.pindA.value > 0.004f) { gfx_move_mark(MV.to == at, dots_row(), false, dots_draw); dotsIn = P.pindA.value; }   // (or they were gone for a frame)
+            else dotsIn = 0;
+            gfx_move_end(MV.to == at);
+        }
     }
     if (!way) {
         if (!zoom && !paging) { MV.rested = P.page; MV.tried = false; }
@@ -933,25 +1091,31 @@ int fig__home_move(bool alone)
     }
     if (!MV.on) {
         if (MV.tried || !board_moves()) { MV.tried = true; return 0; }
-        if (!alone || gfx_moving() || fig_spring_moving(&P.bounce) || MV.rested == FIG_PAGE_FACE) { MV.tried = true; return 0; }
+        if (!alone || gfx_moving() || fig_spring_moving(&P.bounce)) { MV.tried = true; return 0; }
+        if (zoom) { MV.lo = MV.rested; MV.to = FIG_PAGE_FACE; }
+        else {
+            if (p == MV.rested) return P.dragging ? 2 : 0;       // (a finger that hasn't said which way: the panel has it)
+            MV.lo = p > MV.rested ? MV.rested : MV.rested - 1;
+            MV.to = p > MV.rested ? MV.rested + 1 : MV.rested - 1;
+        }
+        if (zoom ? MV.rested == FIG_PAGE_FACE : p < MV.lo || p > MV.lo + 1) { MV.tried = true; return 0; }
+        MV.zoom = zoom;
         MV.on = MV.fresh = true; MV.last = move_out(); MV.dt = 0;
         return 1;
     }
-    const float out = move_out();
-    gfx_move(BOARD_MOVE_HOME, true, out, MV.dt <= 0 ? 0 : (out - MV.last) / MV.dt, (float[3]){ 0 });
+    if (slides() && dotsIn > 0 && drawAll) { gfx_move_mark(false, dots_row(), true, rested_draw); dotsIn = 0; }      // (of the last paging, still in the page's own picture)
+    const float out = move_out(), speed = P.dragging || MV.dt <= 0 ? 0 : (out - MV.last) / MV.dt;                // (a finger is followed, not foreseen)
+    const bool fresh = MV.zoom || MV.to > MV.lo;
+    gfx_move(MV.zoom ? BOARD_MOVE_HOME : BOARD_MOVE_SIDE, fresh, out, speed, (float[3]){ 0 });
+    if (slides() && P.pindA.value > 0.004f) {
+        const float half = dots_half();
+        gfx_move_over(fresh, out + speed * 0.008f, (int)(FIG_W / 2 - half), (int)(FIG_W / 2 + half), dots_row(), dots_draw);      // (half a refresh on: the display foresees where the pages are)
+    }
     MV.last = out;
     return 2;
 }
-/// The face as it will stand there.
-void fig__home_at_rest(void (*draw)(void))
-{
-    const __typeof__(P) was = P;
-    P.dragging = false;
-    fig_spring_snap(&P.pos, FIG_PAGE_FACE); fig_spring_snap(&P.zoom, 1); fig_spring_snap(&P.bounce, 1);
-    fig_spring_snap(&P.pindA, 0);
-    draw();
-    P = was;
-}
+/// The page it goes to as it will stand there (none past the first and the last: black).
+void fig__home_at_rest(void (*draw)(void)) { drawAll = draw; at_rest(MV.to, draw); }
 
 static void home_step(float dt)
 {
@@ -962,11 +1126,12 @@ static void home_step(float dt)
     }
     bool moving = fig_spring_step(&P.pos, dt) || P.dragging;
     { extern void fig__list_moves(bool on); fig__list_moves((moving && (MV.tried || !board_moves())) || P.swipeDrag || P.swipe >= 0 || P.sweep > 0); }
+    if (MV.on && moving && !P.dragging && fabsf(P.pos.value - P.pos.target) < 1 / W) { fig_spring_snap(&P.pos, P.pos.target); moving = false; }   // under a pixel: it is there
     if (moving) P.pindT = 0; else P.pindT += dt;
     fig_spring_to(&P.pindA, P.dragging || moving || P.pindT < 0.6f ? 1 : 0);
     fig_spring_step(&P.pindA, dt);
     fig_spring_step(&P.zoom, dt);
-    if (MV.on && P.zoom.value > 1 - 1 / W) fig_spring_snap(&P.zoom, 1);
+    if (MV.on && MV.zoom && P.zoom.value > 1 - 1 / W) fig_spring_snap(&P.zoom, 1);
     fig_spring_step(&P.bounce, dt);
     int pg = fig__home_page();
     if (pg > npages() - 1) go_page(npages() - 1, true);
@@ -974,7 +1139,7 @@ static void home_step(float dt)
         P.holdT = 0; P.held = true;
         if (TC) TC->editSlot = pg - 2;
         fig_sfx(FIG_SFX_CLICK);
-        fig_nav_push(&TILE_EDIT, FIG_ENTER_RISE);
+        fig_nav_jump(&TILE_EDIT);               // (it comes by itself: the tile shrinks to its card)
     }
     fig__face_step(dt, fig_nav_top() == &FIG_SCREEN_FACE && !fig_nav_moving() && pg == FIG_PAGE_FACE && !moving);
     bool notesVisible = fabsf(P.pos.value - FIG_PAGE_NOTES) < 1;
@@ -1013,6 +1178,7 @@ static void home_draw(const fig_xf_t *f, float a)
         draw_page(i, &g, pa, 1 - ind);
     }
     if (ind > 0.004f) fig_page_indicator(f, a * ind, n, p);
+    if (!gfx_probing()) dotsIn = ind > 0.004f ? ind : 0;
 }
 
 static void home_press(float x, float y, bool down)

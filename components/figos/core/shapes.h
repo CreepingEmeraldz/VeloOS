@@ -84,6 +84,7 @@ extern bool (*shape_gpu)(uint8_t *frame, const float *xy, const int *ends, int c
                          uint8_t b, uint8_t a, int x0, int y0, int x1, int y1);
 extern bool shape_gpu_alpha;           // it blends see-through shapes too (else those stay on the CPU)
 extern uint32_t shape_gpu_done, shape_gpu_missed;
+extern bool shape_gpu_hold;            // not now: what is drawn moves as pictures the CPU drew (a list, the app drawer), and its edges changed as it stopped
 
 // ----- clipping -----
 

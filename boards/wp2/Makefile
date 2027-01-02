@@ -36,32 +36,34 @@ CFLAGS += -DFIG_FRAME_HZ=$(FRAME_HZ)
 CFLAGS += -Dgfx_trunc=1
 # opt-in span profiler (SPAN_PROF=1): disabled by default to avoid per-span cycle-counter overhead on the watch
 CFLAGS += $(if $(SPAN_PROF),-DFIG_SPAN_PROF)
-# the text layers' cache: 256 KB on WP2 to preserve contiguous PSRAM for WAMR linear memory and avoid OOM
+# the text layers' cache: at most 192 KB on WP2 (taken as it's needed; the glyphs' is apart) to preserve contiguous PSRAM for WAMR linear memory and avoid OOM
 CFLAGS += -D'TEXT_LAYER_BUDGET=(192 * 1024)'
-# the glyphs' cache: 2 × 96 KB and 1024 places (elsewhere 2 × 192 and 2048). A tour of ten screens begins a half anew three times in place of one,
-# and a moving list's pictures have the 224 KB
-CFLAGS += -D'ARENA_HALF=(96 * 1024)' -DGSLOTS=1024
+# the glyphs' cache: 2 × 128 KB and 1024 places (elsewhere 2 × 192 and 2048). Opening seven apps twice over drew 777 letters with halves of
+# 96 KB and 354 with 128, as with 192: most of an opening's first frame is letters drawn again
+CFLAGS += -D'ARENA_HALF=(128 * 1024)' -DGSLOTS=1024
 # the log ring: 24 KB of the 2.7 MB (figOS's 64 elsewhere)
 CFLAGS += -D'LOGRING_SIZE=(24 * 1024)'
 # the image's version code (firmware/build --version-code): Settings > About shows it, and the phone reads it (R1H 12) to
 # know whether the store has a newer one. 0: not given
 FIGOS_BUILD ?= 0
+# when it was built, on Settings › About and in the performance report (firmware/build gives it)
+FIGOS_STAMP ?= ?
 # Wear OS-style neutral surfaces on black (core/theme.c): charcoal #0F1A21 and slate #20272C cards and pills
 CFLAGS += -DFIG_WEAR_SURFACES=1
 
 # figOS: drawing, toolkit and system UI (tools/host/Makefile OS_SRCS) without Wi-Fi, figOS Link and QR, which
 # the watch does not have (docs/specs/2026-12-19-figos-firmware-design.md, "Non-goals")
-OS_SRCS = core/gfx.c core/imu.c core/watch.c core/companion.c core/voice_clip.c core/jpeg.c core/place.c core/shapes.c core/shapes_ref.c core/arabic.c core/text.c core/text_fonts.c core/theme.c \
+OS_SRCS = core/gfx.c core/imu.c core/watch.c core/companion.c core/voice_clip.c core/jpeg.c core/lz.c core/letters.c core/place.c core/shapes.c core/shapes_ref.c core/arabic.c core/text.c core/text_fonts.c core/theme.c \
           ui/spring.c ui/curved_text.c ui/scaling_list.c ui/icons.c ui/list.c ui/widgets.c ui/pill.c ui/circ.c ui/carousel.c \
           ui/dot_dial.c ui/wheels.c ui/mode_dial.c ui/thermo.c ui/ring.c ui/slices.c ui/pad.c ui/dialog.c ui/sheet.c ui/talkbar.c \
           ui/text_edit.c ui/textview.c ui/link_status.c ui/loading.c ui/phone_ui.c ui/menu.c ui/top_bar.c ui/app_icon.c \
           sys/nav.c sys/rotary.c sys/leds.c sys/os.c sys/home.c sys/qs.c sys/settings_app.c sys/clock.c sys/datetime_ui.c \
           sys/notify.c sys/voice_ui.c sys/type_ui.c sys/power.c sys/launcher.c sys/groups.c sys/tour.c sys/face.c sys/settings_icon.c sys/perm.c sys/recovery.c \
-          sys/recovery_ui.c sys/storage_ui.c sys/recents_ui.c sys/usage.c sys/perf_rec.c sys/gpu_draw.c sys/battery_ui.c sys/charge.c sys/wall.c sys/health_set.c ui/health_menu.c ui/health_page.c sys/store_api.c sys/fig_err.c sys/wasm_apps.c \
+          sys/recovery_ui.c sys/storage_ui.c sys/chats.c sys/recents_ui.c sys/usage.c sys/perf_rec.c sys/gpu_draw.c sys/battery_ui.c sys/charge.c sys/wall.c sys/health_set.c ui/health_menu.c ui/health_page.c sys/store_api.c sys/fig_err.c sys/wasm_apps.c \
           core/recstore.c core/store.c core/logring.c core/hwinfo.c core/cdinfo.c
 # the apps that need nothing the watch lacks (Controller and apps/weather need Wi-Fi, Lamp the LEDs; forecast has the
 # phone's weather)
-APPS = timer alarm calendar gemini level memo whatsapp flashlight heart activity stress oxygen sleep media dialer workout forecast storage camera
+APPS = timer alarm calendar gemini level memo flashlight heart activity stress oxygen sleep media dialer workout forecast storage camera
 # the watch's Store is private (apps/shop, not in git): built in where its folder is
 APPS += $(if $(wildcard $(FIGOS)/apps/shop/shop.c),shop)
 APP_DIRS = $(addprefix $(FIGOS)/apps/,$(APPS))
@@ -134,18 +136,20 @@ $(OUT)/os/%.o: %.c $(HDRS) Makefile
 	$(CC) $(CFLAGS) -c $< -o $@
 $(OUT)/build.stamp: FORCE
 	@mkdir -p $(@D)
-	@echo $(FIGOS_BUILD) | cmp -s - $@ || echo $(FIGOS_BUILD) > $@
-# proof.c's key (firmware/proof.key, store/tools/proof-key.js makes it): without the file the build can't prove itself to the store
+	@echo "$(FIGOS_BUILD) $(FIGOS_STAMP)" | cmp -s - $@ || echo "$(FIGOS_BUILD) $(FIGOS_STAMP)" > $@
+# proof.c's key (firmware/proof.key, the store's tools/proof-key.js makes it), in a build only its owner's watches may get
+# (PROOF=1). Else the image has no secret in it and says so, and the store may give it to anybody (it goes by the build: 0x10041 on).
+PROOF ?= 0
 $(OUT)/proof_key.h: FORCE
 	@mkdir -p $(@D)
-	@echo "#define WP2_PROOF_KEY \"$$(tr -d '\r\n' < $(CURDIR)/firmware/proof.key 2>/dev/null)\"" > $@.new; cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+	@echo "#define WP2_PROOF_KEY \"$$(test $(PROOF) = 1 && tr -d '\r\n' < $(CURDIR)/firmware/proof.key 2>/dev/null)\"" > $@.new; cmp -s $@.new $@ && rm $@.new || mv $@.new $@
 $(OUT)/platform/proof.o: $(OUT)/proof_key.h
 $(OUT)/platform/proof.o: CFLAGS += -I$(OUT)
 $(OUT)/monocypher.o: $(OS)/third_party/monocypher/monocypher.c Makefile
 	@mkdir -p $(@D)
 	$(CC) $(ARCH) -std=gnu11 -Os -ffunction-sections -fdata-sections -c $< -o $@
 $(OUT)/os/settings_app.o $(OUT)/platform/board.o $(OUT)/platform/proof.o: $(OUT)/build.stamp
-$(OUT)/os/settings_app.o $(OUT)/platform/board.o $(OUT)/platform/proof.o: CFLAGS += -DFIG_FW_BUILD=$(FIGOS_BUILD)
+$(OUT)/os/settings_app.o $(OUT)/platform/board.o $(OUT)/platform/proof.o: CFLAGS += -DFIG_FW_BUILD=$(FIGOS_BUILD) -DFIG_FW_STAMP=\"$(FIGOS_STAMP)\"
 $(OUT)/apps/%.o: $(FIGOS)/apps/%.c $(HDRS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c $< -o $@

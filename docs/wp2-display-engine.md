@@ -254,7 +254,7 @@ The watch's console, for this work:
 | `de`, `de on`, `de off` | the layers, pixels and refusals since the last `de`; the switch |
 | `spans on`, a motion, `spans` | the time in the fill, blend, mask and image loops by span length (≤ 8, ≤ 32, ≤ 128, ≤ 300, more), against the frame loop's work. Temporary, `-DFIG_SPAN_PROF` in boards/wp2/Makefile; turns the core's cycle counter on |
 | `fps` twice | the frames sent between the two, the loop rounds at 60, `@SEND` (the composer's times), `@WORK` (ms of figOS's work a frame sent) |
-| `perf start\|stop\|reset\|N`, `perf parts [N]` | PSRAM frame-loop recorder (`sys/perf_rec.c`, `<= 128 B` lines over BLE): per-kind fps/p95/gaps, phase breakdown (`step`, `probe`, `draw`, `pic`, `dither`, `wait`, `send`), 16 worst frames, input latency, stalls > 100 ms, hardware parts (`VG-Lite(present,unused)`), and from 0x1002F what the composer showed of transitions and moving lists (`m=trans`, `m=list`: frames, motions, longest gap, fps). Judge a transition by `m=trans` only: the loop is idle during one. A gap of 500 ms or more isn't counted. From 0x10032 `m=pics(motions:late,gap:nomem)` (a moving list's pictures put, `ms` in them; `run`: rows drawn on the way, `gap`: rows with no memory for one) and `m=clears` (`ms` blackening the frame): their fps means nothing. Before 0x10030 `step` was wrong for a frame whose step took under a ms (the watch's clock turns once a ms): the whole frame was counted as `step`, and `pic` again beside it |
+| `perf start\|stop\|reset\|N`, `perf parts [N]` | PSRAM frame-loop recorder (`sys/perf_rec.c`, `<= 128 B` lines over BLE): per-kind fps/p95/gaps, phase breakdown (`step`, `probe`, `draw`, `pic`, `dither`, `wait`, `send`), 16 worst frames, input latency, stalls > 100 ms, hardware parts (`VG-Lite(present,unused)`), and from 0x1002F what the composer showed of transitions and moving lists (`m=trans`, `m=list`: frames, motions, longest gap, fps). Judge a transition by `m=trans` only: the loop is idle during one. A gap of 500 ms or more isn't counted. From 0x10032 `m=pics(motions:late,gap:nomem)` (a moving list's pictures put, `ms` in them; `run`: rows drawn on the way, `gap`: rows with no memory for one) and `m=clears` (`ms` blackening the frame): their fps means nothing. From 0x10041 (rebuilt 2 Jan 2027) the GPU draws shapes only, never a list's rows (`VG-Lite(shapes,…)`), and `packed` counts rows that came back from their packed copy (core/gfx.c `pack_t`) in place of being drawn again. Before 0x10030 `step` was wrong for a frame whose step took under a ms (the watch's clock turns once a ms): the whole frame was counted as `step`, and `pic` again beside it |
 | `awake S` | the panel kept on for S seconds (900 at most), for a measurement with nobody at the watch |
 | `diag` | how the last run ended, the CPU's clock, the stock's free memory |
 
@@ -375,3 +375,94 @@ the top bar with the fade under it, drawn in every frame over the pictures (read
 Diagnostics needed a block of 160 to 230 KB, which the heap didn't have while a list moved, and weren't drawn. A row taller than 160 px is pictures of
 128 px one under the other (list.c). Pictures out of sight give way to a text in a moving frame too (`gfx_sprites_give`), and a picture that
 lost a text is drawn again six frames later. The indicator is drawn only when it moved half a pixel.
+
+## 0x10041, its third build (2027-01-02; not on the watch yet)
+
+The report the owner sent for it came from its first build (`DErows` in the gpu line; later ones say `shapes` and `packed`): lists 29.6 fps, a frame 21 ms,
+of it about 8 in 1.6 rows a frame drawn as shapes for want of memory. What is in this build for that, measured in the simulator only:
+
+- A packed row is put down by its runs (`pic_packed`): the same pixels (2,000 rows compared), a third less time on the PC.
+- The packed rows' memory is as big as fits (`PACK_RING` 192 KB at most, 64 at least), so there is some with little memory or a broken-up heap. Its
+  rows aren't thrown away in the frame they are shown in (they were black in it), and with them a picture no longer takes the last of the memory.
+- A crash: that memory given to a text while a row was being packed (`strip_take`), with about 500 KB free.
+- The dither kept to the area it was asked for (up to 3 pixels each side were changed unsent).
+- The letters' memory is 2 × 128 KB: 354 letters drawn in place of 777 over seven apps opened twice.
+- An installed face's `face_draw` is kept over frames (`kept_good`, sys/wasm_apps.c): 12 runs in 10 s in place of one a frame.
+- The app drawer comes up from below (`DRAWER`, motion.rs), and the button puts it away the same way.
+- The low brightness after a raise of the wrist: figOS dimmed a five-second glance for its last three, and the panel starts (`panel_init`,
+  0x100F873E) with the value its driver had last, the 40 % from before it slept, while what figOS asks for too early is lost. A glance isn't dimmed
+  now, and the brightness is asked for again 120, 360, 840 and 1,800 ms after each wake (`bright_wake`, board.c).
+
+## 0x10041, its fourth build (2027-01-02; not on the watch yet)
+
+The third build's report: transitions 54.8 fps, lists 40.6 (longest gap 109 ms), a list's frame 14.5 ms, about 7 of it not named. The owner saw tearing,
+flicker, and "the Display Engine and the GPU taking turns". Changed for it, measured in the simulator only:
+
+- **Flicker as a list stops.** A row near the glass's rim was faded (`container_alpha`), which the 5 bits a colour of a moving frame turn violet or grey,
+  and the still frame's dither gave it its own colour back: 57,800 pixels changed in the last frame, 7,900 now (the edges of letters and shapes). On the
+  watch (`gfx_trunc`) rows and the app drawer's rim icons have no fade now.
+- **Two hands for one picture.** A moving list's shapes are the CPU's, and the still frame after it gave those over 6,000 px to the GPU, whose edges
+  differ. `shape_gpu_hold` keeps the GPU out of lists and the app drawer, moving or still; it still draws the faces, dials and rings.
+- **Tearing, a likely cause (read in the code, not seen happening).** The composer's `post` (fx.rs) reads `want`, then hands the frame over, which may
+  wait. In between nothing said the frame was about to be read, so figOS could draw into it. `newest` says so now (`TAKING`, `TAKES`, motion.rs) and `wp2_live_read` waits for it.
+- **The rate.** `fig__live_period`'s limits sat on what a frame costs (15.8 ms on the whole), so lists went between 30 and 60. They are a little higher.
+- The report names three more parts: `late`, `packed`, `ahead`. Of 16 worst frames the last four no longer fit its 32 lines.
+
+## 0x10041, its fifth build (2027-01-02; not on the watch yet)
+
+The fourth on the watch: lists at 39.2 fps, torn and flickering rows once a scroll went on, the first scroll of every screen slow, the app grid worse
+than the lists, and with a scroll kept up the watch stopped altogether. Read in the stock's code, not seen on a watch:
+
+- **One queue for two.** A frame goes to the panel in up to 7 bands, commands in the same queue of the engine as figOS's own pictures. Pictures got in between
+  two bands, the panel's scan overtook the writing: the tearing.
+- **A wait without an end.** The driver's poll (0x2FFB2798) takes its time as that of one look and looks again while a command is out. One the engine
+  lost stopped figOS's only thread for good. `de.rs` `finished` counts for itself and gives up after 500 ms; the CPU draws until the command is done.
+  `perf`'s `m=wait` line has how often in `run=`, Diagnostics too (`DE: late`).
+
+What changed: **a moving list's pictures are no longer copied into the frame.** figOS says where each is (`board.h` `board_band_t`), and the composer lays
+it over the frame as it sends it, scaled by the engine, as a transition's two screens, which the watch showed at 54.8 fps.
+
+- A post without POST_FULL_SCREEN_OPT (flag 4) is one band with its layers' own rectangles (0x10101AD0), so the stub posts a frame's bands one by
+  one: FIRST on the first, LAST on the last, two layers each. 21 places, a post is dropped with fewer than 7 free, two frames may wait: 7 bands at most.
+- A band goes only as wide as what is, or was in the frame before, on it. One with nothing but its picture has black under it, and the frame isn't read.
+- What is drawn over a picture (the scroll indicator, the fade under a top bar) is in the frame, and so is that end of the picture, by the CPU (`gfx.c` `dir_under`).
+- While such a frame is out, nothing of figOS's asks the engine (`de.rs` `not_now`): the CPU does it.
+- A picture the display may still read isn't freed or drawn again: first the last frame gets them in its own pixels (`dir_release`; `m=packed`'s `run=`).
+- **The app grid:** a picture a line (three icons and their badges), not one an icon.
+- **The first scroll:** the next screen's pictures are made while the display shows the transition (`os.c` "pictures (a transition)").
+
+The simulator (`--moves`) lays the bands down by the same rules and checks that nothing of an older frame is left on the glass, and that a frame and its
+pictures stay as they are while the display has them. It can't tell the speed, nor whether the real engine takes an RGB565 layer scaled over an RGB888 one
+in every band: only the watch can. Without the Display Engine (Settings) everything is as before, by the CPU.
+
+## 0x10041, its sixth build (2027-01-02 04:42)
+
+The fifth build's report (102 s on a watch): no wait the engine missed, 92 rows drawn late (753 before), but lists at 35.9 frames a second (39.2 before).
+A frame of a list cost 14.4 ms of drawing, 5.05 of them pictures the CPU put into the frame (2.2 a frame), and 6.2 ms of sending. What changed:
+
+- **Memory for the pictures in sight first** (`first_six`, `PACK_AFTER_KB`, gfx.c). The ring of packed rows took what was free before a picture was made, so on
+  a watch with 500 to 900 KB two or three rows of five were put down by the CPU in every frame. The ring now leaves room for six pictures, and texts kept to be
+  drawn again and the glyphs' older half go for one of the six. Simulator, Settings, pictures a frame by the CPU: 600 KB free 3.3 -> 2.4, 700 KB 2.4 -> 1.5, 900 KB 1.5 -> 0.
+- **Only the rows the composer reads leave the cache** (`wp2_live_frame`): the whole frame, 651 KB, was flushed for each. Every other way out of a frame flushes all of it.
+- **A row whose look changes while the display may read it** (`spr_ours`; an icon that comes into the store's list) is put down by the CPU as it was for two or three
+  frames, then drawn again. Before, the display was made to let go of all of them, a wait and two whole frames written.
+- **Two pictures that meet on an odd row**: that row alone goes into the frame, not the smaller picture.
+- The report has three more parts: `keep` (rows packed and unpacked), `top` (the top bar and the fade under it), `letgo` (the display made to let go).
+
+The simulator has no clock of the watch's: what this gives in frames a second only the watch's report says.
+
+## 0x10041, its seventh build (2027-01-02 05:16; not on the watch yet)
+
+The sixth build on a watch: no glitches, lists and the grid at 51.8 frames a second (35.9 before), 0 stalls, the pictures never let go. What was left: the grid's
+worst frames, 80 to 90 ms (192 lines drawn late, 4.8 ms each on average), and everything that moves sideways, which no picture helped. What changed:
+
+- **The home's pages (notifications, face, tiles) are moved by the display again** (`BOARD_MOVE_SIDE`): each page is drawn once, a finger's drag too. The page dots, for whose sake they
+  had been drawn frame by frame, are a third layer over both pages (`board_move_over`, `gfx_move_over`; fx.rs `sides`): they stay where they are. A composer that refuses
+  three layers gets the two pages, without the dots until the page has landed. That the stock's composer takes a third one in this place is from reading it: **look at the dots on the watch**.
+- **Recent apps, the face picker**: a card with its ring is one picture (`gfx_sprite`); the display puts the middle one down, the CPU the sides. **The tile editor**: the small tile is one, which
+  the CPU fades. On the watch a recent app's ring and icon keep their proportion at the sides (they were a little thicker), so that nothing changes as the row stops.
+- **The grid**: up to 1000 KB of pictures while 170 KB stay free after (`SPRITE_MORE`; 689 KB were ten lines of a grid of fourteen), and on a fling a line is drawn the quick way
+  (`gfx_sprites_hurry`), and well once it is slow or still.
+- The simulator's GPU no longer takes rows (`FIGOS_HOST_GPU_ROWS=1`: it does), as on the watch since `GPU_ROWS` is 0. Half of its runs had shown a way the watch never goes.
+
+Not changed: sliders (brightness, the timer's length), which send only the band that moves.

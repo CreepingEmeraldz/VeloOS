@@ -81,6 +81,9 @@ static bool tooSlow;
 static float picShift;          // where it takes a pixel's middle to be, in pixels from ours: found by the check
 static char rowsNo[72];         // why the check didn't let it have them
 #define SLOW_US 9000            // more than half a refresh
+// The lists' rows are the Display Engine's alone. The GPU was slower with them in every report (0x10040 19.8 ms a frame against 12.8, 0x10041
+// 20.1 against 11.8), and the trial that found it out showed: the first scrolls after each start changed hands, and the rows their look. 1: the trial again
+#define GPU_ROWS 0
 
 static void pic_of(struct wp2_gpu_pic *p, const gfx_pic_t *q)
 {
@@ -296,7 +299,7 @@ static const char *check(void)
         if (wrong) bad = "Its check picture is wrong";
         else {
             shape_gpu_alpha = blends(px);               // (no: see-through shapes stay on the CPU)
-            if (!dead && pics_right(px, H)) { gfx_gpu_pics = pictures; gfx_gpu_pics_end = pictures_end; }   // (no: the lists' pictures stay with the Display Engine)
+            if (GPU_ROWS && !dead && pics_right(px, H)) { gfx_gpu_pics = pictures; gfx_gpu_pics_end = pictures_end; }   // (no: the lists' pictures stay with the Display Engine)
         }
         if (dead) bad = why(-6);
     }

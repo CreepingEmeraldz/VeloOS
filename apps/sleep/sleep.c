@@ -51,7 +51,7 @@ static night_t night_of(const fig_sleep_t *s)
     return n;
 }
 
-static struct { fig__hp_t p; fig_sleep_t s; night_t n; double readAt; } *S;
+static struct { fig__hp_t p; fig_sleep_t s; night_t n; double readAt; bool counting; } *S;
 
 static const char *dur(char *out, size_t cap, uint32_t sec)
 {
@@ -78,8 +78,8 @@ static void hero(const fig_xf_t *f, float a, float h)
     fig_icon(f, FIG_ICON_CLEAR_NIGHT, FIG_REF_C, 40, FIG_ICON_SIZE_L, S->n.valid ? th->vivid : th->outline, a);
     char b[40], t0[12], t1[12];
     if (!S->n.valid) {
-        fig_text_mid(&FIG_TYPE_TITLE_MEDIUM, "No sleep yet", f, FIG_REF_C, 104, th->onSurface, a);
-        fig_layer(fig_text_layer(&FIG_TYPE_BODY_MEDIUM, "Wear the watch overnight and it shows here in the morning", 330, 3, FIG_TEXT_CENTER),
+        fig_text_mid(&FIG_TYPE_TITLE_MEDIUM, S->counting ? "Still counting" : "No sleep yet", f, FIG_REF_C, 104, th->onSurface, a);
+        fig_layer(fig_text_layer(&FIG_TYPE_BODY_MEDIUM, S->counting ? "The night shows here once you are up" : "Wear the watch overnight and it shows here in the morning", 330, 3, FIG_TEXT_CENTER),
                   f, FIG_REF_C - 165, 136, th->onSurfaceVariant, a);
         return;
     }
@@ -133,9 +133,35 @@ static void parts(const fig_xf_t *f, float a, float w, float h, float r)   // ea
         if (part > 0) fig_rrect(f, FIG_SPACE_XL, y + 34, bw * part < FIG_STROKE_TRACK ? FIG_STROKE_TRACK : bw * part, FIG_STROKE_TRACK, FIG_RADIUS_FULL(FIG_STROKE_TRACK), stage_color(k), a);
     }
 }
+/// The night's heartbeat, by the clock's hours it was asleep in. The watch keeps the day's hours alone: from midnight on.
+static void heart(void)
+{
+    fig_health_day_t d;
+    struct tm t0, t1;
+    time_t now = time(NULL);
+    localtime_r(&S->s.start, &t0); localtime_r(&S->s.end, &t1);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    if (fig_health_today(&SLEEP_APP, &d) != FIG_OK || t1.tm_yday != tm.tm_yday) return;
+    int lo = 0, hi = 0, sum = 0, n = 0;
+    int16_t l[FIG_HEALTH_HOURS] = { 0 }, g[FIG_HEALTH_HOURS] = { 0 };
+    for (int h = t0.tm_yday == t1.tm_yday ? t0.tm_hour : 0; h <= t1.tm_hour && h < FIG_HEALTH_HOURS; h++) {
+        if (d.hr_lo[h] < 25) continue;
+        l[h] = d.hr_lo[h]; g[h] = d.hr_hi[h];
+        if (!lo || d.hr_lo[h] < lo) lo = d.hr_lo[h];
+        if (d.hr_hi[h] > hi) hi = d.hr_hi[h];
+        sum += (d.hr_lo[h] + d.hr_hi[h]) / 2; n++;
+    }
+    if (!n) return;
+    char b[3][8];
+    snprintf(b[0], sizeof b[0], "%d", lo); snprintf(b[1], sizeof b[1], "%d", sum / n); snprintf(b[2], sizeof b[2], "%d", hi);
+    fig__hp_hours(&S->p, "Heart rate", "asleep, bpm", l, g, 40, hi < 110 ? 110 : hi, FIG_HP_MOVE);
+    fig__hp_figures(&S->p, 3, (const char *const[]){ b[0], b[1], b[2] }, (const char *const[]){ "Lowest", "Average", "Highest" });
+}
 static void build(bool top)
 {
     S->readAt = fig_now();
+    S->counting = fig_sleep_counting(&SLEEP_APP);
     if (fig_health_sleep(&SLEEP_APP, &S->s) != FIG_OK) memset(&S->s, 0, sizeof S->s);
     S->n = night_of(&S->s);
     const night_t *n = &S->n;
@@ -155,6 +181,7 @@ static void build(bool top)
         dur(b[0], sizeof b[0], n->bed); dur(b[1], sizeof b[1], (uint32_t)goal * 60);
         if (less > 4) snprintf(b[2], sizeof b[2], "%s short", dur(d, sizeof d, (uint32_t)less * 60)); else snprintf(b[2], sizeof b[2], "Met");
         fig__hp_table(&S->p, "The night", 3, (const char *const[]){ "In bed", "Goal", "Result" }, (const char *const[]){ b[0], b[1], b[2] });
+        heart();
     }
     fig_health_past_t past[FIG_HEALTH_PAST];
     int16_t v[FIG_HEALTH_PAST];
@@ -190,13 +217,15 @@ static void sleep_press(float x, float y, bool d) { if (S) fig_list_press(&S->p.
 // ----- its settings: the blind of its top bar -----
 FIG_HEALTH_VALUES(GOAL, SLEEP_APP, "Sleep goal", FIG_HEALTH_GOAL_SLEEP, 360, 390, 420, 450, 480, 510, 540, 600);
 FIG_HEALTH_VALUES(BED, SLEEP_APP, "Bedtime", FIG_HEALTH_BEDTIME, 0, 1260, 1290, 1320, 1350, 1380, 1410, 30, 60, 90, 120);
-static int set_n(void) { return 2; }
+static int set_n(void) { return 2 + fig_sleep_counting(&SLEEP_APP); }
 static void set_i(int i, fig_menu_item_t *o)
 {
     if (i == 0) fig__health_pick(o, "Goal", FIG_HEALTH_GOAL_SLEEP, &GOAL);
-    else fig__health_pick(o, "Bedtime reminder", FIG_HEALTH_BEDTIME, &BED);
+    else if (i == 1) fig__health_pick(o, "Bedtime reminder", FIG_HEALTH_BEDTIME, &BED);
+    else { o->label = "I'm up"; o->sub = "End the night now"; o->kind = FIG_MENU_ACTION; o->apart = true; }
 }
-static const fig_menu_t SETTINGS = { .app = &SLEEP_APP, .title = "Sleep", .count = set_n, .item = set_i };
+static void set_p(int i) { if (i == 2) { fig_sleep_end(&SLEEP_APP); if (S) S->readAt = fig_now() - 7; } }   // (the record takes a moment)
+static const fig_menu_t SETTINGS = { .app = &SLEEP_APP, .title = "Sleep", .count = set_n, .item = set_i, .pick = set_p };
 static const fig_top_bar_t *bar(void)
 {
     static fig_top_bar_t b;

@@ -1,6 +1,6 @@
 // Concentric: an installable watch face in the manner of the Pixel Watch's: the hour large in the middle, the minutes and
 // the seconds as two rings that turn past a capsule at 3 o'clock, which holds the ones that are now. The seconds' ring
-// moves a fifth of a second and stands the rest of it (a ring that never stood would cost the battery four times as much).
+// turns all the time, as Regulator's: a step a second looked as if the watch stuttered. Its marks are dots, the cheapest there are.
 // Build: tools/wasm/build.sh wasm-apps/concentric/concentric.c   Install: bin/figos install wasm-apps/concentric/concentric.wasm
 #include <math.h>
 #include "figos_app.h"
@@ -71,16 +71,20 @@ FIG_EXPORT(face_draw) void face_draw(void)
     hour(t, WHITE, top == low ? C : top ? C + 12 : C - 12);
 }
 
-/// The seconds' ring and the capsule's end over it: turning for the first fifth of each second.
+/// The seconds' ring, turning all the time, and the capsule's end over it.
 FIG_EXPORT(face_moving) void face_moving(void)
 {
     const int ms = fig_clock_ms();
     if (ms < 0) return;
-    const int c = MAIN[pal], sec = ms / 1000 % 60;
-    float k = (ms % 1000) / 200.0f;
-    k = k < 1 ? 1 - (1 - k) * (1 - k) * (1 - k) : 1;
-    ring(sec - 1 + k, R_SEC, 2.6f, FIG_T_BODY_SMALL, FIG_RGB(0x9A9A9A), shade(c, 34), 4, 0.012f);
+    const int c = MAIN[pal], sec = ms / 1000 % 60, dot = shade(c, 44);
+    const float now = ms % 60000 / 1000.0f, s0 = sinf(now * 0.10471976f) * R_SEC, c0 = cosf(now * 0.10471976f) * R_SEC;
     char s[2];
+    for (int v = 0; v < 60; v++) {
+        const float off = remainderf(v - now, 60);
+        if (fabsf(off) < 0.9f) continue;                     // (wholly under the capsule, which they slide beneath)
+        if (v % 5) fig_fill_circle(C + c0 * CS[v] + s0 * SN[v], C + c0 * SN[v] - s0 * CS[v], 2.5f, dot, 1);
+        else fig_text_arc(FIG_T_BODY_SMALL, s, two(v, s), R_SEC, off * 6, FIG_RGB(0x9A9A9A), 1);
+    }
     fig_fill_rrect(420, C - CAP_H / 2, 60, CAP_H, 0, c, 1);
     fig_text(FIG_T_BODY_SMALL, s, two(sec, s), C + R_SEC - 2, C, FIG_ALIGN_MIDDLE, BLACK, 1);
 }

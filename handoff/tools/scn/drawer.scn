@@ -1,0 +1,8 @@
+frames 5
+press bottom
+wait 0.26
+film up 16 2
+wait 1
+press top
+film down 16 2
+wait 1

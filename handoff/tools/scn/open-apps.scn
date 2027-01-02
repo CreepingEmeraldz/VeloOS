@@ -1,0 +1,48 @@
+# Apps opened from the launcher's grid by a tap, twice over: what each opening's pictures cost (the log's "slow frame", on the watch)
+companion weather 24 2 Cairo
+companion on
+console watch health 320 500 52 148 4000 8000 20 30 6 12
+console watch hr 72
+wait 12
+press bottom
+wait 1.5
+shot launcher
+tap 233 233
+wait 2
+shot a
+home
+wait 1
+press bottom
+wait 1
+tap 233 130
+wait 2
+shot b
+home
+wait 1
+press bottom
+wait 1
+tap 330 233
+wait 2
+shot c
+home
+wait 1
+open forecast
+wait 2
+shot d
+swipe back
+wait 1
+open heart
+wait 2
+shot e
+swipe back
+wait 1
+open activity
+wait 2
+swipe back
+wait 1
+open forecast
+wait 2
+swipe back
+wait 1
+open heart
+wait 2

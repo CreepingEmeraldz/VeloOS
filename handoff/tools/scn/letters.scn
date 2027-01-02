@@ -1,0 +1,38 @@
+# letters the watch has no font for: the phone draws them (R1L)
+companion on
+wait 1
+companion note com.whatsapp|WhatsApp|李小龍|你好，今天晚上一起吃飯嗎？我在門口等你。
+wait 0.5
+shot 01-chinese-room
+wait 3
+shot 02-chinese
+companion note com.whatsapp|WhatsApp|अमित कुमार|नमस्ते दोस्त, अंतर्राष्ट्रीय खेल कब है? OK 🤖🫠
+wait 3
+shot 03-hindi
+wait 3
+companion note com.whatsapp|WhatsApp|דוד כהן|שלום, מה שלומך? 12:30 בבית
+wait 3
+shot 04-hebrew
+wait 3
+companion note com.whatsapp|WhatsApp|علی|سلام، کتاب‌های من چیست؟ گل پنجره ژاله
+wait 3
+shot 05-persian
+wait 3
+companion note com.whatsapp|WhatsApp|สมชาย|สวัสดีครับ คุณสบายดีไหม 👨‍👩‍👧 🇪🇬
+wait 3
+shot 06-thai
+wait 3
+companion note com.whatsapp|WhatsApp|민준|안녕하세요! 오늘 시간 있어요? Ցտեսություն
+wait 3
+shot 07-korean
+wait 3
+companion note com.whatsapp|WhatsApp|عمر|تمام، أشوفك بكرة 🫡 مع David في الساعة 5:30
+wait 3
+shot 08-arabic
+wait 3
+swipe right
+wait 2
+shot 09-list
+swipe up
+wait 2
+shot 10-list

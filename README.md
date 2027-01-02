@@ -14,6 +14,7 @@ with Material 3 controls and spring motion.
 
 <p align="center">
 <a href="https://idk-watch-store.vercel.app"><b>Store and phone app</b></a> ·
+<a href="#whats-new"><b>What's new</b></a> ·
 <a href="#what-it-does"><b>Features</b></a> ·
 <a href="#how-it-got-fast"><b>How it got fast</b></a> ·
 <a href="#build-it"><b>Build it</b></a> ·
@@ -38,6 +39,32 @@ VeloOS is based on [figOS](https://github.com/fmctools/figOS). It is not Wear OS
 
 <sub>Every animation on this page was recorded from VeloOS in its simulator at 30 frames a second, with made-up data. The speeds
 measured on a real watch are in <a href="#how-it-got-fast">How it got fast</a>.</sub>
+
+## What's new
+
+### VeloOS `0x10041` and Companion 2.15 · 2 January 2027
+
+<p align="center">
+<img src="docs/images/veloos/update-41.webp" width="812" alt="The face editor's Time page with Arabic numerals, the Mouse app connecting to a PC, a WhatsApp chat with Reply, and the Bluetooth page in Settings">
+</p>
+
+- **Faster scrolling.** Lists and the app grid went from 35.9 to 51.8 frames a second between two builds of this version, measured on a
+  watch. Moving between the face, tiles and notifications got the same treatment after that, and isn't measured yet.
+- **Mouse**, a new app in the Store: your watch moves the pointer of a computer that is paired with your phone. Tilt your wrist or use the glass as a
+  touchpad, and choose which in its menu. It is new and has only been tried in the simulator so far.
+- **WhatsApp is now a Store app**, with more of a chat's earlier messages, pictures and stickers. If you used the built-in one, install it from the
+  Store after the update.
+- **More ways to write the time.** The face editor has a Time page: thin, outlined, Arabic numerals and more.
+- **Reminders** to drink water and to stand up, set on the watch or the phone.
+- **Bluetooth page** in Settings: turn it off until the next restart, or disconnect the phone.
+- **Small fixes:** the flashlight reaches full brightness with automatic brightness on, the page dots look the same everywhere, and an
+  update finishes on a watch that is nearly full.
+- **Which build is this?** Settings › About now says when it was built, for example `0x10041/0102-0717`.
+- **Companion 2.15:** a setup and a short tour, a choice of which apps may notify the watch, a clearer design, and the watch drawn in its own colour.
+- **The store** counts downloads, without keeping anything about who downloaded.
+
+Thanks to [CreepingEmeraldz](https://github.com/CreepingEmeraldz) for the Bluetooth page, the flashlight fix, the page dots, the upright charging
+screen and turning the wrist away to turn the screen off.
 
 ## What it does
 
@@ -71,7 +98,7 @@ Hold an app to open it, add it to a group, read about it or uninstall it. A grou
 <td valign="top"><b>Notifications</b><br>
 A card slides in over whatever is open. Swipe right on the face for the list. Throw a card away and the ones below close the gap, or clear them all.</td>
 <td valign="top"><b>WhatsApp</b><br>
-Recent chats with faces, photos and stickers. Answer by voice, on the keyboard or with a ready reply. The last chats stay readable with the phone away.</td>
+Recent chats with faces, photos and stickers. Answer by voice, on the keyboard or with a ready reply. The last chats stay readable with the phone away. Get it from the Store.</td>
 <td valign="top"><b>Gemini</b><br>
 Ask out loud or type. The phone sends the question, and the answer comes back to your wrist. Earlier answers are kept.</td>
 </tr>
@@ -122,7 +149,8 @@ Snake, 2048, Orbit, Tilt Maze, X O, Pairs, a calculator, a metronome, water, bre
 
 ### And the rest
 
-- **Phone on your wrist:** calls and favourites, the phone's camera as a viewfinder and shutter, and find my phone.
+- **Phone on your wrist:** calls and favourites, the phone's camera as a viewfinder and shutter, find my phone, and a mouse for
+  your computer.
 - **SOS and fall detection:** a countdown you can stop, then the phone calls your number or sounds its alarm. Fall
   detection is off until you turn it on. Don't rely on it as a medical or emergency device.
 - **Wrist gestures:** turn or shake your wrist to play or pause, skip a song, open recent apps or turn on the light.
@@ -135,8 +163,8 @@ Snake, 2048, Orbit, Tilt Maze, X O, Pairs, a calculator, a metronome, water, bre
 | | |
 | --- | --- |
 | **Built in** | Timer and Stopwatch, Alarms, Weather, Gemini, Heart rate, Activity, Workout, Sleep, Stress, Blood oxygen, Media, Phone, Storage, Level, Flashlight |
-| **Turned on from the Store** | Calendar, Notes, WhatsApp, Camera, Music |
-| **Installed over Bluetooth** | 2048, Orbit, Tilt Maze, Snake, X O, Pairs, Dice, Pomodoro, Prayer Times, Tasbih, Water, Breathe, Calculator, Metronome, Tally, Claude Usage |
+| **Turned on from the Store** | Calendar, Music, Notes, Camera |
+| **Installed over Bluetooth** | WhatsApp, Mouse, 2048, Orbit, Tilt Maze, Snake, X O, Pairs, Dice, Pomodoro, Prayer Times, Tasbih, Water, Breathe, Calculator, Metronome, Tally, Claude Usage |
 | **Installed faces** | Analog, Chrono, Concentric, Dial, Regulator, Sport |
 
 Installed apps are WebAssembly files, usually around 20 KB. Each runs in its own sandbox with at most 256 KB of memory. If one
@@ -159,8 +187,8 @@ reports the watch recorded itself.
    screen sends nothing.
 5. **Memory has a floor.** Saved pictures are dropped before the watch runs short, and large blocks can borrow from
    the system's own memory.
-6. **The GPU is a choice.** VG-Lite can draw shapes. It is off at first, has to pass test pictures before it is used,
-   and falls back to the Display Engine if it is wrong or slow.
+6. **The GPU draws shapes.** VG-Lite has to pass test pictures before it is used, and VeloOS falls back to the Display Engine if it goes
+   wrong. You can turn it off in Settings. List rows stay with the Display Engine, which was faster at them in every report.
 7. **The watch measures itself.** It records the frames the screen really showed, the longest gap, the worst frames
    and the touch delay, with no personal data.
 
@@ -174,13 +202,13 @@ reports the watch recorded itself.
 | `0x10038` | 54.7 fps | 27.5 fps | 92 ms |
 | `0x1003A` | | 35.6 fps | 365 ms |
 | `0x1003B` | | 26.4 fps | 128 ms |
-| `0x1003C` | not measured yet | not measured yet | not measured yet |
+| `0x10041`, first builds | | 35.9 to 40.6 fps | 109 ms |
+| `0x10041`, 2 January, 04:42 | | **51.8 fps** | under 100 ms |
 
 These are single reports from one watch in normal use, so small differences between rows mean little. An empty cell was not written down.
 
-Transitions are close to the screen's 60 fps. **Scrolling is not there yet.** `0x1003B` lost speed because its saved
-pictures no longer fitted in memory. `0x1003C` gives that memory back and times both drawing paths to keep the faster
-one. The goal is 55 to 60 fps in lists too. The full story, with what failed, is in
+Transitions are close to the screen's 60 fps, and lists are now near them. What made the difference in `0x10041`: the Display Engine lays each
+row of a moving list over the frame as it sends it, so nothing is copied first. The goal is 55 to 60 fps in lists too. The full story, with what failed, is in
 [docs/wp2-display-engine.md](docs/wp2-display-engine.md).
 
 ## If something goes wrong
@@ -202,9 +230,10 @@ warning at the top of this page before you flash.
 3. In the app, open **Settings › Rescue** and install a `VeloOS-*.bin` file, or build one as below.
 
 A watch that already runs VeloOS can also update from **My watch** on [the store's site](https://idk-watch-store.vercel.app/#watch),
-in Chrome or Edge. The site picks the newest firmware and gives it only to a watch that proves it runs VeloOS.
+in Chrome or Edge. The site picks the newest firmware by itself. From `0x10041` on a firmware can be open to everybody there; older ones are given
+only to a watch that proves it runs VeloOS.
 
-Ready-made firmware files aren't published here, and the watch's own Store app isn't in this repository. The phone app
+Firmware files are on the store's site, not in this repository, and the watch's own Store app isn't in this repository. The phone app
 installs and removes apps, so a build of your own works without it.
 
 ## Build it
@@ -236,8 +265,8 @@ tools/wasm/build.sh wasm-apps/tally/tally.c
 | `boards/wp2/` | The CMF Watch Pro 2: its board layer and firmware build |
 | `tools/host/` | The simulator and its tests |
 | `docs/` | The guides: [components](docs/components.md), [patterns](docs/patterns.md), [the phone's messages](docs/r1-extensions.md), [health](docs/wp2-health.md), [recovery](docs/recovery.md), [known issues](docs/known-issues.md) |
-| [VeloOS-Companion](https://github.com/idk9012/VeloOS-Companion) | The Android app |
-| [VeloOS-Store](https://github.com/idk9012/VeloOS-Store) | The store's site |
+| [VeloOS Companion](https://idk-watch-store.vercel.app) | The Android app, to download from the store |
+| [VeloOS Store](https://idk-watch-store.vercel.app) | Apps, faces, games and firmware |
 
 figOS also runs on two ESP32-S3 boards, and that code is still here: see [Getting started](docs/getting-started.md).
 

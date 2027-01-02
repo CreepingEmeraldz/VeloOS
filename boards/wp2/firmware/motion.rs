@@ -38,7 +38,7 @@ pub const PAGE: u32 = 6;
 pub const BLIND: u32 = 7;
 /// two pages side by side, the top one on the right (the face, its tiles, the notifications)
 pub const SIDE: u32 = 8;
-/// out of the middle, growing as it fades in (the app drawer)
+/// up from below, its icons fading in on the way (the app drawer, One UI Watch's)
 pub const DRAWER: u32 = 9;
 
 #[repr(C)]
@@ -72,7 +72,49 @@ pub struct Motion {
     /// two frames may wait): its scale, middle x, y, alpha; the newest's place in here
     pub looks: [[AtomicI32; 4]; 4],
     pub newest: AtomicU32,
+    /// LIVE: what of frame k goes to the panel (board.h board_band_t): `bands` rectangles of it, each with a picture of its own over it or
+    /// none (0: all of the frame, as it is). Written while the composer has nothing of that frame. Words: see `Row`
+    pub bands: [AtomicU32; 2],
+    pub rows: [[[AtomicU32; 8]; BANDS]; 2],
+    /// one of them wasn't taken
+    pub lost: AtomicU32,
+    /// SIDE: what stays where it is over both pages (the page dots): two descriptors of figOS's, where each goes ([x0 | y0 << 16,
+    /// x1 | y1 << 16], ends included; its first row is y0, its columns are the glass's), and which one is shown, from 1 (0: none)
+    pub over: [[AtomicU32; 8]; 2],
+    pub over_to: [[AtomicU32; 2]; 2],
+    pub over_at: AtomicU32,
 }
+/// (the composer has 21 places, takes a frame's part only while 7 are free, and may have two frames)
+pub const BANDS: usize = 7;
+
+/// One band of a moving list's frame: its rectangle and the picture's [x0, y0, x1, y1], ends included, both on the panel; the picture's pixels,
+/// bytes a row, size and format (the engine's; at 0: no picture), stretched over its rectangle. bare: nothing else is in the band, black.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Row {
+    pub band: [i32; 4],
+    pub to: [i32; 4],
+    pub at: u32,
+    pub pitch: u32,
+    pub size: [u32; 2],
+    pub format: u32,
+    pub bare: bool,
+}
+impl Row {
+    /// What the composer can be given: even rectangles for the panel, the picture inside the band, no smaller than 1/15 of its pixels.
+    pub fn good(&self, after: i32) -> bool {
+        let ([x0, y0, x1, y1], [a, b, c, d]) = (self.band, self.to);
+        let even = x0 & 1 == 0 && y0 & 1 == 0 && x1 & 1 == 1 && y1 & 1 == 1;
+        let on = x0 >= 0 && y0 >= after && x0 < x1 && y0 < y1 && x1 < W && y1 < W;
+        let [w, h] = self.size.map(|v| v as i32);
+        even && on
+            && (self.at == 0
+                || (self.at & 1 == 0 && self.pitch & 1 == 0 && self.pitch >= self.size[0] * 2 && w >= 2 && h >= 2 && w <= 512 && h <= 512
+                    && a >= x0 && b >= y0 && c <= x1 && d <= y1 && c > a && d > b && (c - a + 1) * 15 >= w && (d - b + 1) * 15 >= h))
+    }
+}
+/// `newest` in LIVE, which has no looks: the composer is being given a frame, not known which yet; the one of this number (bit 0)
+pub const TAKING: u32 = 8;
+pub const TAKES: u32 = 4;
 
 impl Motion {
     pub const fn new() -> Self {
@@ -95,7 +137,30 @@ impl Motion {
             icon: [const { AtomicI32::new(0) }; 3],
             looks: [const { [const { AtomicI32::new(0) }; 4] }; 4],
             newest: AtomicU32::new(0),
+            bands: [const { AtomicU32::new(0) }; 2],
+            rows: [const { [const { [const { AtomicU32::new(0) }; 8] }; BANDS] }; 2],
+            lost: AtomicU32::new(0),
+            over: [const { [const { AtomicU32::new(0) }; 8] }; 2],
+            over_to: [const { [const { AtomicU32::new(0) }; 2] }; 2],
+            over_at: AtomicU32::new(0),
         }
+    }
+
+    pub fn set_row(&self, k: usize, i: usize, r: &Row) {
+        let two = |a: i32, b: i32| a as u32 & 0xFFFF | (b as u32) << 16;
+        let v = [two(r.band[0], r.band[1]), two(r.band[2], r.band[3]), two(r.to[0], r.to[1]), two(r.to[2], r.to[3]), r.at, r.pitch,
+                 r.size[0] | r.size[1] << 16, r.format | u32::from(r.bare) << 31];
+        for (cell, v) in self.rows[k & 1][i].iter().zip(v) {
+            cell.store(v, Relaxed);
+        }
+    }
+
+    /// Rectangle 0 (the band) or 1 (the picture's) of band i of frame k.
+    #[inline(always)]
+    pub fn rect(&self, k: usize, i: usize, which: usize) -> [i32; 4] {
+        let r = &self.rows[k & 1][i];
+        let (a, b) = (r[which * 2].load(Relaxed), r[which * 2 + 1].load(Relaxed));
+        [a & 0xFFFF, a >> 16, b & 0xFFFF, b >> 16].map(|v| v as i32)
     }
 
     pub fn place(&self, out: i32, speed: i32, now: u32) {
@@ -208,10 +273,12 @@ pub fn look(how: u32, out: i32, icon: [i32; 3]) -> Look {
             }
         }
         DRAWER => {
+            // (the face is dark early: the icons are seen for most of the way up, and never stand where an app would grow)
             const SW: i32 = 4 * ONE / 5;
-            l.scale = 4096 - part(1720, out);
+            l.cy += part(W * 11 / 20, out);
+            l.scale = 4096 - part(410, out);
             if out < SW {
-                l.alpha = fade_top(ONE * 3 / 20, SW);
+                l.alpha = fade_top(ONE / 4, SW);
             } else {
                 l.alpha = 0;
                 l.dark = rise_under(SW);
@@ -421,6 +488,22 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn rows_come_back_as_they_went() {
+        let m = Motion::new();
+        let r = Row { band: [0, 100, 465, 201], to: [26, 103, 439, 199], at: 0x3812_3456, pitch: 828, size: [414, 104], format: 4, bare: true };
+        assert!(r.good(100) && !r.good(102));
+        m.set_row(1, 6, &r);
+        assert_eq!((m.rect(1, 6, 0), m.rect(1, 6, 1)), (r.band, r.to));
+        let w = [4, 5, 6, 7].map(|i| m.rows[1][6][i].load(Relaxed));
+        assert_eq!(w, [0x3812_3456, 828, 414 | 104 << 16, 4 | 1 << 31]);
+        assert!(Row { at: 0, to: [0; 4], ..r }.good(0));
+        for bad in [Row { band: [1, 100, 465, 201], ..r }, Row { band: [0, 100, 465, 200], ..r }, Row { band: [0, 100, 467, 201], ..r }, Row { at: 1, ..r },
+                    Row { to: [26, 99, 439, 199], ..r }, Row { to: [26, 103, 439, 202], ..r }, Row { to: [26, 103, 30, 199], ..r }, Row { pitch: 826, ..r }] {
+            assert!(!bad.good(0), "{bad:?}");
         }
     }
 

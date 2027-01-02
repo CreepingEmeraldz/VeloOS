@@ -24,7 +24,8 @@
 #define WORST_N 16
 #define WORK_BINS 128
 #define LINE_CAP 128
-#define PERF_LINES 32
+#define PERF_LINES 40
+#define SCREENS 8                // whose lists' speed is told apart
 
 typedef struct {
     uint32_t frames;
@@ -58,6 +59,7 @@ typedef struct {
     uint32_t mv[2][4];         // transitions, moving lists: frames, ms, longest gap, motions
     gfx_live_cost_t cost;      // a moving list's pictures and clears
     uint32_t late0, missed0, late, missed;   // rows drawn on the way, and for want of memory: at the start, since
+    struct { char name[16]; uint32_t frames, late, late_at, max_ms; uint64_t work_us, gap_us; int64_t last_us; } scr[SCREENS];   // moving lists, by screen
     char lines[PERF_LINES][LINE_CAP];
     char resp[LINE_CAP];
 } perf_state_t;
@@ -192,6 +194,22 @@ void fig__perf_record(fig_perf_kind_t kind, bool drawn, const char *screen,
         P->touch_pend_us = 0;
     }
 
+    if (kind == FIG_PERF_LIST) {
+        int at = 0;
+        const char *const nm = screen && screen[0] ? screen : "-";
+        while (at < SCREENS && P->scr[at].name[0] && strncmp(P->scr[at].name, nm, sizeof P->scr[at].name - 1)) at++;
+        if (at < SCREENS) {
+            __typeof__(P->scr[0]) *c = &P->scr[at];
+            if (!c->name[0]) { snprintf(c->name, sizeof c->name, "%s", nm); for (char *q = c->name; *q; q++) if (*q == ' ') *q = '-'; }
+            const int64_t gap = now_us - c->last_us;
+            if (c->last_us && gap < 300000) {        // (longer: another scroll of it)
+                c->frames++; c->gap_us += (uint64_t)gap; c->work_us += step_us + probe_us + draw_us + pic_us + dither_us + wait_us + send_us;
+                if (gap / 1000 > c->max_ms) c->max_ms = (uint32_t)(gap / 1000);
+                c->late += gfx_sprites_late - c->late_at;
+            }
+            c->last_us = now_us; c->late_at = gfx_sprites_late;
+        }
+    }
     kind_stat_t *s = &P->k[kind];
     if (s->last_us && !gap_exempt) {
         int64_t gap = (now_us - s->last_us) / 1000;
@@ -264,7 +282,9 @@ static void build_perf_lines(int64_t now_us)
         }
     }
     if (P->recording) take(P);
-    int total = 1 + 2 * FIG_PERF_KINDS + (P->mv_ok ? 4 + GFX_PARTS : 0) + nw;
+    int nscr = 0;
+    while (nscr < SCREENS && P->scr[nscr].name[0]) nscr++;
+    int total = 1 + 2 * FIG_PERF_KINDS + (P->mv_ok ? 4 + GFX_PARTS : 0) + nscr + nw;
     if (total > PERF_LINES) total = PERF_LINES;
     P->nlines = total;
 
@@ -319,12 +339,21 @@ static void build_perf_lines(int64_t now_us)
         li = idx++;
         snprintf(P->lines[li], LINE_CAP, "@OK perf %d/%d m=clears n=%lu run=0 ms=%lu gap=0 fps=0", li, total,
                  (unsigned long)P->cost.clears, (unsigned long)(P->cost.clears_us / 1000));
-        static const char *const PN[GFX_PARTS] = { "looks", "screen(whole)", "bars", "over", "end", "wait" };   // (gfx.h GFX_PART_*)
+        static const char *const PN[GFX_PARTS] = { "looks", "screen(whole)", "bars", "over", "end", "wait", "late", "packed", "ahead", "shapes", "keep", "top", "letgo" };   // (gfx.h GFX_PART_*)
         for (int k = 0; k < GFX_PARTS; k++) {
             li = idx++;
-            snprintf(P->lines[li], LINE_CAP, "@OK perf %d/%d m=%s n=%lu run=0 ms=%lu gap=0 fps=0", li, total, PN[k],
-                     (unsigned long)P->cost.part[k].n, (unsigned long)(P->cost.part[k].us / 1000));
+            snprintf(P->lines[li], LINE_CAP, "@OK perf %d/%d m=%s n=%lu run=%lu ms=%lu gap=0 fps=0", li, total, PN[k],
+                     (unsigned long)P->cost.part[k].n, (unsigned long)(k == GFX_PART_WAIT ? board_hw_timeouts() : k == GFX_PART_PACKED ? P->cost.released : 0),   // (run: waits the engine missed since boot; times the display let go of pictures)
+                     (unsigned long)(P->cost.part[k].us / 1000));
         }
+    }
+    // each screen whose list moved: its frames, its rows drawn on the way, the work, the longest gap, its rate
+    for (int i = 0; i < nscr; i++) {
+        __typeof__(P->scr[0]) const *c = &P->scr[i];
+        const uint32_t fps10 = c->gap_us ? (uint32_t)((uint64_t)c->frames * 10000000 / c->gap_us) : 0;
+        int li = idx++;
+        snprintf(P->lines[li], LINE_CAP, "@OK perf %d/%d m=list:%s n=%lu run=%lu ms=%lu gap=%lu fps=%lu.%lu", li, total, c->name, (unsigned long)c->frames, (unsigned long)c->late,
+                 (unsigned long)(c->work_us / 1000), (unsigned long)c->max_ms, (unsigned long)(fps10 / 10), (unsigned long)(fps10 % 10));
     }
     for (int i = 0; i < nw && idx < total; i++) {
         const worst_t *w = &sorted[i];

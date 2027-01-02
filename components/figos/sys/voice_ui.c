@@ -174,7 +174,7 @@ static void step(float dt)
     cp_err_t e;
     cp_state_t s = cp_reply_state(&e, NULL);
     if (s == CP_FAILED) wrong(e);
-    else if (s == CP_DONE) {
+    else if (s == CP_DONE && !fig_nav_moving()) {   // (a fast answer: once this screen has come in, or nothing could leave it)
         cp_reply_cancel();
         fig_sfx(FIG_SFX_SUCCESS);
         if (replyBack) replyBack();

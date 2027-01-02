@@ -20,7 +20,10 @@ static inline const char *fig_os_commit(void)
 #ifdef FIG_FW_BUILD
 #define FIG__STR2(x) #x
 #define FIG__STR(x) FIG__STR2(x)
-static inline const char *fig_os_commit(void) { return "build " FIG__STR(FIG_FW_BUILD); }
+#ifndef FIG_FW_STAMP                         // when it was built (MMDD-HHMM): two builds of one number are told apart by it
+#define FIG_FW_STAMP "?"
+#endif
+static inline const char *fig_os_commit(void) { return "build " FIG__STR(FIG_FW_BUILD) "/" FIG_FW_STAMP; }
 #else
 static inline const char *fig_os_commit(void) { return "simulator"; }
 #endif

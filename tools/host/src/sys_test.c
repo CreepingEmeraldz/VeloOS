@@ -10,6 +10,7 @@
 #include "fig_err.h"
 #include "gfx.h"
 #include "logring.h"
+#include "lz.h"
 #include "part.h"
 #include "recovery.h"
 #include "recstore.h"
@@ -964,7 +965,7 @@ static void test_perf(void)
     extern bool host_moves;
     extern uint32_t host_motion[2][4];
     const char *no = fig__perf_line(7);
-    CHECK(!no || !strstr(no, " m="), "perf says nothing of a display that doesn't: %s", no ? no : "-");
+    CHECK(!no || !strstr(no, " m=") || strstr(no, " m=list:"), "perf says nothing of a display that doesn't: %s", no ? no : "-");
     // a board whose display moves the transitions: its own frames, a motion's first one without a gap before it
     host_moves = true;
     host_motion[0][0] = 99;
@@ -975,12 +976,12 @@ static void test_perf(void)
     host_motion[0][0] = 7;                       // after the stop: not in the report
     host_console("perf", "0");
     const char *mt = fig__perf_line(7), *ml = fig__perf_line(8);
-    CHECK(mt && !strcmp(mt, "@OK perf 7/17 m=trans n=62 run=2 ms=1000 gap=34 fps=60.0"), "perf's transitions: %s", mt ? mt : "-");
+    CHECK(mt && !strcmp(mt, "@OK perf 7/24 m=trans n=62 run=2 ms=1000 gap=34 fps=60.0"), "perf's transitions: %s", mt ? mt : "-");
     CHECK(ml && strstr(ml, " m=list ") && strlen(ml) < 120, "perf's lists: %s", ml ? ml : "-");
     const char *mp = fig__perf_line(9);
     CHECK(mp && strstr(mp, " m=pics(motions:late,gap:nomem) n=0 run=0 ms=0 gap=0 "), "a list's pictures: %s", mp ? mp : "-");
     const char *me = fig__perf_line(15);
-    CHECK(me && strstr(me, " m=end n=0 ") && (me = fig__perf_line(16)) && strstr(me, " m=wait n=0 ") && !fig__perf_line(17), "a list's frame by its parts: %s", me ? me : "-");
+    CHECK(me && strstr(me, " m=end n=0 ") && (me = fig__perf_line(16)) && strstr(me, " m=wait n=0 ") && (me = fig__perf_line(19)) && strstr(me, " m=ahead n=0 ") && (me = fig__perf_line(20)) && strstr(me, " m=shapes n=0 ") && (me = fig__perf_line(22)) && strstr(me, " m=top n=0 ") && (me = fig__perf_line(23)) && strstr(me, " m=letgo n=0 ") && !fig__perf_line(24), "a list's frame by its parts: %s", me ? me : "-");
     host_moves = false;
     memset(host_motion, 0, sizeof host_motion);
     host_console("perf", "parts 0");
@@ -1026,8 +1027,35 @@ static void test_picture_loops(void)
     CHECK(!bad, "a picture's loops give other pixels in %d of 600 rows", bad);
 }
 
+/// The faces' kept pictures (lz.c): what comes back is what went in, and damage is refused or harmless.
+static void test_lz(void)
+{
+    enum { N = 9000, CAP = N + N / 100 + 64 };
+    uint8_t *in = malloc(N), *out = malloc(CAP), *back = malloc(N + 8);
+    void *work = malloc(FIG_LZ_WORK);
+    int bad = 0, wild = 0, cut = 0;
+    srand(7);
+    for (int t = 0; t < 600; t++) {
+        const int n = t < 40 ? t : rand() % N, kinds = 1 + rand() % 200;
+        for (int i = 0; i < n; i++) in[i] = i > 9 && rand() % 8 ? in[i - 1 - rand() % (t % 9 + 1)] : (uint8_t)(rand() % kinds);
+        const int z = fig__lz(in, n, out, CAP, work);
+        memset(back + n, 0xA5, 8);
+        bad += !z || fig__unlz(out, z, back, n) != n || memcmp(in, back, (size_t)n);
+        const int m = z ? fig__lz(in, n, out, z - 1 > 0 ? rand() % z : 0, work) : 0;
+        cut += m != 0 && m >= z;
+        fig__lz(in, n, out, CAP, work);
+        for (int k = 0; k < 4 && z; k++) { out[rand() % z] ^= (uint8_t)(1 + rand() % 255); fig__unlz(out, z - rand() % (z < 20 ? 1 : 20), back, n); }
+        for (int i = 0; i < 8; i++) wild += back[n + i] != 0xA5;
+    }
+    CHECK(!bad, "%d of 600 came back otherwise", bad);
+    CHECK(!wild, "damaged ones wrote past the end");
+    CHECK(!cut, "one longer than its room");
+    free(in); free(out); free(back); free(work);
+}
+
 int sys_test(void)
 {
+    test_lz();
     test_picture_loops();
     test_spring_first_step();
     test_slow_flick();

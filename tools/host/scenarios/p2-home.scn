@@ -103,9 +103,9 @@ swipe left
 wait 0.6
 swipe left
 wait 1
-expect text Add a tile
+expect text Add tiles
 shot tile-add
-tap 233 216
+tap 233 248
 wait 1
 expect screen tile add
 shot tile-apps

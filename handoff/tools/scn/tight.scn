@@ -1,0 +1,61 @@
+# lists scrolled and flung with as little memory as the watch has (FIGOS_HOST_FREE_KB=900 sim-run.sh wp2de …): the log's "scrolled" lines
+wait 5
+console settings
+wait 1.2
+swipe up
+wait 0.3
+swipe up
+wait 0.3
+swipe up
+wait 0.3
+swipe up
+wait 1.5
+swipe down
+wait 0.2
+swipe down
+wait 0.2
+swipe down
+wait 1.5
+drag 233 400 233 60 0.1
+wait 0.15
+drag 233 400 233 60 0.1
+wait 0.15
+drag 233 60 233 400 0.1
+wait 1.5
+home
+wait 0.5
+open activity
+wait 1.2
+swipe up
+wait 0.3
+swipe up
+wait 0.3
+swipe up
+wait 1.5
+swipe down
+wait 0.3
+swipe down
+wait 1.5
+shot end
+# Settings itself, from quick settings
+home
+wait 0.5
+swipe down
+wait 1
+tap 233 272
+wait 2
+swipe up
+wait 0.3
+swipe up
+wait 0.3
+swipe up
+wait 0.3
+swipe down
+wait 0.3
+swipe down
+wait 1.5
+drag 233 400 233 60 0.1
+wait 0.15
+drag 233 60 233 400 0.1
+wait 1.5
+shot settings

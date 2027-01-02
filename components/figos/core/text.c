@@ -1,6 +1,7 @@
 #include "arabic.h"
 #include "fig_os.h"
 #include "text.h"
+#include "letters.h"
 #include "esp_timer.h"
 
 #include <math.h>
@@ -117,7 +118,11 @@ static void init(void)
 // ----- colour glyphs (emoji): from a board's source (text_emoji_source), for what no font has -----
 
 #define TF_EMOJI 255                  // a placed glyph's font id when it is one (its gi: the codepoint)
+#define TF_LETTER 254                 // … one the phone drew (letters.h; its gi: letter_id)
 static const text_emoji_t *emo;
+static bool letters_in;               // (run) some of it no font has: what was made of it is made again when one comes
+static inline uint32_t letter_id(int i) { const letter_t *l = fig__letter(i); return 1u << 31 | (l ? l->gen : 0) << 8 | (uint32_t)i; }
+static const letter_t *letter_of(uint32_t id) { const letter_t *l = fig__letter((int)(id & 255)); return l && l->state == 3 && l->gen == (id >> 8 & 0xFFFFF) ? l : NULL; }
 struct fig__text_emoji { uint32_t cp; int16_t x, y; uint16_t q; };   // in a layer: its top-left from the box's, raster px
 
 // its side and advance at a size in ¼ px, and its top from the baseline (it sits a little below, as text's descenders)
@@ -128,7 +133,7 @@ static inline int emoji_top(int q) { return -(int)lroundf(emoji_side(q) * 0.84f)
 // characters that only shape what's around them (variation selectors, the joiner, skin tones, tags): no room, no ink
 static inline bool invisible(uint32_t cp)
 {
-    return cp == 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || (cp >= 0xE0000 && cp <= 0xE007F);
+    return (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || (cp >= 0xE0000 && cp <= 0xE007F);
 }
 
 void *text__font(int id) { init(); return &fonts[id].info; }
@@ -216,8 +221,7 @@ static void glyphs_init(void)
 {
     gtab = heap_caps_calloc(GSLOTS, sizeof(gslot_t), PSRAM);
     arena[0] = heap_caps_malloc(ARENA_HALF, PSRAM);
-    arena[1] = heap_caps_malloc(ARENA_HALF, PSRAM);
-    if (!gtab || !arena[0] || !arena[1]) ESP_LOGE(TAG, "no memory for the glyph cache");
+    if (!gtab || !arena[0]) ESP_LOGE(TAG, "no memory for the glyph cache");
 }
 
 static inline uint32_t mix(uint64_t k)
@@ -236,8 +240,8 @@ static gslot_t *slot_for(gslot_t *tab, uint64_t key)
     return NULL;
 }
 
-/// Drop the older half: rebuild the table with the newer half's glyphs only, and start filling the older half.
-static void flip(void)
+/// The older half's glyphs out of the table: rebuilt with the newer half's only.
+static void older_out(void)
 {
     // the newer half's, set aside in the scratch (past what a glyph being made holds there) and put back into an empty table
     const size_t was = scratch_used;
@@ -253,9 +257,24 @@ static void flip(void)
     scratch_free(keep);
     scratch_used = was;
     gcount = kept;
-    newer ^= 1;
+}
+/// Drop the older half, and start filling it. No memory for it (it is taken when first needed, and text_half_give gives it back):
+/// the glyphs all go, and the one half fills again.
+static void flip(void)
+{
+    if (!arena[newer ^ 1]) arena[newer ^ 1] = heap_caps_malloc(ARENA_HALF, PSRAM);
+    if (arena[newer ^ 1]) { older_out(); newer ^= 1; }
+    else { memset(gtab, 0, GSLOTS * sizeof(gslot_t)); gcount = 0; }
     arena_used = 0;
     st_counts.glyph_flips++;
+}
+bool text_half_give(void)
+{
+    if (!gtab || !arena[newer ^ 1]) return false;
+    older_out();
+    heap_caps_free(arena[newer ^ 1]);
+    arena[newer ^ 1] = NULL;
+    return true;
 }
 
 static uint8_t *arena_alloc(size_t n, bool may_flip)
@@ -274,7 +293,7 @@ static uint8_t *arena_alloc(size_t n, bool may_flip)
 const text__pic_t *text__pic(uint64_t key)
 {
     init();
-    if (!gtab || !arena[0] || !arena[1]) return NULL;
+    if (!gtab || !arena[newer]) return NULL;
     key |= 1ULL << 63;
     gslot_t *s = slot_for(gtab, key);
     if (!s || s->key != key) { st_counts.glyph_misses++; return NULL; }
@@ -290,7 +309,7 @@ const text__pic_t *text__pic(uint64_t key)
 const text__pic_t *text__pic_new(uint64_t key, int w, int h, int ox, int oy)
 {
     init();
-    if (!gtab || !arena[0] || !arena[1]) return NULL;
+    if (!gtab || !arena[newer]) return NULL;
     key |= 1ULL << 63;
     if (gcount >= GSLOTS * 3 / 4) flip();           // the table's getting full: drop the older half's
     uint8_t *bm = NULL;
@@ -299,7 +318,7 @@ const text__pic_t *text__pic_new(uint64_t key, int w, int h, int ox, int oy)
     if (!s) { flip(); s = slot_for(gtab, key); }    // a long probe run: rebuild (bm, if any, stays until the next)
     if (!s) return NULL;
     if (!s->key) gcount++;
-    int half = bm ? (bm >= arena[1] && bm < arena[1] + ARENA_HALF) : newer;   // the half its bitmap is in
+    int half = bm ? (arena[1] && bm >= arena[1] && bm < arena[1] + ARENA_HALF) : newer;   // the half its bitmap is in
     *s = (gslot_t){ key, bm, (int16_t)w, (int16_t)h, (int16_t)ox, (int16_t)oy, (uint8_t)half };
     return s;
 }
@@ -309,7 +328,7 @@ static const gslot_t *glyph(int fid, int gi, int q, int phase)
 {
     static gslot_t none;
     font_t *f = font_of(fid);
-    if (!f || !gtab || !arena[0] || !arena[1]) return &none;
+    if (!f || !gtab || !arena[newer]) return &none;
     uint64_t key = (uint64_t)fid << 32 | (uint64_t)q << 20 | (uint64_t)phase << 16 | (uint32_t)gi;
     const gslot_t *s = text__pic(key);
     if (s) return s;
@@ -341,16 +360,27 @@ static const gslot_t *glyph(int fid, int gi, int q, int phase)
 static const gslot_t *emoji_glyph(uint32_t cp, int q)
 {
     static gslot_t none;
-    if (!emo || !gtab || !arena[0] || !arena[1]) return &none;
+    const letter_t *sent = cp >> 31 ? letter_of(cp) : NULL;
+    if ((!emo && !(cp >> 31)) || !gtab || !arena[newer]) return &none;
     uint64_t key = 1ULL << 63 | 1ULL << 62 | (uint64_t)q << 32 | cp;
     const gslot_t *was = text__pic(key);
     if (was) return was;
-    int S = emo->side, D = emoji_side(q);
+    if (cp >> 31 && !sent) return &none;
+    int S = sent ? LETTERS_EM : emo->side, D = emoji_side(q);
     if (S <= 0 || S > 128 || D > 256) return &none;
     scratch_used = 0;
     uint32_t *src = scratch_alloc((size_t)S * S * 4);
     if (!src) return &none;
-    bool got = emo->pixels(cp, src);
+    bool got;
+    if (sent) {
+        uint16_t pal[16];
+        uint8_t *v = (uint8_t *)src + S * S * 3;      // (its last quarter: read before it's written over)
+        got = fig__letter_pixels((int)(cp & 255), v, pal);
+        for (int i = 0; got && i < S * S; i++) {
+            const uint32_t c = pal[v[i] & 15];
+            src[i] = v[i] ? 0xFF000000u | (c >> 11) * 255 / 31 << 16 | (c >> 5 & 63) * 255 / 63 << 8 | (c & 31) * 255 / 31 : 0;
+        }
+    } else got = emo->pixels(cp, src);
     if (gcount >= GSLOTS * 3 / 4) flip();
     uint8_t *bm = got ? arena_alloc((size_t)D * D * 4, true) : NULL;
     gslot_t *s = slot_for(gtab, key);
@@ -390,6 +420,41 @@ static const gslot_t *emoji_glyph(uint32_t cp, int q)
     int half = bm ? (arena[1] && bm >= arena[1] && bm < arena[1] + ARENA_HALF) : newer;
     int16_t side = bm ? (int16_t)D : 0;
     *s = (gslot_t){ key, bm, side, side, 0, (int16_t)emoji_top(q), (uint8_t)half };
+    return s;
+}
+
+/// A letter the phone drew, at a size in ¼ px: its coverage, as glyph()'s.
+static const gslot_t *letter_glyph(uint32_t id, int q)
+{
+    static gslot_t none;
+    if (!gtab || !arena[newer]) return &none;
+    const uint64_t key = 1ULL << 63 | 1ULL << 59 | (uint64_t)q << 32 | id;
+    const gslot_t *s = text__pic(key);
+    if (s) return s;
+    const letter_t *l = letter_of(id);
+    if (!l || !l->w || !l->h || l->colour) return &none;
+    const float k = q / 4.0f / LETTERS_EM, x0 = l->ox * k, y0 = l->oy * k;
+    const int ox = (int)floorf(x0), oy = (int)floorf(y0), w = (int)ceilf(x0 + l->w * k) - ox, h = (int)ceilf(y0 + l->h * k) - oy, W = l->w, H = l->h;
+    uint8_t *v = w > 0 && h > 0 && (size_t)w * h <= ARENA_HALF ? heap_caps_malloc((size_t)W * H, PSRAM) : NULL;
+    if (!v) return &none;
+    uint16_t pal[16];
+    if (!fig__letter_pixels((int)(id & 255), v, pal) || !(s = text__pic_new(key, w, h, ox, oy)) || !s->bm) { heap_caps_free(v); return &none; }
+    const int n = (int)ceilf(1 / k);                   // taps a side
+    const float at = 1 / k;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int sum = 0;
+            for (int j = 0; j < n; j++)
+                for (int i = 0; i < n; i++) {
+                    const float sx = (ox + x + (i + 0.5f) / n - x0) * at - 0.5f, sy = (oy + y + (j + 0.5f) / n - y0) * at - 0.5f;
+                    const int a = (int)floorf(sx), b = (int)floorf(sy), fx = (int)((sx - a) * 16), fy = (int)((sy - b) * 16);
+                    #define V(xx, yy) ((xx) < 0 || (yy) < 0 || (xx) >= W || (yy) >= H ? 0 : v[(yy) * W + (xx)])
+                    sum += (V(a, b) * (16 - fx) + V(a + 1, b) * fx) * (16 - fy) + (V(a, b + 1) * (16 - fx) + V(a + 1, b + 1) * fx) * fy;
+                    #undef V
+                }
+            s->bm[y * w + x] = gamma_lut[sum * 17 / (256 * n * n)];
+        }
+    heap_caps_free(v);
     return s;
 }
 
@@ -448,6 +513,24 @@ typedef struct {
 
 typedef void (*place_fn)(void *ctx, const placed_t *g, int q);
 
+typedef struct { font_t *f, *fb; } fonts_of_t;
+static bool has_letter(void *ctx, uint32_t cp)
+{
+    const fonts_of_t *o = ctx;
+    return cp < 0x80 || glyph_index(o->f, cp) || (o->fb && glyph_index(o->fb, cp)) || (emo && emo->has(cp));
+}
+/// A unit of letters.h (found: fig__letters_find's) at the pen: how far that goes on.
+static float letter_put(int found, const char *s, int n, float pen, int q, place_fn place, void *ctx)
+{
+    const letter_t *l = fig__letter(found);
+    if (l && l->state == 3) {
+        const placed_t g = { l->colour ? TF_EMOJI : TF_LETTER, (int)letter_id(found), pen };
+        if (place) place(ctx, &g, q);
+        if (l->colour) return emoji_adv(q);
+    }
+    return fig__letter_adv(found, s, n) * q / 4.0f;
+}
+
 /// Lays out s[0…n) (n < 0: to the NUL) and calls place for each glyph (if place isn't NULL). Returns the width.
 static float run(const fig_text_style_t *st, const char *s, int n, place_fn place, void *ctx)
 {
@@ -459,17 +542,48 @@ static float run(const fig_text_style_t *st, const char *s, int n, place_fn plac
     float pen = 0, tr = st->tracking;
     const char *e = end_of(s, n);
     int prev = -1;
-    if (far && fig_arabic_has(s, e)) {
-        uint32_t cps[256];
-        int nc = fig_arabic_visual_line(s, e, cps, 256);
+    fonts_of_t own = { f, fb != f ? fb : NULL };
+    if (fig_arabic_has(s, e)) {
+        uint32_t cps[256], raw[256];
+        struct { const char *s; int16_t n, at; } u[32];          // the words and letters of it the phone draws
+        int nu = 0, nr = 0;
+        while (s < e && nr < 256) {
+            uint32_t cp, c;
+            const char *next = utf8_next(s, e, &cp), *w = s;
+            int n = 0, kind = 0;
+            if (fig_rtl_cp(cp) && !fig_rtl_sign(cp)) {
+                bool all = far != NULL;
+                do { all = all && (fig_arabic_own(cp) || cp == 0x200C || cp == 0x200D); w = next; next = w < e ? utf8_next(w, e, &cp) : w; }
+                while (w < e && ((fig_rtl_cp(cp) && !fig_rtl_sign(cp)) || cp == 0x200C || cp == 0x200D));
+                if (!all) { n = (int)(w - s); kind = (int)FIG_WORD_RIGHT; }
+                else { while (s < w && nr < 256) { s = utf8_next(s, e, &c); raw[nr++] = c; } continue; }
+            } else if (cp >= 0x80 && !fig_rtl_cp(cp) && !invisible(cp) && !has_letter(&own, cp)) {
+                n = fig__letters_unit(s, e, cp, has_letter, &own);
+                kind = (int)(cp < 0x2000 || (cp >= 0x2E80 && cp < 0xFB00) || (cp >= 0x20000 && cp < 0x40000) ? FIG_WORD_LEFT : FIG_WORD_SIGN);
+            }
+            if (n) {
+                letters_in = true;
+                const int at = nu < 32 ? fig__letters_find(s, n, place != NULL) : -1;
+                if (at != -1) { u[nu] = (typeof(u[0])){ s, (int16_t)n, (int16_t)at }; raw[nr++] = (uint32_t)(kind + nu++); s += n; continue; }
+                for (w = s + n; s < w && nr < 256; ) { s = utf8_next(s, e, &c); raw[nr++] = c; }
+                continue;
+            }
+            raw[nr++] = cp; s = next;
+        }
+        int nc = fig_arabic_visual_cps(raw, nr, cps, 256);
         for (int i = 0; i < nc; i++) {
             uint32_t cp = cps[i];
+            if (cp >= FIG_WORD_RIGHT && cp < FIG_WORD_SIGN + 0x100 && (int)(cp & 255) < nu) {
+                pen += letter_put(u[cp & 255].at, u[cp & 255].s, u[cp & 255].n, pen, q, place, ctx);
+                prev = -1;
+                continue;
+            }
             if (cp < 0x20 || (cp >= 0x7F && cp < 0xA0) || invisible(cp)) continue;
             bool is_ar = fig_arabic_cp(cp);
             int fid = st->font, gi = is_ar ? 0 : glyph_index(f, cp);
             font_t *gf = f;
             float gsc = sc;
-            if (is_ar) {
+            if (is_ar && far) {
                 int ga = glyph_index(far, cp);
                 if (ga) { fid = TF_ARABIC; gi = ga; gf = far; gsc = scar; }
                 else { gi = glyph_index(f, cp); }
@@ -520,6 +634,17 @@ static float run(const fig_text_style_t *st, const char *s, int n, place_fn plac
             prev = -1;
             continue;
         }
+        if (!gi && cp >= 0x80) {
+            letters_in = true;
+            const char *from = s - (cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4);
+            const int n = cp == 0xFFFD ? 0 : fig__letters_unit(from, e, cp, has_letter, &own), at = n ? fig__letters_find(from, n, place != NULL) : -1;
+            if (at != -1) {
+                pen += letter_put(at, from, n, pen + tr / 2, q, place, ctx) + tr;
+                prev = -1;
+                s = from + n;
+                continue;
+            }
+        }
         if (prev >= 0 && gf == f && fid == st->font) pen += kern(f, prev, gi) * sc;
         int adv, lsb;
         stbtt_GetGlyphHMetrics(&gf->info, gi, &adv, &lsb);
@@ -565,7 +690,7 @@ static void place_frame(void *vctx, const placed_t *p, int q)
         emoji_draw_px(g, (float)ix, (float)(d->y + g->oy), 1, d->a);
         return;
     }
-    const gslot_t *g = glyph(p->fid, p->gi, q, ph);
+    const gslot_t *g = p->fid == TF_LETTER ? letter_glyph((uint32_t)p->gi, q) : glyph(p->fid, p->gi, q, ph);
     if (g->w <= 0 || g->h <= 0) return;
     int gx = ix + g->ox, gy = d->y + g->oy;
     gfx_touch(gx, gy, gx + g->w, gy + g->h);
@@ -578,7 +703,9 @@ float fig_text_draw_n(const fig_text_style_t *st, float x, float y, const char *
     if (d.a == 0) return run(st, s, n, NULL, NULL);
     {   // the frame's hash (gfx.h): the style, the string, where, the colour
         const float v[10] = { st->font, st->size, st->line, st->tracking, x, (float)d.y, c.r, c.g, c.b, a };
+        letters_in = false;
         const float w = run(st, s, n, NULL, NULL), em = st->size;
+        if (letters_in) gfx_hash_bytes(&fig__letters_ver, sizeof fig__letters_ver);
         gfx_op(gfx_px(x - em / 2), gfx_px(y - 1.5f * em), gfx_px(x + w + em / 2), gfx_px(y + em));
         gfx_hash_f(70, v, 10);
         gfx_hash_bytes(s, n < 0 ? strlen(s) : strnlen(s, (size_t)n));
@@ -642,6 +769,15 @@ fig_text_style_t fig_text_mono(const fig_text_style_t *st) { return (fig_text_st
 static const char ELLIPSIS[] = "\xE2\x80\xA6";   // …
 
 static inline bool is_space(char c) { return c == ' '; }
+/// Chinese and Japanese: a line may end after any letter, but not before a mark that closes.
+static bool breaks(const char *p, const char *e, bool *closes)
+{
+    if ((uint8_t)*p < 0xE2) return false;
+    uint32_t c;
+    utf8_next(p, e, &c);
+    *closes = (c >= 0x3001 && c <= 0x3002) || c == 0x300D || c == 0x300F || c == 0x3011 || c == 0x30FC || c == 0xFF01 || c == 0xFF09 || c == 0xFF0C || c == 0xFF0E || c == 0xFF1A || c == 0xFF1B || c == 0xFF1F;
+    return (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFFEF) || (c >= 0x20000 && c <= 0x3FFFF);
+}
 
 /// The longest prefix of s[0…n) (whole codepoints) no wider than w. At least one codepoint when must is set.
 static int fit_chars(const fig_text_style_t *st, const char *s, int n, float w, bool must)
@@ -682,14 +818,20 @@ int fig_text_wrap(const fig_text_style_t *st, const char *s, float top, const fi
         const char *brk = NULL, *q = p;
         for (;;) {
             const char *e = q;
-            while (e < end && !is_space(*e) && *e != '\n') e++;
+            for (bool shut = false; e < end && !is_space(*e) && *e != '\n'; ) {
+                const bool here = breaks(e, end, &shut);
+                if (here && !shut && e > q) break;
+                uint32_t c;
+                e = (uint8_t)*e < 0x80 ? e + 1 : utf8_next(e, end, &c);
+                if (here && e < end && !(breaks(e, end, &shut) && shut)) break;
+            }
             if (run(st, p, (int)(e - p), NULL, NULL) > w) {
                 if (!brk) brk = p + fit_chars(st, p, (int)(e - p), w, true);   // one word longer than the line
                 break;
             }
             brk = e;
             if (e >= end || *e == '\n') break;
-            q = e + 1;
+            q = is_space(*e) ? e + 1 : e;
             while (q < end && is_space(*q)) q++;
             if (q >= end || *q == '\n') { brk = q; break; }
         }
@@ -760,6 +902,7 @@ typedef struct {
     char *str;                        // the string, then the coverage, in one block
     struct para_line { uint16_t at, n; float x; bool ellipsis; } *para;   // (a long text, pub.cov NULL: pub.lines of them, each drawn as a layer of its own)
     fig_text_layer_t pub;
+    uint32_t letters;                 // some of it no font has: fig__letters_ver when it was made (0: none)
 } layer_t;
 
 #define LAYERS 128
@@ -831,6 +974,9 @@ static void place_bounds(void *vctx, const placed_t *p, int q)
     if (p->fid == TF_EMOJI) {
         d->nemo++;
         a = 0; b = emoji_top(q); c = emoji_side(q); e = b + c;
+    } else if (p->fid == TF_LETTER) {
+        const gslot_t *g = letter_glyph((uint32_t)p->gi, q);
+        a = g->ox; b = g->oy; c = a + g->w; e = b + g->h;
     } else {
         font_t *f = font_of(p->fid);
         stbtt_GetGlyphBitmapBoxSubpixel(&f->info, p->gi, em_scale(f, q), em_scale(f, q), ph / 4.0f, 0, &a, &b, &c, &e);
@@ -852,7 +998,7 @@ static void place_layer(void *vctx, const placed_t *p, int q)
             d->emo[d->nemo++] = (struct fig__text_emoji){ (uint32_t)p->gi, (int16_t)ix, (int16_t)(d->y + emoji_top(q)), (uint16_t)q };
         return;
     }
-    const gslot_t *g = glyph(p->fid, p->gi, q, ph);
+    const gslot_t *g = p->fid == TF_LETTER ? letter_glyph((uint32_t)p->gi, q) : glyph(p->fid, p->gi, q, ph);
     for (int j = 0; j < g->h; j++) {
         int y = d->y + g->oy + j - d->by;
         if (y < 0 || y >= d->h) continue;
@@ -887,6 +1033,7 @@ static const fig_text_layer_t *layer_make(layer_t *pool, size_t *pool_bytes, uin
         if (l->hash == h && l->font == k.font && l->align == k.align && l->max_lines == k.max_lines &&
             l->size == k.size && l->line == k.line && l->tracking == k.tracking && l->wrap_w == k.wrap_w &&
             l->rk == rk && strcmp(l->str, s) == 0) {
+            if (l->letters && l->letters != fig__letters_ver) { layer_free_in(l, pool_bytes); if (!free_slot) free_slot = l; continue; }
             l->tick = ++*tick;
             st_counts.layer_hits++;
             return &l->pub;
@@ -894,6 +1041,7 @@ static const fig_text_layer_t *layer_make(layer_t *pool, size_t *pool_bytes, uin
     }
     st_counts.layer_misses++;
 
+    letters_in = false;
     // lay it out (in st's px), then rasterise at rk (rs: the style there; 1: st itself)
     fig_text_style_t rsv = fig_text_scaled(st, rk);
     const fig_text_style_t *rs = rk == 1 ? st : &rsv;
@@ -955,6 +1103,7 @@ static const fig_text_layer_t *layer_make(layer_t *pool, size_t *pool_bytes, uin
         *free_slot = (layer_t){ true, h, ++*tick, bytes, k.font, k.size, k.line, k.tracking, k.wrap_w, rk, k.max_lines, k.align, blk, pl,
                                 { (int16_t)w, (int16_t)hgt, (int16_t)d.x0, (int16_t)d.y0, box_w, n * st->line, (int16_t)n, lines[n - 1].ellipsis, NULL, NULL, 0 } };
         *pool_bytes += bytes;
+        if (letters_in) free_slot->letters = fig__letters_ver;
         return &free_slot->pub;
     }
     struct fig__text_emoji *ev = (struct fig__text_emoji *)(blk + ((slen + 1 + 3) & ~(size_t)3));
@@ -972,6 +1121,7 @@ static const fig_text_layer_t *layer_make(layer_t *pool, size_t *pool_bytes, uin
                     blk, NULL, { (int16_t)w, (int16_t)hgt, (int16_t)(w ? d.x0 : 0), (int16_t)(hgt ? d.y0 : 0), box_w * rk,
                            n * st->line * rk, (int16_t)n, n > 0 && lines[n - 1].ellipsis, bm, ev, (int16_t)d.nemo } };
     *pool_bytes += bytes;
+    if (letters_in) l->letters = fig__letters_ver;
     return &l->pub;
 }
 
@@ -1000,7 +1150,7 @@ static bool probe_layer(int tag, const fig_text_layer_t *l, float x, float y, fl
     gfx_op((x + (x0 - 1) * k) * g, (y + (y0 - 1) * k) * g, (x + (x1 + 1) * k) * g, (y + (y1 + 1) * k) * g);
     if (layers && p >= lo && p < hi) {
         const layer_t *L = (const layer_t *)(p - offsetof(layer_t, pub));
-        id = L->hash;
+        id = L->hash + L->letters * 2654435761u;
         if (L->str) gfx_hash_bytes(L->str, strlen(L->str));
     }
     else if (l == known_l) id = known_id;                       // (an icon: hashing its bytes was 12 % of a list's scroll)

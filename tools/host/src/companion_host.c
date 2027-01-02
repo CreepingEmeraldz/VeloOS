@@ -291,6 +291,7 @@ static void picture(int kind, int id)
     else if (kind == CP_PIC_FACE) snprintf(n, sizeof n, "thumb%d", id % 5);
     else return;
     say_picture(0.15, kind, id, n);
+    if (kind == CP_PIC_NOTE && id == 2) say_picture(1.2, kind, id, "moves");      // (a sticker that moves: its other pictures after)
 }
 static void say_events(double in, int days)
 {
@@ -466,6 +467,33 @@ static void heard(const uint8_t *m, int n)
             say_text(0.42, "R1S\x13\x03\x31", 6, "a list that remembers where you were. Questions and ideas are welcome on the page it came from.");
         }
         else { note("get %.*s", n - 4, m + 4); P.getPct = 0; P.getAt = fig_now() + 0.5; }
+    } else if (m[2] == 'X') {
+        if (m[3] == 3) { if (m[6] || m[7]) note("mouse buttons %d wheel %d", m[6], (int8_t)m[7]); }
+        else if (m[3] == 1) {
+            note("mouse open");
+            say(0.5, "R1X\x10\x03", 5); say(2.5, "R1X\x10\x04Studio PC", 14); say(3.5, "R1X\x10\x05Studio PC", 14);
+        } else note("mouse closed");
+    } else if (m[2] == 'L' && m[3] == 1) {                // letters the watch has no font for: drawn beforehand (FIGOS_HOST_LETTERS, a folder)
+        const char *dir = getenv("FIGOS_HOST_LETTERS");
+        double in = 0.15;
+        for (int at = 4; at < n && at + 1 + m[at] <= n; at += 1 + m[at]) {
+            uint32_t k = 2166136261u;
+            for (int i = 0; i < m[at]; i++) k = (k ^ m[at + 1 + i]) * 16777619u;
+            char path[300];
+            static uint8_t b[8192];
+            snprintf(path, sizeof path, "%s/%08x.bin", dir ? dir : ".", (unsigned)k);
+            FILE *f = dir ? fopen(path, "rb") : NULL;
+            int size = f ? (int)fread(b, 1, sizeof b, f) : 0;
+            if (f) fclose(f);
+            else if (dir) { snprintf(path, sizeof path, "%s/missing.txt", dir); if ((f = fopen(path, "ab"))) { fprintf(f, "%.*s\n", m[at], m + at + 1); fclose(f); } }
+            if (!size) { memset(b, 0, 11); b[0] = 2; size = 11; }
+            for (int o = 0; o < size; o += 116, in += 0.008) {
+                uint8_t r[128] = { 'R', '1', 'L', 2, (uint8_t)k, (uint8_t)(k >> 8), (uint8_t)(k >> 16), (uint8_t)(k >> 24), (uint8_t)size, (uint8_t)(size >> 8), (uint8_t)o, (uint8_t)(o >> 8) };
+                const int p = size - o < 116 ? size - o : 116;
+                memcpy(r + 12, b + o, (size_t)p);
+                say(in, r, 12 + p);
+            }
+        }
     } else if (m[2] == 'U') {
         note(m[3] == CP_UP_CHECK ? "update check" : "update install");
         if (P.upErr) say_update(0.4, CP_UP_FAILED, P.upErr);

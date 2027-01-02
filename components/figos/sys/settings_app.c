@@ -353,14 +353,30 @@ const fig_screen_t FIG_SCREEN_VIBRATION = { .name = "vibration", .time = true, .
 
 // ----- Wrist gestures: the watch's own turn and shake of the wrist, and what each does here -----
 
-static const char *const WRIST_DOES[] = { "Nothing", "Play or pause", "Next song", "Recent apps", "Flashlight" };
-#define NDOES (int)(sizeof WRIST_DOES / sizeof WRIST_DOES[0])
-static const char *const WRIST_KEY[2] = { "wrist.turn", "wrist.shake" };
+enum { DO_NOTHING, DO_PLAY, DO_NEXT, DO_RECENT, DO_LIGHT, DO_PREV, DO_QUIET, DO_LAUNCHER, DO_LOCK, DO_APP, NDOES };   // (kept as a digit: new ones go at the end)
+static const char *const WRIST_DOES[NDOES] = { "Nothing", "Play or pause", "Next song", "Recent apps", "Flashlight", "Previous song",
+                                               "Do not disturb", "All apps", "Screen off", "Open an app" };
+static const char *const WRIST_KEY[2] = { "wrist.turn", "wrist.shake" }, *const WRIST_APP[2] = { "wrist.turn.app", "wrist.shake.ap" };   // (15 bytes at most)
+static const char *const WRIST_NAME[2] = { "Turn your wrist", "Shake your wrist" };
 static int wrist_does(int which)
 {
     char v[4] = "";
-    if (!settings_get(WRIST_KEY[which], v, sizeof v)) return which ? 1 : 2;
+    if (!settings_get(WRIST_KEY[which], v, sizeof v)) return which ? DO_PLAY : DO_NEXT;
     return v[0] >= '0' && v[0] < '0' + NDOES ? v[0] - '0' : 0;
+}
+/// The app a gesture opens (NULL: none chosen, or it is gone).
+static const fig_app_t *wrist_app(int which)
+{
+    char id[FIG_APP_ID_MAX + 1] = "";
+    settings_get(WRIST_APP[which], id, sizeof id);
+    for (int k = 0; id[0] && k < fig_app_count(); k++) if (!strcmp(fig_app_at(k)->id, id)) return fig_app_at(k);
+    return NULL;
+}
+static bool wrist_open(const fig_app_t *a)
+{
+    if (!a || !a->on_open || fig_app_foreground() == a) return false;
+    a->on_open();
+    return true;
 }
 /// Off once, on this system's first start: the stock's own setting may have been left on, where a turn of the wrist opened
 /// one of its screens. After that the switch says.
@@ -378,27 +394,29 @@ void fig__wrist(int which)
     if (which < 0 || which > 1 || board_gestures(-1) != 1 || fig_dialog_any() || fig_nav_moving()) return;
     cp_media_t c;
     fig_media_cmd_t cmd;
-    switch (wrist_does(which)) {
-    case 1: case 2:
+    const int does = wrist_does(which);
+    switch (does) {
+    case DO_PLAY: case DO_NEXT: case DO_PREV:
         cp_media(&c);                                    // the phone's app, else the stock's own link
         if (c.state != CP_MEDIA_ON && !fig_media_get(&c.now)) return;
-        cmd = wrist_does(which) == 2 ? FIG_MEDIA_NEXT : c.now.playing ? FIG_MEDIA_PAUSE : FIG_MEDIA_PLAY;
+        cmd = does == DO_NEXT ? FIG_MEDIA_NEXT : does == DO_PREV ? FIG_MEDIA_PREVIOUS : c.now.playing ? FIG_MEDIA_PAUSE : FIG_MEDIA_PLAY;
         if ((c.state == CP_MEDIA_ON ? cp_media_cmd(cmd, 0) : fig_media_cmd(cmd)) != FIG_OK) return;
         break;
-    case 3: fig__recent_open(); break;
-    case 4:
-        for (int k = 0; k < fig_app_count(); k++) {
-            const fig_app_t *a = fig_app_at(k);
-            if (strcmp(a->id, "flashlight") || !a->on_open || fig_app_foreground() == a) continue;
-            a->on_open();
-        }
+    case DO_RECENT: fig__recent_open(); break;
+    case DO_LIGHT:
+        for (int k = 0; k < fig_app_count(); k++) if (!strcmp(fig_app_at(k)->id, "flashlight")) wrist_open(fig_app_at(k));
         break;
+    case DO_QUIET: fig_dnd_set(!fig_dnd()); break;
+    case DO_LAUNCHER: fig_nav_launcher(); break;
+    case DO_LOCK: { extern void fig__lock_now(void); fig__lock_now(); return; }                    // (dark is the answer)
+    case DO_APP: if (!wrist_open(wrist_app(which))) return; break;
     default: return;
     }
     fig__vib_buzz(1);                                    // felt: the eyes may be elsewhere
 }
 extern const fig_screen_t FIG_SCREEN_WRIST;
 static rows_t *Wp;
+static int wristOf;                       // the gesture whose page is open
 static int wrist_fill(void)
 {
     const bool on = board_gestures(-1) == 1;
@@ -407,14 +425,13 @@ static int wrist_fill(void)
     Wp->b[1] = (fig_button_t){ .icon = -1, .label = "Wrist gestures", .sub = "With the screen on",
                                .trailing = on ? FIG_TRAIL_SWITCH_ON : FIG_TRAIL_SWITCH_OFF };
     if (!on) { Wp->kind[2] = 2; Wp->b[2].label = "Off for the watch's own system too"; return 3; }
-    int n = 2;
     for (int g = 0; g < 2; g++) {
-        Wp->kind[n] = 1; Wp->b[n++].label = g ? "Shake your wrist" : "Turn your wrist";
-        for (int k = 0, now = wrist_does(g); k < NDOES; k++)
-            Wp->b[n++] = (fig_button_t){ .icon = -1, .label = WRIST_DOES[k], .kind = now == k ? FIG_BTN_TONAL : FIG_BTN_CONTAINER,
-                                         .trailing = now == k ? FIG_TRAIL_RADIO_ON : FIG_TRAIL_RADIO_OFF };
+        const int does = wrist_does(g);
+        const fig_app_t *ap = does == DO_APP ? wrist_app(g) : NULL;
+        snprintf(Wp->sub[2 + g], sizeof Wp->sub[0], ap ? "Open %.40s" : "%s", ap ? ap->name : WRIST_DOES[does]);
+        Wp->b[2 + g] = (fig_button_t){ .icon = -1, .label = WRIST_NAME[g], .sub = Wp->sub[2 + g] };
     }
-    return n;
+    return 4;
 }
 static void wrist_enter(void)
 {
@@ -437,12 +454,78 @@ static void wrist_tap(float x, float y)
     if (i < 1 || Wp->kind[i]) return;
     fig_sfx(FIG_SFX_CLICK);
     if (i == 1) { board_gestures(board_gestures(-1) != 1); return; }
-    const int g = (i - 2) / (1 + NDOES), k = (i - 2) % (1 + NDOES) - 1;
-    settings_set(WRIST_KEY[g], (char[2]){ (char)('0' + k), 0 });
+    extern const fig_screen_t FIG_SCREEN_WRIST_DOES;
+    wristOf = i - 2;
+    fig_nav_push(&FIG_SCREEN_WRIST_DOES, FIG_ENTER_PUSH);
 }
 static bool wrist_drag(int p, int axis, float dx, float dy, float v) { return Wp && fig_list_drag(&Wp->L, p, axis, dy); }
 const fig_screen_t FIG_SCREEN_WRIST = { .name = "wrist gestures", .time = true, .enter = wrist_enter, .step = wrist_step,
                                         .draw = wrist_draw, .press = wrist_press, .tap = wrist_tap, .drag = wrist_drag };
+
+// What one of them does: a page of its own, and the apps to choose from as another
+extern const fig_screen_t FIG_SCREEN_WRIST_DOES, FIG_SCREEN_WRIST_APP;
+static rows_t *Dp, *Pp;
+static void does_fill(void)
+{
+    const int now = wrist_does(wristOf);
+    const fig_app_t *ap = wrist_app(wristOf);
+    Dp->head = WRIST_NAME[wristOf];
+    for (int k = 0; k < NDOES; k++)
+        Dp->b[1 + k] = (fig_button_t){ .icon = -1, .label = WRIST_DOES[k], .sub = k == DO_APP ? (ap ? ap->name : "Choose which") : NULL,
+                                       .kind = now == k ? FIG_BTN_TONAL : FIG_BTN_CONTAINER, .trailing = now == k ? FIG_TRAIL_RADIO_ON : FIG_TRAIL_RADIO_OFF };
+}
+static void does_enter(void)
+{
+    if (!fig__screen_mem(&Dp, sizeof(rows_t), &FIG_SCREEN_WRIST_DOES)) return;
+    does_fill();
+    rows_layout(Dp, 1 + NDOES);
+}
+static void does_step(float dt) { if (Dp) { does_fill(); fig_list_step(&Dp->L, dt); } }
+static void does_draw(const fig_xf_t *f, float a) { if (Dp) fig_list_draw(&Dp->L, f, a); }
+static void does_press(float x, float y, bool d) { if (Dp) fig_list_press(&Dp->L, x, y, d); }
+static void does_tap(float x, float y)
+{
+    const int i = Dp ? fig_list_hit(&Dp->L, x, y) : -1;
+    if (i < 1 || i > NDOES) return;
+    fig_sfx(FIG_SFX_CLICK);
+    if (i - 1 == DO_APP) { fig_nav_push(&FIG_SCREEN_WRIST_APP, FIG_ENTER_PUSH); return; }      // (chosen with its app)
+    settings_set(WRIST_KEY[wristOf], (char[2]){ (char)('0' + i - 1), 0 });
+}
+static bool does_drag(int p, int axis, float dx, float dy, float v) { return Dp && fig_list_drag(&Dp->L, p, axis, dy); }
+const fig_screen_t FIG_SCREEN_WRIST_DOES = { .name = "wrist action", .time = true, .enter = does_enter, .step = does_step,
+                                             .draw = does_draw, .press = does_press, .tap = does_tap, .drag = does_drag };
+
+static void app_avatar(const fig_xf_t *f, float a, float cx, float cy, float size, void *ctx);
+static void pick_enter(void)
+{
+    if (!fig__screen_mem(&Pp, sizeof(rows_t), &FIG_SCREEN_WRIST_APP)) return;
+    const fig_app_t *now = wrist_does(wristOf) == DO_APP ? wrist_app(wristOf) : NULL;
+    memset(Pp->kind, 0, sizeof Pp->kind);
+    Pp->head = "Open an app";
+    int n = 1;
+    for (int k = 0; k < fig_app_count() && n < MAXROWS; k++) {
+        const fig_app_t *a = fig_app_at(k);
+        if (!a->on_open) continue;                       // (a face only)
+        Pp->app[n] = a;
+        Pp->b[n++] = (fig_button_t){ .icon = -1, .draw_avatar = app_avatar, .ctx = (void *)a, .label = a->name, .kind = a == now ? FIG_BTN_TONAL : FIG_BTN_CONTAINER };
+    }
+    rows_layout(Pp, n);
+}
+static void pick_step(float dt) { if (Pp) fig_list_step(&Pp->L, dt); }
+static void pick_draw(const fig_xf_t *f, float a) { if (Pp) fig_list_draw(&Pp->L, f, a); }
+static void pick_press(float x, float y, bool d) { if (Pp) fig_list_press(&Pp->L, x, y, d); }
+static void pick_tap(float x, float y)
+{
+    const int i = Pp ? fig_list_hit(&Pp->L, x, y) : -1;
+    if (i < 1 || i >= Pp->L.n) return;
+    fig_sfx(FIG_SFX_CLICK);
+    settings_set(WRIST_APP[wristOf], Pp->app[i]->id);
+    settings_set(WRIST_KEY[wristOf], (char[2]){ '0' + DO_APP, 0 });
+    fig_nav_back();
+}
+static bool pick_drag(int p, int axis, float dx, float dy, float v) { return Pp && fig_list_drag(&Pp->L, p, axis, dy); }
+const fig_screen_t FIG_SCREEN_WRIST_APP = { .name = "wrist app", .time = true, .enter = pick_enter, .step = pick_step,
+                                            .draw = pick_draw, .press = pick_press, .tap = pick_tap, .drag = pick_drag };
 
 // ----- Display: Brightness (the M pill as a row: it drags in place) and Screen off after (radio rows) -----
 
@@ -659,7 +742,7 @@ const fig_screen_t FIG_SCREEN_LIGHTS = { .name = "lights", .enter = lights_enter
 
 static fig_list_t *abp;
 #define ab (*abp)
-static char nameLine[40], systemLine[48];
+static char nameLine[40], systemLine[72];
 static const char *const AB[][2] = {
     { "Name", "" },
     { "Device", "" },

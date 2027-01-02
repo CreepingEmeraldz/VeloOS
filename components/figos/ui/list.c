@@ -94,7 +94,10 @@ static geo_t geo(const fig_list_t *L, const sl_frame_t *fr)
     }
     geo_t g;
     g.s = s2; g.h = h0 * s2; g.w = w0 * s2; g.y = fr->y + (ht - g.h) / 2; g.x = C - g.w / 2;
-    g.r = fminf(r0, g.h / 2); g.a = fr->container_alpha;
+    g.r = fminf(r0, g.h / 2);
+    // (no fade where the panel's 5 bits a colour are all there is while it moves, gfx_trunc: a dark row faded towards the glass's edge went
+    // through violet and grey, a step at a time, and was its own colour again as the list stood still: a flicker)
+    g.a = gfx_trunc ? 1 : fr->container_alpha;
     return g;
 }
 
@@ -238,7 +241,20 @@ static void ahead(fig_list_t *L)
         for (int p = 0; p < pieces(L, i) && left; p++)
             if (g.y + p * PIECE * g.s < FIG_REF_H && g.y + (p * PIECE + piece_h(L, i, p)) * g.s > 0) while (left && ahead_piece(L, i, p)) left--;
     }
-    for (int k = 0; k < 2 && left; k++) while (left && ahead_next(L, k ? -way : way, 1)) left--;
+    for (int k = 0; k < 2 && left; k++) while (left && ahead_next(L, k ? -way : way, k ? 1 : 3)) left--;
+    if (left < 6 || !gfx_sprites_keep()) return;
+    for (int k = 0; k < 2; k++)                      // every other row, packed: the way it goes first
+        for (int i = L->sl.vis[way > 0 ? 0 : n - 1].index - (k ? way : 0); i >= 0 && i < L->n; i += k ? -way : way) {
+            if (live(L, i)) continue;
+            row_t r = row_of(L, i, false);
+            for (int p = 0; p < pieces(L, i); p++) {
+                r.top = p * PIECE;
+                int did;
+                while ((did = gfx_sprite_keep(L, piece_id(i, p, false), (int)L->w[i] + 2 * r.m, piece_h(L, i, p), row_draw, &r)) == 1) {}
+                if (did == 2) return;
+            }
+        }
+    gfx_sprites_kept();
 }
 
 /// The scroll indicator in a moving frame, where it really is in each: fig_scroll_indicator's three arcs of round ends, from a table of how far
@@ -304,6 +320,8 @@ void fig_list_draw(fig_list_t *L, const fig_xf_t *f, float a)
     // (its rows' pictures are opaque: on black, or on a blind's colour, which says so; not on an app's drawing. One list at a
     // time has them: not one under a blind)
     const bool blank = gfx_sprites_backed() || (gfx_blank() && !fig_menu_up());
+    const bool held = shape_gpu_hold;
+    shape_gpu_hold = true;                             // (still or moving, the same hand draws its rows)
     sl_layout(&L->sl);
     if (blank && a >= 1 && gfx_probing()) ahead(L);   // (before the rows: one that remembers where it was drawn ends with its place)
     const bool first = blank && !gfx_probing() && gfx_live_now() && gfx_blank();
@@ -386,7 +404,9 @@ void fig_list_draw(fig_list_t *L, const fig_xf_t *f, float a)
             if (some) { FIG_SEM(host_sem_box_pop()); continue; }
         }
         fig__in_list = true;                       // (rows scroll through the bottom band: not the pill check's)
+        const int64_t st = esp_timer_get_time();
         L->draw(L, i, &ci, a * g.a, L->w[i], L->h[i], g.s > 0 ? g.r / g.s : 0, L->pressed == i);
+        if (gfx_live_now()) gfx_live_part(GFX_PART_SHAPES, st);
         fig__in_list = false;
         FIG_SEM(host_sem_box_pop());
     }
@@ -413,6 +433,7 @@ void fig_list_draw(fig_list_t *L, const fig_xf_t *f, float a)
         if (L->footer.stacked) fig_edge_button_stacked(f, a, L->footer.h, L->footer.icon, lb, L->footer.tonal, L->pressed == FIG_LIST_FOOTER);
         else fig_edge_button(f, a, L->footer.h, L->footer.icon, lb, L->footer.tonal, L->pressed == FIG_LIST_FOOTER);
     }
+    shape_gpu_hold = held;
 }
 
 int fig_list_hit(fig_list_t *L, float x, float y)

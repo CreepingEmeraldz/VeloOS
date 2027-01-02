@@ -129,15 +129,22 @@ typedef enum {
     FIG_HEALTH_GOAL_KCAL,
     FIG_HEALTH_GOAL_ACTIVE,              // minutes of exercise
     FIG_HEALTH_GOAL_STAND,               // hours with some standing
-    FIG_HEALTH_MOVE,                     // 1: a word ten minutes before an hour with under 250 steps ends (9:00 to 21:00)
+    FIG_HEALTH_MOVE,                     // hours between two words to stand up, ten minutes before an hour with under 250 steps ends (0: off)
     FIG_HEALTH_GOAL_SLEEP,               // minutes a night
     FIG_HEALTH_BEDTIME,                  // minutes after midnight it reminds of bed (0: off)
+    FIG_HEALTH_WATER,                    // minutes between two words to drink (0: off)
+    FIG_HEALTH_REMIND_FROM,              // the hours of the day those two are said in: from (0…23) until (1…24)
+    FIG_HEALTH_REMIND_UNTIL,
     FIG_HEALTH_SETTINGS
 } fig_health_setting_t;
 /// Its value; −1: this device can't (it measures by itself whatever is asked, or keeps no records).
 int fig_health_setting(fig_health_setting_t what);
 /// FIG_OK, FIG_ERR_ARG (no such value), FIG_ERR_DENIED (health data isn't allowed), FIG_ERR_UNSUPPORTED.
 int fig_health_set(const struct fig_app *app, fig_health_setting_t what, int v);
+/// The watch still counts the night (its record of it comes once it is over), and the user's word that it is: the record is there
+/// a few seconds later. The system says it by itself once the user has walked about in the morning.
+bool fig_sleep_counting(const struct fig_app *app);
+void fig_sleep_end(const struct fig_app *app);
 /// The part of its zones a heart rate is in: 0 none (at rest), 1 easy, 2 fat burn, 3 cardio, 4 peak (50, 60, 70 and 85 % of
 /// the maximum); and where zone z begins, bpm.
 int fig_health_zone(int bpm);

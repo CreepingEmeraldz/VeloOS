@@ -133,6 +133,8 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
 static STOPPED: AtomicBool = AtomicBool::new(false);
 // millis() of figOS's thread's last sign of life (wp2_event, wp2_file_io); the UI thread's last tick
+// when there was no memory for figOS's heap (`begin`), 0: there was
+static NO_ROOM: AtomicU32 = AtomicU32::new(0);
 static BEAT: AtomicU32 = AtomicU32::new(0);
 static TICK_AT: AtomicU32 = AtomicU32::new(0);
 static ARENA: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
@@ -156,7 +158,7 @@ fn log(fmt: &core::ffi::CStr, a: u32) {
     stock!(0x101B_A195, fn(*const u8, u32))(fmt.as_ptr().cast(), a);
 }
 
-fn sleep(ms: u32) {
+pub fn sleep(ms: u32) {
     stock!(OS_SLEEP, fn(u32))(ms)
 }
 
@@ -269,9 +271,17 @@ fn start() {
     }
     STARTED.store(true, Ordering::Relaxed);
     surface::lvgl(false);
+    begin();
+}
+
+// The heap and figOS's thread. A stock popup that came up meanwhile (pairing) may hold the memory: asked for again each half a second
+// (`tick`), or the face stayed black till the view was made anew
+fn begin() {
     let Some((p, n)) = take_arena() else {
+        NO_ROOM.store(millis() | 1, Ordering::Relaxed);
         return log(c"[figos] no memory for the arena (%u bytes at most)\n", heap_offer()); // a black face
     };
+    NO_ROOM.store(0, Ordering::Relaxed);
     ARENA[0].store(p as usize, Ordering::Relaxed);
     ARENA[1].store(n as usize, Ordering::Relaxed);
     QUEUE.clear();
@@ -334,6 +344,7 @@ fn delete() {
     }
     unsafe { (HIT, TIMER) = (null_mut(), null_mut()) };
     free_arena();
+    NO_ROOM.store(0, Ordering::Relaxed);
     STARTED.store(false, Ordering::Relaxed);
 }
 
@@ -519,6 +530,10 @@ extern "C" fn input(e: *mut c_void) {
 
 extern "C" fn tick(_timer: *mut c_void) {
     start();
+    let no_room = NO_ROOM.load(Ordering::Relaxed);
+    if no_room != 0 && millis().wrapping_sub(no_room) > 500 {
+        begin();
+    }
     pause_tick();
     hang_tick();
     surface::tick();

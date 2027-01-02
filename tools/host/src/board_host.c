@@ -96,6 +96,7 @@ bool board_nand_scan(board_nand_info_t *out)
     }
     return true;
 }
+bool board_nand_tidies(void) { return getenv("FIGOS_HOST_TIDY") != NULL; }
 int board_nand_clean_legacy(uint32_t *freed_kb)
 {
     if (host_legacy_cleaned) {
@@ -125,6 +126,7 @@ bool board_mem_stats(board_mem_stats_t *out)
     out->total_kb = total;
     out->used_kb = used;
     out->free_kb = total - used;
+    if (getenv("FIGOS_HOST_FREE_KB")) { extern size_t host_heap_left(void); out->free_kb = (uint32_t)(host_heap_left() / 1024); out->used_kb = total - out->free_kb; }   // (a run with as little memory as a watch)
     out->largest_kb = out->free_kb;
     return true;
 }
@@ -133,10 +135,12 @@ bool board_mem_stats(board_mem_stats_t *out)
 // the area it was given: every frame's buffer must then be the whole picture. A pixel that changed outside the area is an
 // error too: a board that takes only the area would miss it. Its LCDC cuts each channel to the panel's bits, no dither.
 bool host_whole;
+static void shown_check(void);
 static bool host_moved;                          // the panel shows a transition: the next frame is all new
 bool board_lcd_frame(const uint8_t *f, int x0, int y0, int x1, int y1)
 {
     if (!host_whole) return false;
+    shown_check();
     int bad = 0;
     for (int y = 0; y < FIG_H; y++) {
         const uint8_t *p = f + y * FIG_W * 3;
@@ -201,6 +205,74 @@ bool board_pictures_done(void)
     return true;
 }
 bool board_pictures_room(void) { static int n; return !npics || ++n % 3 == 0; }
+// A moving list's frames one after another, its pictures put down by the display (board.h board_band_t). What the watch does with them later is
+// checked here: the bands leave nothing of the frame before on the glass, and a frame and its pictures stay as they were till the display is done with them.
+bool board_bands(void) { return host_moves; }
+bool board_live_lost(void) { return false; }
+static board_bands_t shown_to;
+static const uint8_t *shown_f;
+static uint16_t shown_px[FIG_W * FIG_H];
+uint32_t host_band_px, host_band_frames;
+static void show_bands(const uint8_t *f, const board_bands_t *s, uint16_t *panel)
+{
+    #define PX(p) (uint16_t)((p)[0] >> 3 << 11 | (p)[1] >> 2 << 5 | (p)[2] >> 3)
+    for (int i = 0; i < s->n; i++) {
+        const board_band_t *b = &s->b[i];
+        for (int y = b->y0; y < b->y1; y++) for (int x = b->x0; x < b->x1; x++) panel[y * FIG_W + x] = b->bare ? 0 : PX(f + (y * FIG_W + x) * 3);
+        for (int y = 0; b->px && y < b->h; y++) for (int x = 0; x < b->w; x++) {
+            const uint16_t c = b->px[(y * 2 + 1) * b->sh / (b->h * 2) * b->pitch + (((uint32_t)b->sw << 16) / b->w * (x * 2 + 1) / 2 >> 16)];
+            panel[(b->y + y) * FIG_W + b->x + x] = (uint16_t)((c & 0xF81F) | (c >> 6 & 31) << 6 | (c >> 10 & 1) << 5);
+        }
+    }
+    #undef PX
+}
+static int glass_diff(const uint16_t *a, const uint16_t *b)
+{
+    int bad = 0;
+    for (int y = 0; y < FIG_H; y++) for (int x = 0; x < FIG_W; x++) {
+        const int dx = 2 * x + 1 - FIG_W, dy = 2 * y + 1 - FIG_H;
+        if (dx * dx + dy * dy < (FIG_W - 2) * (FIG_W - 2) && a[y * FIG_W + x] != b[y * FIG_W + x]) bad++;
+    }
+    return bad;
+}
+static void shown_check(void)                       // the display still had the last one till now
+{
+    static uint16_t t[FIG_W * FIG_H];
+    if (!shown_to.n) return;
+    memcpy(t, shown_px, sizeof t);
+    show_bands(shown_f, &shown_to, t);
+    shown_to.n = 0;
+    const int bad = glass_diff(t, shown_px);
+    if (bad) ESP_LOGE("host", "%d px of a frame changed while the display had it", bad);
+}
+bool board_live_frame(const uint8_t *f, const board_bands_t *s)
+{
+    static uint16_t t[FIG_W * FIG_H];
+    if (!host_moves || !host_whole) return false;
+    shown_check();
+    if (!s || !s->n) { host_moved = true; board_lcd_frame(f, 0, 0, FIG_W, FIG_H); return true; }
+    int px = 0, end = 0;
+    for (int i = 0; i < s->n; i++) {
+        const board_band_t *b = &s->b[i];
+        if ((b->x0 | b->y0 | b->x1 | b->y1) & 1 || b->x0 < 0 || b->y0 < end || b->x1 > FIG_W || b->y1 > FIG_H || b->x1 <= b->x0 || b->y1 <= b->y0
+            || (b->px && (b->x < b->x0 || b->y < b->y0 || b->x + b->w > b->x1 || b->y + b->h > b->y1 || b->sh < 2 || b->sw < 2)))
+            ESP_LOGE("host", "band %d of %d is wrong: %d,%d %d,%d with a picture at %d,%d, %d x %d of %d x %d", i, s->n, b->x0, b->y0, b->x1, b->y1, b->x, b->y, b->w, b->h, b->sw, b->sh);
+        end = b->y1;
+        px += (b->x1 - b->x0) * (b->y1 - b->y0);
+    }
+    show_bands(f, s, host_panel);
+    for (int i = 0; i < FIG_W * FIG_H; i++) { const uint8_t *p = f + i * 3; t[i] = (uint16_t)(p[0] >> 3 << 11 | p[1] >> 2 << 5 | p[2] >> 3); }
+    show_bands(f, s, t);
+    const int bad = glass_diff(t, host_panel);
+    if (bad) ESP_LOGE("host", "%d px of another frame left on the glass", bad);
+    host_moved = false;
+    shown_to = *s; shown_f = f; memcpy(shown_px, host_panel, sizeof shown_px);
+    host_sent(0, 0, FIG_W, FIG_H);
+    host_panel_bands += s->n; host_panel_px += px;
+    host_band_px += (uint32_t)px; host_band_frames++;
+    return true;
+}
+void board_live_flat(void) { shown_to.n = 0; }
 // (what the watch's shell counts of the composer's frames, surface.rs: here a frame is a call; no moving list)
 uint32_t host_motion[2][4];
 bool board_motion_stats(bool clear, uint32_t out[2][4])
@@ -210,9 +282,22 @@ bool board_motion_stats(bool clear, uint32_t out[2][4])
     if (clear) memset(host_motion, 0, sizeof host_motion);
     return true;
 }
+static struct { const uint8_t *px; int x0, y0, x1, y1; } host_over;
+bool board_move_over_busy(const uint8_t *px) { return host_moved && px == host_over.px; }
+bool board_move_over(const uint8_t *px, int x0, int y0, int x1, int y1)
+{
+    if ((x0 | y0 | x1 | y1) & 1 || x0 < 0 || y0 < 0 || x0 >= x1 || y0 >= y1 || x1 > FIG_W || y1 > FIG_H) { ESP_LOGE("board", "board_move_over: %d %d %d %d", x0, y0, x1, y1); return false; }
+    host_over = (__typeof__(host_over)){ px, x0, y0, x1, y1 };
+    for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+        const uint8_t *p = px + ((y - y0) * FIG_W + x) * 3;
+        host_panel[y * FIG_W + x] = (uint16_t)(p[0] >> 3 << 11 | p[1] >> 2 << 5 | p[2] >> 3);
+    }
+    return true;
+}
 void board_move(uint8_t *top, uint8_t *under, board_move_t how, float out, float speed, const float from[3])
 {
     (void)speed;
+    shown_check();
     static int64_t last;
     const int64_t at = esp_timer_get_time();
     const uint32_t gap = (uint32_t)((at - last) / 1000);
@@ -259,8 +344,8 @@ void board_move(uint8_t *top, uint8_t *under, board_move_t how, float out, float
         if (out < 0.75f) alpha = out <= 0.25f ? 1.0f : (0.75f - out) * 2.0f;
         else { alpha = 0; dark = (1.0f - out) * 4.0f; }
     } else if (how == BOARD_MOVE_DRAWER) {
-        k = 1 - 0.42f * out;
-        if (out < 0.8f) alpha = out <= 0.15f ? 1.0f : (0.8f - out) / 0.65f;
+        cy += FIG_H * 0.55f * out; k = 1 - 0.1f * out;
+        if (out < 0.8f) alpha = out <= 0.25f ? 1.0f : (0.8f - out) / 0.55f;
         else { alpha = 0; dark = (1.0f - out) * 5.0f; }
     } else if (how == BOARD_MOVE_DOWN) {
         cy += FIG_H * out; k = 1 - 0.12f * out;

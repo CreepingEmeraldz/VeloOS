@@ -1,0 +1,27 @@
+# the store with its pictures here, flung up and down: what a frame costs when memory is as short as on the watch
+wait 5
+companion on
+companion store 30
+open shop
+wait 25
+swipe up
+wait 1.2
+swipe up
+wait 1.2
+swipe up
+wait 1.2
+swipe down
+wait 1.2
+swipe down
+wait 1.2
+swipe down
+wait 1.5
+home
+wait 3
+open shop
+wait 1.5
+shot again
+wait 1
+wait 1
+home
+wait 1

@@ -1,0 +1,79 @@
+# The pull requests 4, 5 and 6: Bluetooth's page in Settings, the native dots in recents and the welcome tour, the flashlight
+console watch phone on
+home
+wait 0.5
+swipe down
+wait 1
+tap 233 272
+wait 1
+wait 1
+tap 233 220
+wait 1
+expect screen bluetooth
+expect text Disconnect
+shot bt-on
+tap 233 300
+wait 1
+expect text Disconnected
+shot bt-dropped
+wait 4.5
+expect text No device connected
+shot bt-none
+tap 233 175
+wait 1
+expect text Turn off Bluetooth?
+shot bt-ask
+tap 305 357
+wait 1
+expect text Turns back on when the watch restarts
+shot bt-off
+swipe back
+wait 1
+expect text Off until restart
+shot settings-off
+home
+wait 0.5
+swipe down
+wait 1
+expect text Bluetooth off
+shot qs-off
+home
+wait 0.5
+home
+wait 0.5
+swipe down
+wait 1
+tap 233 272
+wait 1
+wait 1
+tap 233 220
+wait 1
+tap 233 175
+wait 1
+expect no-dialog
+expect text No device connected
+shot bt-again
+home
+open flashlight
+wait 1
+tap 233 233
+wait 0.5
+shot light
+home
+wait 0.5
+open timer
+wait 1
+home
+wait 0.5
+open alarm
+wait 1
+home
+wait 0.5
+open heart
+wait 1
+button top double
+wait 1.2
+shot recents
+swipe right
+wait 0.8
+shot recents-2

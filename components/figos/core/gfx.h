@@ -53,14 +53,20 @@ void gfx_move_next(void);
 bool gfx_moving(void);
 void gfx_move(int how, bool fresh_top, float out, float speed, const float from[3]);
 void gfx_move_end(bool landed);
+/// Two pages that slide side by side (BOARD_MOVE_SIDE), after gfx_move with the same fresh_top: what draw draws in the rows from y0 down, between the
+/// columns x0 and x1, stays where it is over both. gfx_move_mark: it, in the frame that is shown next (landed, as gfx_move_end's) or, before
+/// the first gfx_move, in the one that is there; anew: those rows are black first.
+bool gfx_move_over(bool fresh_top, float out, int x0, int x1, int y0, void (*draw)(void));
+void gfx_move_mark(bool landed, int y0, bool anew, void (*draw)(void));
 /// While a list moves on a board that takes frames one after another (board.h board_live_frame): the frame gfx_end sends
 /// next is one of those, whole and without its dither; the first after them is drawn whole (gfx_invalidate). gfx_live_end:
 /// the last one again, as any frame.
 void gfx_live_next(bool on);
 /// What those frames cost since `perf start`: pictures put (and us), the frame blackened first (and us).
+/// released: times the display had to let go of its pictures first.
 /// part: what else they draw, from gfx_live_part's t0 to its call (the clock turns once a ms on the watch: a sum, no single one).
-enum { GFX_PART_LOOKS, GFX_PART_SCREEN, GFX_PART_BARS, GFX_PART_OVER, GFX_PART_END, GFX_PART_WAIT, GFX_PARTS };   // pictures looked at again; the screen with its rows; of it the scroll indicator and the bottom button; what is over the screen; the frame handed over; the board's pictures waited for
-typedef struct { uint32_t pics, clears; uint64_t pics_us, clears_us; struct { uint32_t n; uint64_t us; } part[GFX_PARTS]; } gfx_live_cost_t;
+enum { GFX_PART_LOOKS, GFX_PART_SCREEN, GFX_PART_BARS, GFX_PART_OVER, GFX_PART_END, GFX_PART_WAIT, GFX_PART_LATE, GFX_PART_PACKED, GFX_PART_AHEAD, GFX_PART_SHAPES, GFX_PART_KEEP, GFX_PART_TOP, GFX_PART_LET, GFX_PARTS };   // pictures looked at again; the screen with its rows; of it the scroll indicator and the bottom button; what is over the screen; the frame handed over; the board's pictures waited for; pictures drawn on the way, and put by the CPU from packed ones; those of the next rows; rows drawn as shapes, no pictures; pictures packed, and made from packed ones; the top bar and the fade under it; the display made to let go of pictures
+typedef struct { uint32_t pics, clears, released; uint64_t pics_us, clears_us; struct { uint32_t n; uint64_t us; } part[GFX_PARTS]; } gfx_live_cost_t;
 void gfx_live_part(int part, int64_t t0);
 extern gfx_live_cost_t gfx_live_cost;
 bool gfx_live(void);
@@ -74,9 +80,20 @@ void gfx_live_end(void);
 bool gfx_sprite(const void *of, uint32_t id, int sw, int sh, void (*draw)(void *ctx, int x, int y), void *ctx,
                 float x, float y, float w, float h, int y0, int y1, float a);
 void gfx_sprites_drop(void);
+/// The next gfx_sprite's (one call's): its rows r0…r1 straight into out (5 bits a colour, pitch px a row), by who has them already, in place of draw,
+/// which is then asked only for how it looks (its hash). draw must put the same.
+void gfx_sprite_fill(void (*fill)(void *ctx, uint16_t *out, int pitch, int r0, int r1));
+/// In a picture's id: it is all colours (icons), not worth keeping packed.
+#define GFX_SPRITE_RICH 0x80000000u
 /// A step of a picture gfx_sprite will want soon, before it is in sight: in a moving frame that drew no late one, best before
 /// anything else of it (else what it lies on is put by, and comes back to 5 bits a colour), or in a probe (a finger rests on what may move next). Its pixels don't show. False: nothing to do, or not now.
 bool gfx_sprite_ahead(const void *of, uint32_t id, int sw, int sh, void (*draw)(void *ctx, int x, int y), void *ctx);
+/// A still screen's probe, after what is near: a step of a row anywhere in the list, kept packed (a tenth of a picture) for when it comes in
+/// sight. 1: it did some, 0: that row has all it may, 2: enough for this probe. gfx_sprites_keep: is there any use in asking;
+/// gfx_sprites_kept: every row was asked for.
+bool gfx_sprites_keep(void);
+int gfx_sprite_keep(const void *of, uint32_t id, int sw, int sh, void (*draw)(void *ctx, int x, int y), void *ctx);
+void gfx_sprites_kept(void);
 /// Before anything of a moving frame is drawn: a picture it will put, drawn now if it isn't ready (on a black frame it costs half).
 void gfx_sprite_ready(const void *of, uint32_t id, int sw, int sh, void (*draw)(void *ctx, int x, int y), void *ctx);
 /// The pictures put so far go to the board now, all at once; the frame loop goes on beside it (gfx_sprite_ahead, where
@@ -97,6 +114,7 @@ typedef struct {
     const uint16_t *src;                    // all of it, srcw × srch: its corner at (fx, fy), a pixel of it sx × sy, seen in the box above
     int srcw, srch;
     float fx, fy, sx, sy;
+    uint32_t id; int s0, sx0;               // px NULL: a packed row's (gfx.c pack_t), from its row s0 and column sx0
 } gfx_pic_t;
 extern uint32_t (*gfx_gpu_pics)(uint8_t *fb, const gfx_pic_t *q, int n);
 extern bool (*gfx_gpu_pics_end)(void);
@@ -124,17 +142,23 @@ uint32_t gfx_panel_rgb(uint32_t rgb);
 bool gfx_live_now(void);
 /// At most n of them drawn in one frame, for a caller with a quick way to draw the rest (0: as many as it needs).
 void gfx_sprites_most(int n);
+/// It moves too fast for what its pictures look like to matter: those drawn now may be drawn the quick way (gfx_sprites_hurried, in draw),
+/// and are drawn well once it is slow or still.
+void gfx_sprites_hurry(bool on);
+bool gfx_sprites_hurried(void);
 int gfx_sprites_kb(void);                // what they hold
 /// A still screen's probe that also gets the next motion's pictures ready, a step or two a round, while memory is plenty.
 /// gfx_sprites_due: something on the screen has some to make. gfx_ahead_ok: gfx_sprite_ahead may be asked in this pass.
 void gfx_sprites_rest(bool on);
+/// Both frames are the display's (a transition it shows): pictures are drawn in memory of their own, or not at all.
+void gfx_sprites_away(bool on);
+/// [y0, y1) of the frame is about to be drawn over in many small pieces: what lies there is in it first, all at once (gfx.c dir_under).
+void gfx_under(int y0, int y1);
 bool gfx_sprites_due(void);
 bool gfx_ahead_ok(void);
 /// Memory: down to what a still screen may hold; all of them, for an allocation that failed (false: none to give, or in use).
 void gfx_sprites_spare(void);
 bool gfx_sprites_give(void);
-/// Once a motion: a picture found no memory, so what isn't on the glass should go (os.c: the text's).
-bool gfx_sprites_short(void);
 /// The frame rate of a board that sets its own (os.c): twice the base now, rounds in a row that say otherwise, slowed once.
 typedef struct { bool fast, slowed; int n; } fig__pace_t;
 double fig__frame_period(int hz, double work, double send, fig__pace_t *p);

@@ -1,0 +1,35 @@
+# the app grid flung down and up, then slowly: its lines' pictures, few drawn on the way, and drawn well at the end
+wait 2
+press bottom
+wait 1.5
+expect screen apps
+drag 233 380 233 60 0.12
+wait 0.1
+shot 01-flying
+wait 1.5
+shot 02-rest
+drag 233 380 233 60 0.12
+wait 0.3
+drag 233 380 233 60 0.12
+wait 1.5
+drag 233 80 233 420 0.12
+wait 0.3
+drag 233 80 233 420 0.12
+wait 1.5
+drag 233 380 233 60 0.12
+wait 0.3
+drag 233 380 233 60 0.12
+wait 1.5
+down 233 350
+move 233 330
+wait 0.05
+move 233 300
+wait 0.1
+move 233 270
+wait 0.1
+move 233 240
+wait 0.1
+shot 03-slow
+up
+wait 1
+shot 04-end

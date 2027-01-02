@@ -1,0 +1,23 @@
+# Eight places for watch faces: the ninth is refused, an update and an app that is no face aren't.
+console app file ../../wasm-apps/analog/analog.wasm
+frames 3
+console app file ../../wasm-apps/chrono/chrono.wasm
+frames 3
+console app file ../../wasm-apps/concentric/concentric.wasm
+frames 3
+console app file ../../wasm-apps/dial/dial.wasm
+frames 3
+console app file ../../wasm-apps/regulator/regulator.wasm
+frames 3
+console app file ../../wasm-apps/sport/sport.wasm
+frames 3
+console app file ../../handoff/out/face7.wasm
+frames 3
+console app file ../../handoff/out/face8.wasm
+frames 3
+console app file ../../handoff/out/face9.wasm
+frames 3
+console app file ../../wasm-apps/analog/analog.wasm
+frames 3
+console app file ../../wasm-apps/tally/tally.wasm
+frames 3

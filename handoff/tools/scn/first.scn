@@ -1,0 +1,26 @@
+# a flick the moment a screen has come (by a transition): its pictures are there
+wait 5
+press bottom
+wait 0.85
+drag 233 300 233 180 0.15
+wait 1.5
+tap 233 233
+wait 0.5
+drag 233 380 233 120 0.15
+wait 1.5
+home
+wait 1
+press bottom
+wait 1.5
+tap 363 233
+wait 0.5
+drag 233 380 233 120 0.15
+wait 1.5
+home
+wait 1
+press bottom
+wait 1.5
+tap 103 233
+wait 0.5
+drag 233 380 233 120 0.15
+wait 1.5

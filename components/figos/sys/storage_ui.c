@@ -36,8 +36,6 @@ typedef struct {
     char pending_id[24];
     char pending_name[32];
     const fig_app_t *pending_app;
-    uint32_t sysrec_kb;
-    bool sysrec_checked;
     board_nand_info_t nand;
     bool nand_ok;
     char clean_msg[64];
@@ -147,7 +145,7 @@ static void rebuild(void)
     uint32_t ly_kb = (uint32_t)(ts.layer_bytes / 1024);
     uint32_t gl_kb = (uint32_t)(ts.glyph_arena_used / 1024);
     uint32_t tb_kb = (uint32_t)(TEXT_LAYER_BUDGET / 1024);
-    snprintf(sub, sizeof sub, "%lu/%lu KB + %lu KB glyphs", (unsigned long)ly_kb, (unsigned long)tb_kb, (unsigned long)gl_kb);
+    snprintf(sub, sizeof sub, "%lu of %lu KB \xC2\xB7 %lu KB letters", (unsigned long)ly_kb, (unsigned long)tb_kb, (unsigned long)gl_kb);
     add_row(U, K_BUTTON, "Text cache", sub, FIG_ICON_REFRESH, A_FLUSH_TEXT, NULL);
 
     if (wloaded > 0) {
@@ -172,12 +170,12 @@ static void rebuild(void)
         add_row(U, K_BUTTON, "App store (FSTORE)", "Unavailable", FIG_ICON_INFO, A_NONE, NULL);
     }
 
-    if (!U->sysrec_checked) {
+    static int16_t sysrec = -1;                     // KB, asked once: it opens the file, and its size never changes
+    if (sysrec < 0) {
         part_t p;
-        U->sysrec_checked = true;
-        U->sysrec_kb = (part_open("sysrec", &p) && p.size > 0) ? (p.size / 1024) : 0;
+        sysrec = (int16_t)(part_open("sysrec", &p) && p.size > 0 ? p.size / 1024 : 0);
     }
-    if (U->sysrec_kb > 0) snprintf(sub, sizeof sub, "%lu KB \xC2\xB7 Read-only", (unsigned long)U->sysrec_kb);
+    if (sysrec > 0) snprintf(sub, sizeof sub, "%d KB \xC2\xB7 Read-only", sysrec);
     else snprintf(sub, sizeof sub, "Read-only");
     add_row(U, K_BUTTON, "Recovery (FREC)", sub, FIG_ICON_LOCK, A_NONE, NULL);
     add_row(U, K_BUTTON, "System & OTA", "Protected (S.pkg, S.dat, NOR)", FIG_ICON_LOCK, A_NONE, NULL);
@@ -201,6 +199,8 @@ static void rebuild(void)
     int wn = fig__wasm_list(U->wasm, FIG_WASM_MAX);
     snprintf(lbl, sizeof lbl, "WASM apps (%d / %d)", wn, FIG_WASM_MAX);
     add_row(U, K_SUB, lbl, NULL, 0, A_NONE, NULL);
+    snprintf(sub, sizeof sub, "%d of %d places used", fig__wasm_faces(), FIG_FACES_MAX);
+    add_row(U, K_BUTTON, "Watch faces", sub, FIG_ICON_WATCH, A_NONE, NULL);
     if (wn == 0) {
         add_row(U, K_NOTE, "No WASM apps installed", NULL, 0, A_NONE, NULL);
     } else {
@@ -237,6 +237,27 @@ static void refresh_list(void)
     if (!U) return;
     rebuild();
     layout(U);
+}
+
+// ----- what another firmware left behind: cleared by itself, once a start -----
+
+__attribute__((weak)) bool board_nand_tidies(void) { return false; }
+void fig__storage_tidy(double now)               // every pass of the frame loop: nothing but a comparison until its time
+{
+    static bool done;
+    if (done || now < 40 || fig_nav_moving()) return;
+    done = true;
+    if (!board_nand_tidies()) return;
+    board_nand_info_t n;
+    uint32_t kb = 0, all = 0;
+    int files = 0;
+    if (!board_nand_scan(&n) || !n.legacy_count) return;
+    for (int i = 0, k; i < 4 && (k = board_nand_clean_legacy(&kb)) > 0; i++) { files += k; all += kb; }    // (32 files a time)
+    if (!files) return;
+    char t[72];
+    if (all >= 1024) snprintf(t, sizeof t, "%lu.%lu MB of another firmware's files are gone", (unsigned long)(all / 1024), (unsigned long)(all % 1024 * 10 / 1024));
+    else snprintf(t, sizeof t, "%lu KB of another firmware's files are gone", (unsigned long)all);
+    fig_notify(NULL, "More space", t, NULL, NULL);
 }
 
 // ----- Confirmed cleanup actions -----
@@ -306,7 +327,6 @@ extern const fig_screen_t FIG_SCREEN_STORAGE;
 static void storage_enter(void)
 {
     if (!fig__screen_mem(&U, sizeof *U, &FIG_SCREEN_STORAGE)) return;
-    U->sysrec_checked = false;
     refresh_list();
 }
 

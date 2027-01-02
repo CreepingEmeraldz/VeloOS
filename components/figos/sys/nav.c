@@ -219,7 +219,7 @@ void fig_nav_push(const fig_screen_t *s, fig_enter_t how)
         fig_spring_init(&T.aa, 1, (fig_spring_spec_t){ 1400, 1 }, 0.002f); fig_spring_to(&T.aa, 0.6f);
     } else {
         T.k = how == FIG_ENTER_SHEET ? T_SHEET_IN : T_RISE_IN;
-        // (out of the middle, the app drawer: slow enough to be seen growing)
+        // (the app drawer: slow enough to be seen coming up)
         fig_spring_init(&T.p, 0, s == &FIG_SCREEN_LAUNCHER && board_moves() ? OPEN_SPEC : FIG_SPRING_WEAR_EXPRESSIVE_DEFAULT_SPATIAL, 0.0005f); fig_spring_to(&T.p, 1);
     }
 }
@@ -738,6 +738,7 @@ void fig_nav_touch_cancel(void)
 }
 
 /// From a screen's press: the finger stopped content that was gliding, so its lift is no tap (Android's lists); a drag is.
+bool fig__nav_down(void) { return G.down; }      // a finger is on the glass, and the gesture still the screen's
 void fig__nav_tap_off(void) { if (G.down) G.wasEdge = true; }
 
 static void touch_drop_root(void) { touch_drop(); }
@@ -943,6 +944,7 @@ static void draw(const fig_screen_t *s, fig_xf_t f, float a)
         int skip = -1; float others = 1;
         bool top = s == fig_nav_top();
         if (!(top && fig__menu_covers_slot(&skip, &others))) skip = -1;
+        const int64_t topAt = esp_timer_get_time();
         // a list scrolled under the bar: what passes under it fades out, so its text never reads through the capsule
         const uint32_t key = band ? bar_key(bar, barPressed) : 0;
         const bool kept = band && gfx_band_kept(key);
@@ -966,6 +968,7 @@ static void draw(const fig_screen_t *s, fig_xf_t f, float a)
         FIG_SEM(host_sem_part(SEM_PART_CHROME));
         fig__top_bar_draw(&g, a, bar, top && T.k == T_NONE ? barPressed : -1, skip, others);
         if (band) { if (kept) gfx_frame_clip_off(); gfx_hash_hold(false); }
+        if (gfx_live_now()) gfx_live_part(GFX_PART_TOP, topAt);
         FIG_SEM(host_sem_part(SEM_PART_SCREEN));
     }
     fig__in_screen = false;
@@ -1160,12 +1163,12 @@ static board_move_t move_how(void)
     switch (T.k) {
     case T_PUSH: return BOARD_MOVE_PAGE;
     case T_SHEET_IN: return BOARD_MOVE_UP;
-    // (the app drawer comes out of the middle as it fades in, as One UI's, and goes back into it; with a finger too)
+    // (the app drawer's icons come up from below as they fade in, as One UI Watch's, and go back down; with a finger too)
     case T_RISE_IN: return T.b == &FIG_SCREEN_LAUNCHER ? BOARD_MOVE_DRAWER : BOARD_MOVE_DOWN;
     case T_SHEET_OUT: return gk == FIG_GRAB_BACK && T.interactive ? BOARD_MOVE_RIGHT : BOARD_MOVE_UP;
     case T_RISE_OUT: return gk == FIG_GRAB_BACK && T.interactive ? BOARD_MOVE_RIGHT : T.a == &FIG_SCREEN_LAUNCHER ? BOARD_MOVE_DRAWER : BOARD_MOVE_DOWN;
     case T_OPEN_IN: case T_OPEN_OUT: return BOARD_MOVE_GROW;
-    case T_HOME: return BOARD_MOVE_HOME;
+    case T_HOME: return T.a == &FIG_SCREEN_LAUNCHER ? BOARD_MOVE_DRAWER : BOARD_MOVE_HOME;     // (the button puts the drawer away as a finger does)
     default: return BOARD_MOVE_RIGHT;
     }
 }

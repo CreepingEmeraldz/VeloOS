@@ -26,7 +26,8 @@ static const struct { const char *key; int16_t def, lo, hi; } K[FIG_HEALTH_SETTI
     [FIG_HEALTH_STRESS_AUTO] = { "h.st", 1, 0, 1 }, [FIG_HEALTH_STRESS_HIGH] = { "h.st.hi", 0, 0, 99 },
     [FIG_HEALTH_GOAL_STEPS] = { "h.g.steps", 0, 500, 30000 }, [FIG_HEALTH_GOAL_KCAL] = { "h.g.kcal", 0, 50, 3000 },
     [FIG_HEALTH_GOAL_ACTIVE] = { "h.g.min", 0, 5, 300 }, [FIG_HEALTH_GOAL_STAND] = { "h.g.stand", 0, 1, 24 },
-    [FIG_HEALTH_MOVE] = { "h.move", 0, 0, 1 }, [FIG_HEALTH_GOAL_SLEEP] = { "h.g.sleep", 480, 180, 720 }, [FIG_HEALTH_BEDTIME] = { "h.bed", 0, 0, 1439 },
+    [FIG_HEALTH_MOVE] = { "h.move", 0, 0, 4 }, [FIG_HEALTH_GOAL_SLEEP] = { "h.g.sleep", 480, 180, 720 }, [FIG_HEALTH_BEDTIME] = { "h.bed", 0, 0, 1439 },
+    [FIG_HEALTH_WATER] = { "h.water", 0, 30, 240 }, [FIG_HEALTH_REMIND_FROM] = { "h.r.from", 9, 0, 23 }, [FIG_HEALTH_REMIND_UNTIL] = { "h.r.to", 21, 1, 24 },
 };
 static int16_t val[FIG_HEALTH_SETTINGS];         // −1: never set by the user
 static uint8_t broke;                            // a bit an automatic measurement: switching it stopped the watch once
@@ -75,7 +76,7 @@ static void goals_set(void)
 int fig_health_set(const fig_app_t *app, fig_health_setting_t w, int v)
 {
     char b[8];
-    if ((unsigned)w >= FIG_HEALTH_SETTINGS || (v && (v < K[w].lo || v > K[w].hi)) || (!v && K[w].lo)) return FIG_ERR_ARG;
+    if ((unsigned)w >= FIG_HEALTH_SETTINGS || (v && (v < K[w].lo || v > K[w].hi)) || (!v && K[w].lo && w != FIG_HEALTH_WATER)) return FIG_ERR_ARG;
     if (!fig_has(FIG_HW_HEALTH) || fig_health_setting(w) < 0) return FIG_ERR_UNSUPPORTED;
     if (fig_permission(app, FIG_PERM_HEALTH) != FIG_PERM_ALLOWED) return FIG_ERR_DENIED;
     snprintf(b, sizeof b, "%d", v);
@@ -216,7 +217,7 @@ int fig_health_past(const fig_app_t *app, fig_health_past_t out[FIG_HEALTH_PAST]
 
 static bool watching(void)
 {
-    static const uint8_t W[] = { FIG_HEALTH_HR_HIGH, FIG_HEALTH_HR_LOW, FIG_HEALTH_SPO2_LOW, FIG_HEALTH_STRESS_HIGH, FIG_HEALTH_MOVE, FIG_HEALTH_BEDTIME };
+    static const uint8_t W[] = { FIG_HEALTH_HR_HIGH, FIG_HEALTH_HR_LOW, FIG_HEALTH_SPO2_LOW, FIG_HEALTH_STRESS_HIGH, FIG_HEALTH_MOVE, FIG_HEALTH_BEDTIME, FIG_HEALTH_WATER };
     for (unsigned i = 0; i < sizeof W; i++) if (val[W[i]] > 0) return true;
     return false;
 }
@@ -260,6 +261,15 @@ static void look(void)
         snprintf(t, sizeof t, "Your goal is %s of sleep", s);
         tell("sleep", "Time for bed", t);
     }
+    const int every = val[FIG_HEALTH_WATER];
+    const int from = fig_health_setting(FIG_HEALTH_REMIND_FROM), until = fig_health_setting(FIG_HEALTH_REMIND_UNTIL), m0 = from * 60;
+    const bool day = until > from ? h >= from && h < until : h >= from || h < until;       // (over midnight too)
+    const int since = (m - m0 + 1440) % 1440;
+    if (every > 0 && day && since > 0 && since % every < 5) {
+        static int said = -1;
+        const int mark = tm.tm_yday * 1440 + since / every;
+        if (said != mark) { said = mark; tell("activity", "Time to drink", "A glass of water"); }
+    }
     fig_health_day_t d;
     const fig_app_t *a = fig__app_any("heart");
     if (!a || fig_health_today(a, &d) != FIG_OK) return;
@@ -278,11 +288,42 @@ static void look(void)
     }
     if (val[FIG_HEALTH_STRESS_HIGH] > 0 && still && d.stress_hi[h] > val[FIG_HEALTH_STRESS_HIGH] && once(3, at))
         tell("stress", "High stress", "Take a minute to breathe slowly");
-    if (val[FIG_HEALTH_MOVE] > 0 && h >= 9 && h < 21 && tm.tm_min >= 50 && d.steps_h[h] < 250 && (d.hr_hi[h] || d.steps_h[h]) && once(4, at)) {
+    if (val[FIG_HEALTH_MOVE] > 0 && day && (since / 60 + 1) % val[FIG_HEALTH_MOVE] == 0 && tm.tm_min >= 50 && d.steps_h[h] < 250 && (d.hr_hi[h] || d.steps_h[h]) && once(4, at)) {
         snprintf(t, sizeof t, "%d steps to go this hour", 250 - d.steps_h[h]);
-        tell("activity", "Time to move", t);
+        tell("activity", "Time to stand up", t);
     }
 }
+// ----- the night's end -----
+// The stock counts the night as over only when its sleep hours are (an hour's task asks), or when the watch is taken off: the record of a
+// night wasn't there till then. Said here once the user is up: a hundred steps in the last hour or two of a morning, or "I'm up" in Sleep.
+__attribute__((weak)) bool board_sleep_counting(void) { return false; }
+__attribute__((weak)) void board_sleep_end(void) {}
+extern int fig__night_played(bool end);
+static void night_end(void) { if (fig__night_played(true) < 0) board_sleep_end(); }
+bool fig_sleep_counting(const fig_app_t *app)
+{
+    if (fig_permission(app, FIG_PERM_HEALTH) != FIG_PERM_ALLOWED) return false;
+    const int played = fig__night_played(false);
+    return played < 0 ? board_sleep_counting() : played > 0;
+}
+void fig_sleep_end(const fig_app_t *app) { if (fig_sleep_counting(app)) night_end(); }
+static void up_look(double now)
+{
+    static double at;
+    if (now < at) return;
+    at = now + 30;
+    const fig_app_t *a = fig__app_any("sleep");
+    const time_t t = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    const int h = tm.tm_hour;
+    fig_health_day_t d;
+    if (!a || tm.tm_year < 120 || h < 5 || h > 12 || !fig_sleep_counting(a) || fig_health_today(a, &d) != FIG_OK) return;
+    if (d.steps_h[h] + (h > 5 ? d.steps_h[h - 1] : 0) < 100) return;     // (a few steps in the dark aren't getting up)
+    night_end();
+    at = now + 600;
+}
+
 void fig__health_frame(double now)
 {
     if (trying >= 0 && now - tried > 10) { settings_set("h.try", NULL); trying = -1; }       // it went well
@@ -295,6 +336,7 @@ void fig__health_frame(double now)
         started = true;
         pastNext = now + 60;
     }
+    up_look(now);
     if (now >= next && watching()) look();
     if (now >= pastNext) past_note();
 }

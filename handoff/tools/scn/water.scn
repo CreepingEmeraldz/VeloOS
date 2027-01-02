@@ -1,0 +1,17 @@
+console watch health 320 500 58 112 6200 8000
+open activity
+wait 1.5
+tap 233 233
+wait 1
+drag 233 380 233 60 0.3
+wait 1
+drag 233 380 233 60 0.3
+wait 1.2
+shot end
+expect text Water reminders
+expect text Stand reminders
+expect text Until
+tap 233 130
+wait 1
+expect text Every hour
+shot values

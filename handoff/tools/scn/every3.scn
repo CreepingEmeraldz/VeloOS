@@ -2,7 +2,7 @@
 wait 5
 console watch phone on
 console have calendar on
-console have whatsapp on
+console app file ../../wasm-apps/whatsapp/whatsapp.wasm
 console have memo on
 companion on
 companion store 7

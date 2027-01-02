@@ -1,0 +1,37 @@
+# the face, its tiles and the notifications slid by the display: the dots stay where they are, in a slow drag, a flick, two in a row, and back
+wait 5
+down 400 233
+move 380 233
+wait 0.05
+move 300 233
+wait 0.1
+shot 01-a-third
+move 200 233
+wait 0.1
+shot 02-half
+move 120 233
+wait 0.1
+up
+wait 0.12
+shot 03-landing
+wait 0.15
+shot 04-landed
+drag 400 233 100 233 0.1
+wait 0.05
+shot 05-again
+wait 0.3
+drag 400 233 100 233 0.1
+wait 1.5
+shot 06-rest
+drag 100 233 400 233 0.1
+wait 0.06
+shot 07-back
+wait 0.5
+wait 0.5
+drag 100 233 400 233 0.12
+wait 0.05
+shot 08-notes
+wait 1.5
+shot 09-notes-rest
+press top
+wait 1

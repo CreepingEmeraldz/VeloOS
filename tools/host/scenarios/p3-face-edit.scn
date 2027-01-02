@@ -23,6 +23,8 @@ swipe left
 wait 0.8
 swipe left
 wait 0.8
+swipe left
+wait 0.8
 expect text Tap a slot
 shot editor-slots
 tap 340 296

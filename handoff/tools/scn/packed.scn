@@ -1,0 +1,40 @@
+# a list's frames in the middle of a fling: the same with much memory and with little (packed rows put down by the CPU)
+wait 5
+home
+wait 0.5
+swipe down
+wait 1
+tap 233 272
+wait 2
+swipe up
+frames 3
+shot m1
+frames 4
+shot m2
+wait 0.4
+swipe up
+frames 3
+shot m3
+frames 3
+shot m4
+wait 0.4
+swipe down
+frames 3
+shot m5
+wait 1.5
+shot rest
+home
+wait 0.5
+open activity
+wait 1.2
+swipe up
+frames 3
+shot a1
+frames 4
+shot a2
+wait 0.4
+swipe up
+frames 3
+shot a3
+wait 1.5
+shot arest

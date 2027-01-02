@@ -85,11 +85,20 @@ typedef struct {
         fig_weather_t weather;
         fig_health_day_t day;
         fig_sleep_t sleep;
+        bool counting;                   // the night isn't over yet
     } inj;
     bool screenOff;
 } watch_t;
 static watch_t *W;                       // PSRAM (statics are internal RAM)
 
+/// The night as `watch sleep counting` plays it: still counted, and its end (the record comes). -1: nothing played.
+static void sleep_fill(fig_sleep_t *s);
+int fig__night_played(bool end)
+{
+    if (!W || !(W->inj.hw & FIG_HW_HEALTH)) return -1;
+    if (end && W->inj.counting) { W->inj.counting = false; sleep_fill(&W->inj.sleep); W->health_ok = false; W->healthAt = 0; }
+    return W->inj.counting;
+}
 uint32_t fig__watch_injected(void) { return W ? W->inj.hw : 0; }
 static bool played(uint32_t hw) { return W && (W->inj.hw & hw); }
 
@@ -361,7 +370,7 @@ void fig__watch_frame(double now)
 //   watch phone on | off                         watch media playing|paused TITLE|ARTIST | off
 //   watch weather TEMP CODE CITY | off           watch health KCAL GOAL BPM_LO BPM_HI [STEPS GOAL [MINUTES GOAL STAND GOAL]] | off
 //   watch vibrate on | off                       (fig_vibrate logged instead of buzzing)
-//   watch sleep on | off (last night's record; `watch health` brings one)
+//   watch sleep on | off | counting (last night's record; `watch health` brings one)
 //   watch measure VALUE | fail | off-wrist | off (a measurement's answer; with `watch health`)
 static void day_fill(fig_health_day_t *d, int kcal, int goal, int lo, int hi, int steps, int steps_goal, int act, int act_goal, int stand, int stand_goal)
 {
@@ -483,7 +492,8 @@ static void cmd_watch(const char *a0, const char *rest0)
         W->health_ok = false;
     } else if (!strcmp(what, "sleep")) {
         W->inj.hw |= FIG_HW_HEALTH;
-        if (off) memset(&W->inj.sleep, 0, sizeof W->inj.sleep); else sleep_fill(&W->inj.sleep);
+        W->inj.counting = !strcmp(arg, "counting");
+        if (off || W->inj.counting) memset(&W->inj.sleep, 0, sizeof W->inj.sleep); else sleep_fill(&W->inj.sleep);
         W->health_ok = false; W->healthAt = 0;
     } else if (!strcmp(what, "measure")) {
         W->inj.measure = !strcmp(arg, "off-wrist") ? -2 : !strcmp(arg, "fail") ? -1 : atoi(arg);

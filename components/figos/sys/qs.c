@@ -104,8 +104,8 @@ static void qs_draw(const fig_xf_t *f, float a)
         fig_icon(f, ic, x + 58, y + (autoB ? 34 : 44), autoB ? 36 : 44, on ? th->onPrimary : th->onSurface, a * ka);
         if (autoB) { fig_text_style_t as = fig_text_scaled(&FIG_TYPE_BODY_SMALL, 0.8f); fig_text_mid(&as, "Auto", f, x + 58, y + 67, th->onSurfaceVariant, a); }
     }
-    extern int board_bt(int set);
-    const char *line = board_bt(-1) == 0 ? "Bluetooth off" : board_phone_link() ? "Phone connected" : "Phone not connected";
+    extern int fig__bt(int set);
+    const char *line = fig__bt(-1) == 0 ? "Bluetooth off" : fig_phone_linked() ? "Phone connected" : "Phone not connected";
     fig_text_style_t lst = fig_text_scaled(&FIG_TYPE_BODY_SMALL, 0.8f);
     fig_layer(fig_text_layer(&lst, line, 300, 1, FIG_TEXT_CENTER), f, 83, 322, th->onSurfaceVariant, a);
 }

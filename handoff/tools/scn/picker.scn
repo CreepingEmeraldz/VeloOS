@@ -1,0 +1,56 @@
+# the face picker with six installed faces, paged by the crown while their pictures are made, and one chosen
+console app file ../../wasm-apps/analog/analog.wasm
+frames 3
+console app file ../../wasm-apps/chrono/chrono.wasm
+frames 3
+console app file ../../wasm-apps/concentric/concentric.wasm
+frames 3
+console app file ../../wasm-apps/dial/dial.wasm
+frames 3
+console app file ../../wasm-apps/regulator/regulator.wasm
+frames 3
+console app file ../../wasm-apps/sport/sport.wasm
+frames 3
+wait 1
+face picker
+wait 3
+shot 01-open
+knob +1 0.05
+wait 0.15
+knob +1 0.05
+wait 0.15
+knob +1 0.05
+wait 0.15
+knob +1 0.05
+wait 0.15
+shot 02-turning
+knob +3 0.3
+wait 2
+shot 03-there
+tap 233 200
+wait 0.1
+shot 04-chosen
+wait 1
+shot 05-face
+face picker
+wait 1.5
+shot 06-again
+home
+wait 0.5
+# once more: none is made again, they come from flash
+wait 2
+face picker
+wait 1
+knob +5 0.4
+wait 1
+shot 07-once-more
+knob -5 0.3
+wait 1
+shot 08-back
+# an update of one: its old picture is none of its
+home
+wait 1
+console app file ../../wasm-apps/dial/dial.wasm
+frames 3
+console app file ../../wasm-apps/tally/tally.wasm
+wait 1

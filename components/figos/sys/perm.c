@@ -45,6 +45,10 @@ static const struct { const char *what, *ask, *text, *label, *allowed; int icon;
                           FIG_ICON_WATCH },
     [FIG_PERM_LOCATION] = { "location", "Allow %s to use your location?", "From the GPS, while it's open.", "Location",
                             "Allowed while you use it", FIG_ICON_LOCATION },
+    [FIG_PERM_MESSAGES] = { "messages", "Allow %s to read your messages?", "Only those your phone was notified of.",
+                            "Messages", "Allowed while you use it", FIG_ICON_GROUPS },
+    [FIG_PERM_INPUT] = { "a computer's mouse", "Allow %s to control a computer?", "Only one you paired with your phone.",
+                         "Computer's mouse", "Allowed while you use it", FIG_ICON_LAPTOP },
 };
 void fig__perm_kind(fig_perm_kind_t kind, const char **label, const char **allowed, int *icon)
 {
@@ -55,7 +59,7 @@ static void key_of(const fig_app_t *app, fig_perm_kind_t kind, char k[16])
 {
     uint32_t h = 2166136261u;                                   // FNV-1a of the app id
     for (const char *c = app->id; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
-    snprintf(k, 16, "pm%08x%c", (unsigned)h, "mhl"[kind]);
+    snprintf(k, 16, "pm%08x%c", (unsigned)h, "mhlsi"[kind]);
 }
 
 static fig_perm_t kept(const fig_app_t *app, fig_perm_kind_t kind)       // the user's answer; ASK: none

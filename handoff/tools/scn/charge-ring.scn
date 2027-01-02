@@ -1,0 +1,18 @@
+# The charger over a face whose ring turns by itself (Concentric): the charging screen alone, whole
+set charge.look 1
+console app file ../../wasm-apps/concentric/concentric.wasm
+wait 1
+face app concentric
+wait 3
+battery 80
+wait 2
+shot face
+battery 80 charging
+film in 24 5
+wait 3
+shot there
+wait 4
+shot later
+battery 80
+wait 2
+shot back

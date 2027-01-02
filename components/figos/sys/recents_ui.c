@@ -379,9 +379,34 @@ static float place(float d, float *r)
     *r = R0 + (R1 - R0) * n;
     return FIG_REF_C + d * STEP;
 }
-/// A picture as it stands in the middle, once a motion (gfx.h gfx_sprite): the row's own moves only scale it.
-#define PICD (2 * (int)(R0 - 3))
-static void picture_draw(void *ctx, int x, int y) { picture(ctx, x + PICD / 2.0f, y + PICD / 2.0f, PICD / 2.0f, 1); }
+/// What is round a picture: its ring, and its app's icon at the top.
+#ifdef FIG_FRAME_HZ
+#define ROUND(r, n, full, side) ((full) * (r) / R0)      // (in proportion: a card that moves is one picture, scaled, and mustn't change as it stops)
+#else
+#define ROUND(r, n, full, side) ((full) + ((side) - (full)) * (n))
+#endif
+static void round_it(const fig_xf_t *f, float a, int i, float x, float y, float r, float n)
+{
+    const fig_theme_t *th = fig_theme();
+    const float w = ROUND(r, n, 3.0f, 3.0f), ir = ROUND(r, n, 22.0f, 14.0f), up = ROUND(r, n, 2.0f, 2.0f);
+    fig_gfx_arc(FIG_X(f, x), FIG_Y(f, y), (r - w / 2) * f->k, w * f->k, 0, 2 * FIG_PI, ROUND(r, n, 0.0f, 1.0f) > 0 ? fig_color_mix(th->outline, th->surfaceContainerHigh, n) : th->outline, a);
+    fig_circle(f, x, y - r + up, ir + ROUND(r, n, 5.0f, 3.0f), th->surfaceContainerHigh, a);
+    fig_app_icon(f, a, ring[i], x, y - r + up, 2 * ir);
+}
+/// A card as it stands in the middle, drawn once a motion (gfx.h gfx_sprite): the row's own moves only scale it.
+#define CARD_W (2 * (int)R0 + 2)
+#define CARD_T ((int)R0 + 27)           // its rows over the middle
+#define CARD_H (CARD_T + (int)R0 + 1)
+static void card_draw(void *ctx, int x, int y)
+{
+    const fig_xf_t f = { 1, 0, 0 };
+    const int i = *(const int *)ctx;
+    const float cx = x + CARD_W / 2.0f, cy = (float)(y + CARD_T);
+    if (look[i]) picture(look[i], cx, cy, R0 - 3, 1);
+    else { fig_circle(&f, cx, cy, R0 - 3, fig_theme()->surfaceContainerLow, 1); fig_app_icon(&f, 1, ring[i], cx, cy, R0 * 0.9f); }
+    round_it(&f, 1, i, cx, cy, R0, 0);
+}
+static uint32_t card_id(int i) { return GFX_SPRITE_RICH | ((((uint32_t)(uintptr_t)ring[i] >> 3) * 31 + (look[i] ? look[i]->version : 0)) & 0x7FFFFFFF); }
 static void one(const fig_xf_t *f, float a, int i)
 {
     const fig_theme_t *th = fig_theme();
@@ -396,15 +421,16 @@ static void one(const fig_xf_t *f, float a, int i)
     }
     if (a <= 0.004f) return;
     const float X = FIG_X(f, x), Y = FIG_Y(f, y), k = f->k;
-    const float pr = (r - 3) * k;
+    if (gfx_live_now()) {
+        pack_raw(i);
+        const float s = r / R0 * k;
+        if (gfx_sprite(&R, card_id(i), CARD_W, CARD_H, card_draw, &i, X - CARD_W / 2.0f * s, Y - CARD_T * s, CARD_W * s, CARD_H * s, 0, FIG_H, a)) return;
+    }
+    const float pr = (r - ROUND(r, n, 3.0f, 3.0f)) * k;
     if (!R->noRaw && picture_hw(i, X, Y, pr, a)) { }
-    else if (pack_raw(i) && R->up.value == 0 && gfx_sprite(&R, look[i]->version, PICD, PICD, picture_draw, look[i], X - pr, Y - pr, 2 * pr, 2 * pr, 0, FIG_H, a)) { }
-    else if (look[i]) picture(look[i], X, Y, pr, a);
+    else if (pack_raw(i)) picture(look[i], X, Y, pr, a);
     else { fig_circle(f, x, y, r - 3, th->surfaceContainerLow, a); fig_app_icon(f, a, ring[i], x, y, r * 0.9f); }
-    fig_gfx_arc(X, Y, (r - 1.5f) * k, 3 * k, 0, 2 * FIG_PI, fig_color_mix(th->outline, th->surfaceContainerHigh, n), a);
-    const float ir = 22 - 8 * n;
-    fig_circle(f, x, y - r + 2, ir + 5 - 2 * n, th->surfaceContainerHigh, a);
-    fig_app_icon(f, a, ring[i], x, y - r + 2, 2 * ir);
+    round_it(f, a, i, x, y, r, n);
 }
 static void open_one(int i)
 {
@@ -479,9 +505,11 @@ static void draw(const fig_xf_t *f, float a)
     // which of them, at the top (the bottom is "Close all"'s)
     fig_page_indicator_top(f, a, ringN, fminf(fmaxf(R->pos.value, 0), (float)(ringN - 1)));
     // the farther ones first: the middle one stands over them
+    gfx_sprites_most(2);
     int mid = (int)(R->pos.value + 0.5f);
     for (int i = 0; i < ringN; i++) if (i != mid) one(f, a, i);
     if (mid >= 0 && mid < ringN) one(f, a, mid);
+    gfx_sprites_most(0);
     // its name, gone halfway to the next one's; or what closing the last one gave back
     const float away = fabsf(R->pos.value - mid), na = a * lim(1 - away * 2.4f) * (1 - lim(R->up.value / 60));
     const char *t = R->said[0] && fig_now() < R->saidUntil ? R->said : mid >= 0 && mid < ringN ? ring[mid]->name : "";

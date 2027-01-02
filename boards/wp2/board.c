@@ -418,9 +418,8 @@ static bool wp2_nand_is_protected(const char *name)
     return false;
 }
 
-bool board_nand_scan(board_nand_info_t *out)
+static bool nand_read(board_nand_info_t *out)
 {
-    if (!out) return false;
     memset(out, 0, sizeof *out);
 
     uint32_t mp = 0;
@@ -464,8 +463,23 @@ bool board_nand_scan(board_nand_info_t *out)
     return true;
 }
 
+/// The last answer, for half an hour: reading the file system takes a tenth of a second and more, which the pages that show it
+/// stood still for as they opened. (VeloOS's own files there never change their size.)
+static int64_t nandAt;
+bool board_nand_scan(board_nand_info_t *out)
+{
+    static board_nand_info_t last;
+    static bool ok;
+    if (!out) return false;
+    const int64_t now = esp_timer_get_time();
+    if (!nandAt || now - nandAt > 30 * 60 * 1000000ll) { ok = nand_read(&last); nandAt = now; }
+    *out = last;
+    return ok;
+}
+bool board_nand_tidies(void) { return true; }            // (sys/storage_ui.c: by itself, once a start)
 int board_nand_clean_legacy(uint32_t *freed_kb)
 {
+    nandAt = 0;
     if (freed_kb) *freed_kb = 0;
     typedef struct { char name[64]; uint32_t size; } leg_t;
     leg_t *list = heap_caps_calloc(WP2_LEGACY_MAX, sizeof *list, MALLOC_CAP_SPIRAM);
@@ -564,6 +578,7 @@ static bool link_poll(void)
             link_until = wp2_millis() + LINK_AWAKE_MS;
             continue;
         }
+        if (n >= 3 && line[0] == 'W' && line[1] == '1') { fig__wasm_phone(line, n); link_until = wp2_millis() + LINK_AWAKE_MS; continue; }      // an app's own, from its maker's on the phone
         char *cmd = strtok(line, " "), *a = strtok(NULL, " "), *b = strtok(NULL, "");
         int i = 0;
         for (; cmd && i < ncmds; i++) if (!strcmp(cmd, cmds[i].name)) { cmds[i].fn(a, b); break; }
@@ -910,7 +925,7 @@ static bool de_img565(uint8_t *dst, int dw, int dh, const uint16_t *src, int spi
     const bool fresh = i < 0 || end > seen[i].rows;
     const uint32_t t = wp2_millis();
     const int32_t e = img565(dst, dw, dh, src, spitch_px, sw, sh, img565_fmt, alpha > 255 ? 255 : alpha, over_bg, fresh);
-    if (e) { img565_refused++; if (e == -1 || e == -5) { img565_state = -1; img565_said = e; } return false; }
+    if (e) { img565_refused++; if (e == -5) img565_said = e; return false; }   // (-1, -5: till the engine is through, de.rs)
     if (fresh && !off && sw == spitch_px) {
         int at = i;
         for (int j = 0; at < 0 && j < 8; j++) if (seen[j].base == base) at = j;
@@ -1160,7 +1175,7 @@ bool board_diag(char *out, int n)
     extern uint32_t wp2_frames_lost(void);
     int under, top;
     gfx_pics_sizes(&under, &top);
-    if (k < n) k += snprintf(out + k, n - k, "DE:%s c%lu i%ld/%lu t%ld/%lu b%lu, %d+%d px. ", de_ready() ? "on" : "off",
+    if (k < n) k += snprintf(out + k, n - k, "DE:%s late %lu, c%lu i%ld/%lu t%ld/%lu b%lu, %d+%d px. ", de_ready() ? "on" : "off", (unsigned long)wp2_de_timeouts(),
                              (unsigned long)de_calls, (long)img565_state, (unsigned long)img565_calls, (long)to565_state, (unsigned long)to565_calls, (unsigned long)blend_calls, under, top);
     extern uint32_t gfx_sprites_made, gfx_sprites_missed;
     uint32_t mv[3];
@@ -1195,12 +1210,12 @@ void board_hw_parts(board_hw_parts_t *out)
     out->de_state = de_ready() ? "on" : "off";
     out->de_formats = "RGB888+BGR565+A8";
     // (no spaces: the phone takes it as one word. ms a frame with the GPU, with the Display Engine; who has the rows; since boot: rows drawn
-    // in a moving frame, rows with no memory for a picture)
-    static char gpu[56];
-    extern uint32_t gfx_sprites_late, gfx_sprites_missed;
+    // in a moving frame, rows with no memory for a picture, rows that were kept packed)
+    static char gpu[72];
+    extern uint32_t gfx_sprites_late, gfx_sprites_missed, gfx_sprites_unpacked;
     const float g = gfx_race.n[1] ? gfx_race.us[1] / gfx_race.n[1] / 1000 : 0, e = gfx_race.n[0] ? gfx_race.us[0] / gfx_race.n[0] / 1000 : 0;
-    snprintf(gpu, sizeof gpu, "VG-Lite(%s,%.1f/%.1fms,%lulate,%lunomem)", !shape_gpu ? "off" : !gfx_gpu_pics ? "norows" : !gfx_race.done ? "trying" : gfx_race.gpu ? "rows" : "DErows",
-             (double)g, (double)e, (unsigned long)gfx_sprites_late, (unsigned long)gfx_sprites_missed);
+    snprintf(gpu, sizeof gpu, "VG-Lite(%s,%.1f/%.1fms,%lulate,%lunomem,%lupacked)", !shape_gpu ? "off" : !gfx_gpu_pics ? "shapes" : !gfx_race.done ? "trying" : gfx_race.gpu ? "rows" : "DErows",
+             (double)g, (double)e, (unsigned long)gfx_sprites_late, (unsigned long)gfx_sprites_missed, (unsigned long)gfx_sprites_unpacked);
     out->gpu = gpu;
     int p = board_te_period_us();
     out->te_ms = p ? (p + 500) / 1000 : 17;
@@ -1343,8 +1358,11 @@ static void phone_time(const uint8_t *m)
 
 static void audio_pump(void);
 static uint32_t rtw_pauses, rtw_resumes, rtw_resumed_at;   // console rtw
-static uint32_t bright_restore_at;
-static int last_bright = -1;
+// The panel starts with the value its driver had last (0x51 in panel_init, 0x100F873E): figOS's 40 % from before it slept, after a raise
+// of the wrist. What figOS asks for while the panel is still starting is lost, so it is asked for again for a while after each wake.
+static uint32_t bright_restore_at, bright_step;
+static int last_bright = -1, want_pct = -1;
+static void bright_wake(void) { last_bright = -1; bright_step = 120; bright_restore_at = (wp2_millis() + bright_step) | 1; }
 // The glass still for SETTLE_MS after a big change: that picture once more, whole, with the engine and the panel at rest.
 // One frame, so one that went wrong on its way (nobody can ask the panel) stays half a second, not till the next touch
 #define SETTLE_MS 500
@@ -1376,10 +1394,10 @@ void wp2_input_poll(uint32_t timeout_ms)
     for (;;) {
         if (vib_until && (int32_t)(wp2_millis() - vib_until) >= 0) { vib_until = 0; wp2_vibrate(0); }
         if (bright_restore_at && !in.paused && !wp2_ambient() && (int32_t)(wp2_millis() - bright_restore_at) >= 0) {
-            bright_restore_at = 0;
-            extern bool fig__screen_dimmed(void);
-            extern int fig_brightness(void);
-            if (!fig__screen_dimmed() && board_autobright_get() <= 0) board_brightness(fig_brightness() * 100 / 8);
+            bright_step *= 2;                                                    // 120, 360, 840 and 1800 ms after it
+            bright_restore_at = bright_step <= 960 ? (wp2_millis() + bright_step) | 1 : 0;
+            last_bright = -1;
+            if (want_pct >= 0) board_brightness(want_pct);
         }
         audio_pump();
         drag_step();
@@ -1453,8 +1471,7 @@ void wp2_input_poll(uint32_t timeout_ms)
         // (unlocked, the stock asleep without the AOD: the screen-off timer counts from now, not from before it slept)
         case WP2_RESUME: { extern void fig__wake_glance(void); extern void fig__screen_timer_reset(double);
                            fig__wake_glance(); fig__screen_timer_reset(fig_now()); }
-                           last_bright = -1;
-                           bright_restore_at = (wp2_millis() + 180) | 1;
+                           bright_wake();
                            rtw_resumes++; rtw_resumed_at = wp2_millis(); in.paused = false; gfx_invalidate(); { extern void fig__wake_now(void); fig__wake_now(); } break;
         }
     }
@@ -1541,6 +1558,12 @@ static void mem_cmd(const char *a, const char *rest)
     struct mallinfo mi = mallinfo();
     printf("@MEM heap %lu KB: in use %lu KB, free inside %lu KB; never claimed %lu KB\n", (unsigned long)mi.arena / 1024,
            (unsigned long)mi.uordblks / 1024, (unsigned long)mi.fordblks / 1024, (unsigned long)wp2_heap_free() / 1024);
+}
+// the stock's heap over its floor (STOCK_MIN_FREE, and the services' 48 KB): where a block of RES_MIN or more goes when the arena has none (rtos.c)
+uint32_t board_mem_beside_kb(void)
+{
+    const uint32_t kb = rd32((const uint8_t *)0x3804382C) / 1024;
+    return kb > 1024 + 48 + 32 ? kb - (1024 + 48 + 32) : 0;
 }
 bool board_mem_stats(board_mem_stats_t *out)
 {
@@ -1829,6 +1852,7 @@ void board_brightness_boost(bool on)
 void board_brightness(int pct)
 {
     if (board_autobright_get() == 1 && !boost) return;
+    want_pct = pct;
     int panel = (int)bright_panel(pct);
     if (panel == last_bright) return;
     last_bright = panel;
@@ -1882,15 +1906,15 @@ bool board_ambient(void)
     bool a = wp2_ambient();
     static bool was;
     if (a != was) {
-        last_bright = -1;
         if (a) {
+            last_bright = -1;
             bright_restore_at = 0;
             gfx_invalidate();
         } else {
             extern void fig__wake_glance(void);
             fig__wake_glance();
             gfx_invalidate();
-            bright_restore_at = (wp2_millis() + 180) | 1;
+            bright_wake();
         }
         was = a;
     }
@@ -2174,6 +2198,11 @@ void board_health_goals(const int goal[4])
     if (goal[3] > 0) *(volatile uint8_t *)&g[6] = (uint8_t)goal[3];
 }
 int board_health_age(void) { uint32_t a = *(volatile uint32_t *)(USER_BLOCK + 0x104); return a < 120 ? (int)a : 0; }
+// The night: u8 0x38002929 1 while the stock's sleep algorithm has the user asleep (6: not), 0x38048D07 it runs at all; algo_sleep_forced_exit
+// 0x100CA910 ends it and has the night stored (as the watch taken off does, 0x101B9B26): by a message to the algorithms' thread, as
+// starting the heart rate does, so from any thread. It looks at both itself, and does nothing twice in 5 s
+bool board_sleep_counting(void) { return peek8(0x38048D07) == 1 && peek8(0x38002929) == 1; }
+void board_sleep_end(void) { ((void (*)(void))0x100CA911)(); }
 static uint8_t lo_of(uint8_t a, uint8_t b) { return !a ? b : !b ? a : a < b ? a : b; }
 bool board_health(fig_health_day_t *day, fig_sleep_t *sleep)
 {
@@ -2364,14 +2393,29 @@ void board_move(uint8_t *top, uint8_t *under, board_move_t how, float out, float
     hold_clock();
     wp2_move(top, under, how, (int32_t)(out * 65536), (int32_t)(speed * 65536), (int32_t[3]){ (int32_t)from[0], (int32_t)from[1], (int32_t)from[2] });
 }
+bool board_move_over(const uint8_t *px, int x0, int y0, int x1, int y1) { return wp2_move_over(px, (uint32_t)x0, (uint32_t)y0, (uint32_t)x1, (uint32_t)y1); }
+bool board_move_over_busy(const uint8_t *px) { return wp2_move_over_busy(px); }
 // frames one after another (the same hooks). The waits end by themselves when a popup takes the glass; 300 ms: the panel off
-bool board_live_frame(const uint8_t *f)
+bool board_bands(void)
+{
+    if (!de_ready()) return false;
+    if (!img565_state) img565_try();                   // (what the engine calls RGB565)
+    return img565_state > 0;
+}
+uint32_t board_hw_timeouts(void) { return wp2_de_timeouts(); }
+bool board_live_lost(void) { return wp2_live_lost(); }
+void board_live_flat(void)
+{
+    const uint32_t t = wp2_millis();
+    for (bool first = true; !wp2_live_flat(first) && wp2_millis() - t < 100; first = false) vTaskDelay(1);
+}
+bool board_live_frame(const uint8_t *f, const board_bands_t *s)
 {
     extern uint32_t wp2_frames;
     uint32_t t = wp2_millis();
     hold_clock();
     while (wp2_live_due() && wp2_millis() - t < 300) vTaskDelay(1);
-    if (!wp2_live_frame(f)) return false;
+    if (!wp2_live_frame(f, s ? s->b : NULL, s ? (uint32_t)s->n : 0, img565_fmt)) return false;
     wp2_frames++;
     while (wp2_live_read() && wp2_millis() - t < 300) vTaskDelay(1);
     return true;

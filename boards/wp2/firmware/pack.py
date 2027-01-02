@@ -44,6 +44,11 @@ BATTERY_POPUPS = (0x1005E2CE, 0x1005E2EC)
 # the charging popup (msgbox 262): opened when the launcher comes up on the charger, at every wake on it, and when it
 # goes on; figOS draws its own (components/figos/sys/charge.c)
 CHARGE_POPUPS = (0x1005DEF8, 0x1005E1FC, 0x1005E310)
+# the stock's own reminders to drink (msgbox 0x101) and to stand up (0x102), which only Nothing X could turn off: figOS has its
+# own (components/figos/sys/health_set.c). The last is a tail call, after its `pop.w {r3, lr}`: `bx lr` in its place
+REMINDER_POPUPS, REMINDER_TAIL = (0x100E6C9A, 0x100E67BA, 0x100E31B0), 0x101DAA22
+# the crown on the face opens the stock's app list: through the stub's app_list(), which doesn't while figOS is there
+APP_LIST_CALL, STOCK_APP_LIST = 0x1005DC50, 0x1005E834
 # figOS's transitions (stub/src/fx.rs): the view manager's one post to the composer, and the display engine driver's
 # compose, a word of its API
 POST_CALL, STOCK_POST = 0x1018D0BE, 0x1010184C
@@ -81,13 +86,14 @@ def main() -> None:
                          res_e_version=firmware.res_e_version(res_e))
     app = bytearray(app)
     firmware.put(app, PAIRED_CLOSE_CLOCK, firmware.thumb_bl(PAIRED_CLOSE_CLOCK, CLOCK_ENTER), firmware.NOP_W)
-    for at in GOAL_POPUPS + BATTERY_POPUPS + CHARGE_POPUPS:
+    for at in GOAL_POPUPS + BATTERY_POPUPS + CHARGE_POPUPS + REMINDER_POPUPS:
         firmware.put(app, at, firmware.thumb_bl(at, MSGBOX_POPUP), firmware.NOP_W)
-    hooks = struct.unpack_from("<3I", stub, firmware.STUB_HEADER_V11.size)
+    firmware.put(app, REMINDER_TAIL, firmware.thumb_b_w(REMINDER_TAIL, MSGBOX_POPUP), bytes.fromhex("704700bf"))
+    hooks = struct.unpack_from("<4I", stub, firmware.STUB_HEADER_V11.size)
     if any(not h & 1 or not 0 <= h - firmware.APP_VBASE - firmware.STUB_OFFSET < len(stub) for h in hooks):
-        raise ValueError("bad figOS stub header: message, post, de")
-    message, post, de = hooks
-    for at, old, new in ((MESSAGE_CALL, MESSAGE_STORE, message), (POST_CALL, STOCK_POST, post)):
+        raise ValueError("bad figOS stub header: message, post, de, app_list")
+    message, post, de, app_list = hooks
+    for at, old, new in ((MESSAGE_CALL, MESSAGE_STORE, message), (POST_CALL, STOCK_POST, post), (APP_LIST_CALL, STOCK_APP_LIST, app_list)):
         firmware.put(app, at, firmware.thumb_bl(at, old), firmware.thumb_bl(at, new & ~1))
     firmware.put(app, DE_COMPOSE, struct.pack("<I", STOCK_DE_COMPOSE), struct.pack("<I", de))
     for at, old, new in NO_TITLE:

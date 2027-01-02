@@ -149,6 +149,12 @@ typedef enum { CP_PIC_CAMERA = 1, CP_PIC_COVER, CP_PIC_QUEUE, CP_PIC_FOUND, CP_P
 const uint16_t *cp_pic(cp_pic_kind_t kind, int id, int *w, int *h, uint32_t *version);
 /// All of a kind given back (its screen went), or what they show changed: asked for anew.
 void cp_pic_drop(cp_pic_kind_t kind);
+/// cp_pic_here: it came, or won't. cp_pic_want: asked for before it is drawn, when nothing else of its kind is on its way (true: it was).
+bool cp_pic_here(cp_pic_kind_t kind, int id);
+bool cp_pic_want(cp_pic_kind_t kind, int id);
+/// A picture as it came, to be kept by who shows it (NULL: not here), and one given back from there: then the phone isn't asked.
+const uint8_t *cp_pic_jpeg(cp_pic_kind_t kind, int id, int *n);
+bool cp_pic_put(cp_pic_kind_t kind, int id, const void *jpeg, int n);
 /// The same but for the last few asked for: a long list's pictures.
 void cp_pic_trim(cp_pic_kind_t kind, int keep);
 /// Some of a picture is here, not all: nothing to draw yet, and more is on its way.
@@ -192,6 +198,13 @@ uint32_t cp_weather_version(void);
 int cp_weather_ask(void);
 /// The last asking: CP_WORKING, CP_DONE, or why it failed (CP_ERR_PLACE: the phone doesn't know where it is).
 cp_state_t cp_weather_state(cp_err_t *err);
+
+/// The phone as a computer's Bluetooth mouse (R1X): what it says of it, and what the finger does.
+typedef enum { CP_MOUSE_ASKS, CP_MOUSE_CANT, CP_MOUSE_OFF, CP_MOUSE_WAITS, CP_MOUSE_GOING, CP_MOUSE_ON } cp_mouse_state_t;
+typedef struct { cp_mouse_state_t state; char name[40]; } cp_mouse_t;      // name: the computer's
+int cp_mouse_open(bool on);
+int cp_mouse_move(int dx, int dy, int buttons, int wheel);     // −127…127; FIG_ERR_BUSY: again with the next
+void cp_mouse(cp_mouse_t *o);
 
 // ----- the phone's camera, seen and pressed from here (R1C) -----
 typedef enum {

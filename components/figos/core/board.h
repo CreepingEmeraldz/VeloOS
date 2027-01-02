@@ -41,6 +41,7 @@ typedef struct {
     uint32_t largest_kb;   // largest free block or unclaimed tail (KB)
 } board_mem_stats_t;
 bool board_mem_stats(board_mem_stats_t *out);
+uint32_t board_mem_beside_kb(void);      // what a big block may still come from beside that heap (weak: 0)
 typedef struct {
     uint32_t total_kb;      // /NAND: total capacity (KB), 0 if unavailable
     uint32_t free_kb;       // /NAND: free space (KB)
@@ -84,15 +85,32 @@ bool board_lcd_frame(const uint8_t *f, int x0, int y0, int x1, int y1);
 /// covered. RIGHT: back, off to the right and smaller; UP: a sheet, over the edge; DOWN: the launcher, down; GROW: into (or
 /// out of) the circle `from`, x, y, radius: an app and its icon; HOME: smaller and gone where it stands; PAGE: a page's way
 /// in, from the right; BLIND: a top bar's blind, a sheet only as deep as its edge (`from`[0], a row); SIDE: two pages side by side, top the right one,
-/// neither dimmed (the face, its tiles and the notifications); DRAWER: out of the middle, growing as it fades in (the app drawer). out: how far top is gone, 0…1; speed: its change a second, for the refreshes before the next call.
+/// neither dimmed (the face, its tiles and the notifications); DRAWER: up from below as it fades in (the app drawer). out: how far top is gone, 0…1; speed: its change a second, for the refreshes before the next call.
 /// Called each pass of the frame loop; the frame given to board_lcd_frame next ends it. Weak default: board_moves false.
 typedef enum { BOARD_MOVE_RIGHT, BOARD_MOVE_UP, BOARD_MOVE_DOWN, BOARD_MOVE_GROW, BOARD_MOVE_HOME, BOARD_MOVE_PAGE = 6, BOARD_MOVE_BLIND, BOARD_MOVE_SIDE, BOARD_MOVE_DRAWER } board_move_t;
 bool board_moves(void);
 void board_move(uint8_t *top, uint8_t *under, board_move_t how, float out, float speed, const float from[3]);
+/// SIDE, after a board_move: px (RGB888, FIG_W a row, its first row y0) stays at [x0, x1) × [y0, y1), even numbers, over both pages till the next
+/// one, or the motion's end. False: it can't now, what was there stays. Busy: the display may read px. Weak defaults: false.
+bool board_move_over(const uint8_t *px, int x0, int y0, int x1, int y1);
+bool board_move_over_busy(const uint8_t *px);
 /// Such a board also takes whole frames one after another without waiting for the display to be done with the last (a
 /// list that moves): returns once the frame before f may be written again; f stays with the display until the next one.
 /// Weak default: false, it doesn't.
-bool board_live_frame(const uint8_t *f);
+/// bands: what of it is shown where, when the display puts pictures down by itself (board_bands): each rectangle [x0, x1) × [y0, y1), even
+/// numbers, top to bottom, of the frame, or of black (bare), and the RGB565 picture px (NULL: none; pitch px a row) stretched from sw × sh over
+/// w × h at (x, y) on it. What no band covers stays as the panel has it. n 0: all of the frame. The pictures stay with the display as f does;
+/// board_live_flat: it is done with them (f has them in its own pixels by now, and is shown from there).
+#define BOARD_BANDS 7
+typedef struct { int16_t x0, y0, x1, y1, x, y, w, h, sw, sh; bool bare; int pitch; const uint16_t *px; } board_band_t;
+typedef struct { int n; board_band_t b[BOARD_BANDS]; } board_bands_t;
+bool board_live_frame(const uint8_t *f, const board_bands_t *bands);
+bool board_bands(void);
+void board_live_flat(void);
+/// Since boot: how often the drawing engine didn't finish in its time (it is left alone till it is through).
+uint32_t board_hw_timeouts(void);
+/// Something of such a frame may not have come through since the last call: the next one shows all of the glass.
+bool board_live_lost(void);
 /// A board whose hardware scales pictures: sw × sh px to w × h at px (RGB888, pitch bytes a row) over black, at
 /// alpha 0…255; fresh: the CPU wrote src since the last call with it. A moving list's rows go through it (ui/list.c).
 /// Weak default: false, it doesn't.

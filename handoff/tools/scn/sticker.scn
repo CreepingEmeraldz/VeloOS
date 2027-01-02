@@ -1,0 +1,16 @@
+# a sticker that moves: in a notification, in the one that is read, in a chat
+companion on
+wait 1
+companion note com.whatsapp|WhatsApp|Mom|Photo
+wait 2
+companion note com.whatsapp|WhatsApp|Sara|Sticker
+wait 2.6
+shot 01-card
+film card 8 6
+tap 233 110
+wait 2
+shot 02-read
+film read 8 6
+wait 14
+expect still
+shot 03-rest

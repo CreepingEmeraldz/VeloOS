@@ -199,6 +199,9 @@ Allows `apps/dialer/` to initiate calls on the paired phone and keep a small syn
 - **`0x12` Memory, Storage, HR & firmware (19 B; 15 before figOS 0x10020):**
   `"R1H" <0x12> <heap_free_kb:u16le> <heap_total_kb:u16le> <nand_free_kb:u16le> <nand_total_kb:u16le> <legacy_cnt:u8> <wasm_cnt:u8> <hr_bpm:u8> <build:u32le>`
   (build: the installed firmware's version code, 0 when the build had none)
+- **`0x13` What the watch measures by itself, its limits, goals and reminders:** `"R1H" <0x13> <n:u8> <value:i16le> × n`, in the order of
+  `fig_health_setting_t` (`fig_health.h`); −1: this watch can't. The answer to `"R1H" <0x20>` (read them) and to
+  `"R1H" <0x21> <which:u8> <value:i16le>` (change one). Companion: `WatchSettings.kt`.
 
 ---
 
@@ -309,6 +312,7 @@ A cover, an icon, a screenshot, what the camera sees, the face's wallpaper: a JP
 | phone → watch `"R1J" 11 kind id` | it has none |
 | phone → watch `"R1J" 10 05 i …` | frame i (1…12) of a wallpaper that moves, after the still one (id 0) and in order: 240 px a side and 7 KB at most. They play twice, 8 a second, when the face wakes |
 | phone → watch `"R1J" 15 05` | its frames are all there: play them now |
+| phone → watch `"R1J" 10 08 id …` | a sticker or a GIF that moves comes after its still picture, under the same number: `"MV" n:u8 (10 ms:u8) × n (len:u16le) × n`, then n JPEGs |
 | phone → watch `"R1J" 14 05` | the wallpaper taken away |
 | watch → phone `"R1J" 13 05 i ok` | the wallpaper (i 0) or its frame i is kept (1), or couldn't be read (0) |
 
@@ -320,13 +324,14 @@ Watch → phone: `"R1E" 01 days`. Phone → watch: `"R1E" 10 i total start:u32le
 ## 18. `R1B`: the faces
 
 Phone → watch: `"R1B" 01` the list; `"R1B" 02 00 code` wear it, `03 i code` its style, `04 i code` its colours, `05 hidden code` out of
-the picker or back in it, `06 i code|provider` what its slot i shows.
+the picker or back in it, `06 i code|provider` what its slot i shows, `07 i code` how it writes the time.
 
 | Watch → phone | |
 | --- | --- |
 | `"R1B" 10 k n flags style nstyles palette npalettes nslots RGB… code\|name\|style,style` | face k of n; flags 1 worn, 2 an app's, 4 hidden; three bytes a palette |
 | `"R1B" 11 face slot types label\|provider` | a slot, the types it takes, what it shows |
 | `"R1B" 12 i n types id\|name` | something a slot can show |
+| `"R1B" 13 k look nlooks name,name` | the ways face k writes the time, and the one it has now |
 
 `sys/face.c` (`fig__face_msg`) and the app's `Faces.kt`. `"R1G" 04 text` (section 4) is a question to Gemini in words.
 
@@ -375,3 +380,27 @@ Console commands (each reply line <= 128 B over BLE `EVENT`, zero personal data,
 - `perf reset` → `@OK perf 0/0 reset`.
 
 Older firmware answers `@ERR perf: no such command`; IDK Companion 2.8+ loops sequentially over `perf 0..M` and `perf parts 0..4` inside **Settings › Performance** and exports a clean text/JSON file via Android `FileProvider`.
+
+## 22. `R1L`: letters the watch has no font for
+
+The watch's own fonts have Latin, Arabic and a few more. What else a message holds (an emoji, Chinese, Hindi …) the phone draws and the watch keeps in
+memory until something newer needs the room (`core/letters.c`; `Letters.kt`).
+
+| | |
+| --- | --- |
+| watch → phone `"R1L" 01 (len:u8 UTF-8) …` | these, please: a letter or an emoji with its marks each |
+| phone → watch `"R1L" 02 key:u32le len:u16le at:u16le bytes` | a part of one, 116 bytes but the last; key: FNV-1a of its UTF-8 |
+
+## 23. `R1X`: the mouse
+
+The phone is the Bluetooth mouse (HID) of a computer paired with it; the watch says how it moves (`MouseBridge.kt`; `fig_mouse_*`). The user is asked on the watch first.
+
+| | |
+| --- | --- |
+| watch → phone `"R1X" 01`, `"R1X" 02` | begin; end |
+| watch → phone `"R1X" 03 dx:i8 dy:i8 buttons wheel:i8` | moved by this since the last; buttons: 1 left, 2 right |
+| phone → watch `"R1X" 10 state name` | 1 this phone can't, 2 Bluetooth is off, 3 no computer yet, 4 connecting, 5 on, with the computer's name |
+
+## 24. `W1`: an installed app's own messages
+
+`"W1"` and up to 126 bytes, either way, between the app that is open on the watch and an app of its maker's on the phone. VeloOS reads nothing of them.

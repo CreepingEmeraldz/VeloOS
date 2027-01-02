@@ -1,0 +1,89 @@
+# the rows of cards as they move: the recent apps, the tile editor, the face picker
+wait 2
+open timer
+wait 1
+home
+wait 1
+open heart
+wait 1
+home
+wait 1
+open activity
+wait 1
+home
+wait 1
+button top double
+wait 1.2
+expect screen recents
+shot 01-recents
+down 300 224
+move 280 224
+wait 0.05
+move 240 224
+wait 0.1
+shot 02-recents-moving
+move 200 224
+wait 0.1
+shot 03-recents-half
+move 100 224
+wait 0.1
+up
+wait 0.1
+shot 04-recents-landing
+wait 1
+shot 05-recents-rest
+down 233 224
+move 233 200
+wait 0.05
+move 233 150
+wait 0.1
+shot 06-recents-thrown
+move 233 220
+wait 0.1
+up
+wait 1
+press top
+wait 1
+home
+wait 1
+swipe left
+wait 1
+hold 233 200 0.8
+wait 1
+shot 07-tiles
+down 300 224
+move 280 224
+wait 0.05
+move 240 224
+wait 0.1
+shot 08-tiles-moving
+move 200 224
+wait 0.1
+shot 09-tiles-half
+move 100 224
+wait 0.1
+up
+wait 1
+shot 10-tiles-rest
+home
+wait 1
+hold 233 233 0.8
+wait 2.5
+shot 11-faces
+down 300 224
+move 280 224
+wait 0.05
+move 240 224
+wait 0.1
+shot 12-faces-moving
+move 150 224
+wait 0.1
+shot 13-faces-half
+up
+wait 1.5
+shot 14-faces-rest
+drag 350 224 100 224 0.15
+wait 0.05
+shot 15-faces-again
+wait 1.5
+home

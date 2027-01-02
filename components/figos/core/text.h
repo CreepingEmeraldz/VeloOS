@@ -19,6 +19,7 @@ void text_flush(void);
 /// Frees the layers nothing drew since the last call, and says how many bytes. Twice, a few frames apart, after an app was
 /// left: what only it drew goes, what shows now stays. Between frames only (fig_text.h: how long a layer's pointer is good).
 size_t text_trim(void);
+bool text_half_give(void);   // the glyphs' older half, when something in sight has no memory (true: given; taken again when needed)
 /// A font of text_fonts.h, open: its stbtt_fontinfo.
 void *text__font(int id);
 /// The rasteriser's scratch, emptied: before each glyph rasterised outside text.c (curved_text.c, icons.c).

@@ -314,6 +314,7 @@ static void run_line(char *line)
         fig_comp_changed("sys.battery");          // (on the board the face reads the level every 5 s)
     }
     else if (!strcmp(cmd, "aod")) { extern int board_aod_set(uint8_t); board_aod_set((uint8_t)atoi(args)); }   // the board's always-on setting: 0 off, 1 all day, 2 smart
+    else if (!strcmp(cmd, "raise")) { extern void fig__wake_glance(void), fig__wake_now(void); fig__wake_glance(); fig__wake_now(); }   // the wrist raised: the board woke the screen
     else if (!strcmp(cmd, "ambient")) { extern bool host_ambient; host_ambient = !strcmp(args, "on"); }   // the board's always-on display: the screen off, the panel lit
     else if (!strcmp(cmd, "panel-check")) {      // the shadow (`console panel on`) holds exactly what reached the panel
         extern uint16_t *gfx__shadow(void); extern int gfx__burst_count(void); extern uint16_t host_panel[];
@@ -465,7 +466,7 @@ static void run_line(char *line)
         if (sscanf(args, "%31s %11s %3s", id, kind, v) != 3) bad(line);
         const fig_app_t *app = NULL;
         for (int i = 0; i < fig_app_count(); i++) if (!strcmp(fig_app_at(i)->id, id)) app = fig_app_at(i);
-        int k = !strcmp(kind, "mic") ? FIG_PERM_MIC : !strcmp(kind, "health") ? FIG_PERM_HEALTH : !strcmp(kind, "location") ? FIG_PERM_LOCATION : -1;
+        int k = !strcmp(kind, "mic") ? FIG_PERM_MIC : !strcmp(kind, "health") ? FIG_PERM_HEALTH : !strcmp(kind, "location") ? FIG_PERM_LOCATION : !strcmp(kind, "messages") ? FIG_PERM_MESSAGES : !strcmp(kind, "input") ? FIG_PERM_INPUT : -1;
         if (!app || k < 0) bad(line);
         fig__perm_set(app, (fig_perm_kind_t)k, !strcmp(v, "on") ? FIG_PERM_ALLOWED : FIG_PERM_DENIED);
     }
@@ -902,7 +903,7 @@ static void model_frame(fstat_t *s)
 
 static void frame_stats(double drawUs, int px)
 {
-    if (!nfs) { extern void host_heap_pools(double, double, double); host_heap_pools(prof.internal_free_kb, prof.psram_free_kb, prof.dma_largest_kb); }
+    if (!nfs) { extern void host_heap_pools(double, double, double); if (getenv("FIGOS_HOST_FREE_KB")) prof.psram_free_kb = atof(getenv("FIGOS_HOST_FREE_KB")); host_heap_pools(prof.internal_free_kb, prof.psram_free_kb, prof.dma_largest_kb); }
     if (nfs == capfs) { capfs = capfs ? capfs * 2 : 1024; fs = realloc(fs, sizeof *fs * capfs); }
     fstat_t *s = &fs[nfs++];
     double screen = (double)FIG_W * FIG_H;

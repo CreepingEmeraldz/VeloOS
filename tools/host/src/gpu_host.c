@@ -88,7 +88,8 @@ static bool pics_end(void) { return true; }
 const char *board_gpu(bool on)
 {
     if (!host_moves) return "";
-    gfx_gpu_pics = on ? pics : NULL; gfx_gpu_pics_end = pics_end;
+    // (rows too only when asked: GPU_ROWS is 0 on the watch, boards/wp2/gpudraw.c)
+    gfx_gpu_pics = on && getenv("FIGOS_HOST_GPU_ROWS") ? pics : NULL; gfx_gpu_pics_end = pics_end;
     shape_gpu = NULL; shape_gpu_alpha = false;
     if (!on) return NULL;
     if ((uintptr_t)gfx__frame(0) % 64 || (uintptr_t)gfx__frame(1) % 64) { gfx_gpu_pics = NULL; return "Frames are not aligned"; }   // (as boards/wp2/gpudraw.c)

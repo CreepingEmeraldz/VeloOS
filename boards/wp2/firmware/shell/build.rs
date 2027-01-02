@@ -36,6 +36,7 @@ fn main() {
     fonts(&here, &out);
     println!("cargo:rerun-if-env-changed=FIGOS_LOG");
     println!("cargo:rerun-if-env-changed=FIGOS_BUILD");
+    println!("cargo:rerun-if-env-changed=FIGOS_STAMP");
     println!("cargo:rerun-if-changed=figos.ld");
     for d in ["../..", "../../../../components", "../../../../apps"] { println!("cargo:rerun-if-changed={d}"); }
 }

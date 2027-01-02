@@ -105,6 +105,7 @@ void fig_scrim(const fig_xf_t *f, float a, float y_black, float y_clear)
     float yb = gfx_px(FIG_Y(f, y_black)), yc = gfx_px(FIG_Y(f, y_clear));   // (panel rows)
     int y0 = top ? 0 : (int)floorf(yc), y1 = top ? (int)ceilf(yc) : FIG_H;
     if (a > 1) a = 1;
+    gfx_under(y0 < 0 ? 0 : y0, y1 < FIG_H ? y1 : FIG_H);
     for (int y = y0 < 0 ? 0 : y0; y < y1 && y < FIG_H; y++) {
         float t = (y + 0.5f - yb) / (yc - yb);
         t = t < 0 ? 0 : t > 1 ? 1 : t;

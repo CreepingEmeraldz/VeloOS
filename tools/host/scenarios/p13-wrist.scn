@@ -20,7 +20,7 @@ shot 1-settings
 console wrist turn
 wait 1
 expect screen settings
-tap 233 366
+tap 233 345
 wait 1
 expect screen wrist gestures
 expect no-text Turn your wrist
@@ -29,11 +29,37 @@ tap 233 180
 wait 1
 expect text Turn your wrist
 shot 3-on
-drag 233 380 233 60 0.4
-wait 0.8
-drag 233 380 233 200 0.4
-wait 0.8
+# the turn opens an app, chosen from all of them
+tap 233 290
+wait 1
+expect screen wrist action
 shot 4-choices
+drag 233 400 233 40 0.3
+wait 1
+drag 233 400 233 40 0.3
+wait 1
+drag 233 400 233 40 0.3
+wait 1.5
+expect text Open an app
+shot 5-choices-end
+tap 233 330
+wait 1
+expect screen wrist app
+shot 6-apps
+tap 233 290
+wait 1
+expect screen wrist action
+swipe back
+wait 1
+expect text Open 
+shot 7-chosen
+console wrist turn
+wait 1.5
+expect no-text Wrist gestures
+shot 8-opened
+home
+wait 1
+set wrist.turn 2
 # the shake plays or pauses, as it comes
 console wrist shake
 wait 1

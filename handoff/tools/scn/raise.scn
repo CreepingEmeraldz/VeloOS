@@ -1,0 +1,15 @@
+# the wrist raised: five seconds at full brightness, then off (the last three of them were dimmed)
+set scr.off 15
+wait 1
+shot full
+wait 12.5
+shot dimmed
+console lock
+wait 1
+raise
+wait 1
+shot raise-1
+wait 3
+shot raise-4
+wait 3
+shot off

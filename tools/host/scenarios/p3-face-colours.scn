@@ -9,6 +9,8 @@ tap 233 410
 wait 1
 swipe left
 wait 0.8
+swipe left
+wait 0.8
 expect text Color
 shot 01-editor
 swipe up
@@ -38,6 +40,8 @@ tap 233 410
 wait 1
 swipe left
 wait 0.8
+swipe left
+wait 0.8
 expect text Color
 knob +4
 wait 0.5
@@ -59,6 +63,8 @@ tap 233 410
 wait 1
 swipe left
 wait 0.8
+swipe left
+wait 0.8
 expect text Color
 knob +1
 wait 0.5
@@ -67,6 +73,8 @@ knob -5
 wait 0.5
 shot 10-card-first
 # right: the page before, and past the first one the editor goes
+swipe right
+wait 0.8
 swipe right
 wait 0.8
 swipe right

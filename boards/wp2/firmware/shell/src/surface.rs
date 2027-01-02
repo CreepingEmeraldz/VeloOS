@@ -2,7 +2,7 @@
 //! figOS's RGB888 frame goes to the panel through view 16's own surface, as is: the LCDC converts it to the panel's
 //! RGB565 (cmf-watch-sdk docs/recon.md, "figOS firmware, RGB888 frames"). LVGL stops refreshing the view meanwhile.
 //! figOS (app thread) queues a frame; the UI thread (the view's message, or its timer) posts it.
-use crate::motion::{repaint, Motion, HOLD, IDLE, LIVE, MOVING};
+use crate::motion::{repaint, Motion, Row, BANDS, HOLD, IDLE, LIVE, MOVING, TAKES, TAKING};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use wp2_core::load::sync_psram;
 use wp2_core::stock::{SURFACE_BEGIN_DRAW, SURFACE_BEGIN_FRAME, SURFACE_END_DRAW, SURFACE_END_FRAME, VIEW_PAUSE_DRAW,
@@ -191,18 +191,21 @@ extern "C" fn wp2_move_kinds(clear: bool, out: &mut [[u32; 4]; 2]) {
 
 /// UI thread: no transition any more, the stock's frames pass.
 pub fn end_move() {
+    if live() {
+        MOTION.lost.store(1, Ordering::Relaxed);
+    }
     MOTION.phase.store(IDLE, Ordering::Release);
 }
 
 /// The composer's picture k is figOS's frame at px.
 fn picture(k: usize, px: *mut u8) {
     sync_psram(px, 466 * 466 * 3);
-    describe(&MOTION.bufs[k], px);
+    describe(&MOTION.bufs[k], px, 466);
 }
 
 /// A graphic_buffer of the stock's kind over figOS's frame.
-fn describe(buf: &[AtomicU32; 8], px: *mut u8) {
-    stock!(BUF_INIT, fn(u32, u32, u32, u32, u32, u32, *mut u8) -> i32)(buf.as_ptr() as u32, 466, 466, 1, USAGE, 466, px);
+fn describe(buf: &[AtomicU32; 8], px: *mut u8, rows: u32) {
+    stock!(BUF_INIT, fn(u32, u32, u32, u32, u32, u32, *mut u8) -> i32)(buf.as_ptr() as u32, 466, rows, 1, USAGE, 466, px);
     // 24 bits a pixel, 466 px a row (PIXEL_FORMAT_RGB_888)
     buf[1].store((buf[1].load(Ordering::Relaxed) & 0xFF00_0000) | 24 << 16 | 466, Ordering::Relaxed);
 }
@@ -211,10 +214,72 @@ fn live() -> bool {
     MOTION.phase.load(Ordering::Acquire) == MOVING && MOTION.how.load(Ordering::Relaxed) == LIVE
 }
 
+/// board.h board_band_t.
+#[repr(C)]
+pub struct Band {
+    x0: i16,
+    y0: i16,
+    x1: i16,
+    y1: i16,
+    x: i16,
+    y: i16,
+    w: i16,
+    h: i16,
+    sw: i16,
+    sh: i16,
+    bare: bool,
+    pitch: i32,
+    px: *const u16,
+}
+const _: () = assert!(core::mem::offset_of!(Band, px) == 28 && core::mem::size_of::<Band>() == 32);
+
+/// Frame k's bands for the composer. False: one it can't be given.
+fn set_bands(k: usize, bands: &[Band], format: u32) -> bool {
+    let mut end = 0;
+    for (i, b) in bands.iter().enumerate() {
+        let [x0, y0, x1, y1, x, y, w, h] = [b.x0, b.y0, b.x1, b.y1, b.x, b.y, b.w, b.h].map(i32::from);
+        let row = Row { band: [x0, y0, x1 - 1, y1 - 1], to: [x, y, x + w - 1, y + h - 1], at: b.px as u32, pitch: b.pitch as u32 * 2,
+                        size: [b.sw as u32, b.sh as u32], format, bare: b.bare };
+        if !row.good(end) {
+            return false;
+        }
+        end = y1;
+        MOTION.set_row(k, i, &row);
+    }
+    true
+}
+
+/// Something of a moving list's frame may not have come to the panel since the last look.
+#[unsafe(no_mangle)]
+extern "C" fn wp2_live_lost() -> bool {
+    MOTION.lost.swap(0, Ordering::Relaxed) != 0
+}
+
+/// A moving list's frame is with the composer, or about to be: nothing of figOS's own for the engine, whose one queue it goes through.
+pub fn live_out() -> bool {
+    live() && (wp2_live_due() || MOTION.newest.load(Ordering::Acquire) != 0 || MOTION.bufs.iter().any(|b| b[7].load(Ordering::Acquire) > 1))
+}
+
+/// figOS's thread: the two frames have their pictures in their own pixels now; true once the composer reads none of the pictures any more.
+#[unsafe(no_mangle)]
+extern "C" fn wp2_live_flat(first: bool) -> bool {
+    if first {
+        for k in 0..2 {
+            let px = MOTION.bufs[k][3].load(Ordering::Relaxed);
+            if MOTION.bands[k].load(Ordering::Relaxed) != 0 && px != 0 {
+                sync_psram(px as *mut u8, 466 * 466 * 3);
+            }
+            MOTION.bands[k].store(0, Ordering::Release);
+        }
+    }
+    MOTION.newest.load(Ordering::Acquire) & (TAKING | TAKES) == 0 && MOTION.bufs.iter().all(|b| b[7].load(Ordering::Acquire) <= 1)
+}
+
 /// figOS's sender: a whole frame for the next vsync, the last one shown already (wp2_live_due). The composer lets go of
 /// it once the panel has it: wp2_live_read.
+/// bands: what of it goes where, n of them (0: all of it; C's board_band_t, board.h), `format` what the engine calls their pictures'.
 #[unsafe(no_mangle)]
-extern "C" fn wp2_live_frame(px: *mut u8) -> bool {
+extern "C" fn wp2_live_frame(px: *mut u8, bands: *const Band, n: u32, format: u32) -> bool {
     if crate::event_paused() || !usable() {
         return false;
     }
@@ -223,7 +288,26 @@ extern "C" fn wp2_live_frame(px: *mut u8) -> bool {
     if if first { MOTION.phase.load(Ordering::Acquire) != IDLE || held() } else { MOTION.bufs[k][7].load(Ordering::Acquire) > 1 } {
         return false;
     }
-    picture(k, px);
+    if !first && wp2_live_due() {
+        MOTION.lost.store(1, Ordering::Relaxed); // (the last one never showed: the panel has what was before it)
+    }
+    let n = (n as usize).min(BANDS);
+    MOTION.bands[k].store(0, Ordering::Relaxed);
+    if n != 0 && !set_bands(k, unsafe { core::slice::from_raw_parts(bands, n) }, format) {
+        return false;
+    }
+    if n == 0 {
+        picture(k, px);
+    } else {
+        // only what the composer reads of it: the rest may wait in the CPU's cache till it does (all of it goes out before the frame is
+        // shown in any other way: wp2_live_flat, picture, post_rgb)
+        for b in unsafe { core::slice::from_raw_parts(bands, n) }.iter().filter(|b| !b.bare) {
+            let (from, to) = (b.y0 as u32 * 466 * 3 & !31, (b.y1 as u32 * 466 * 3 + 31 & !31).min(466 * 466 * 3));
+            sync_psram(px.wrapping_add(from as usize), to - from);
+        }
+        describe(&MOTION.bufs[k], px, 466);
+    }
+    MOTION.bands[k].store(n as u32, Ordering::Release);
     if first {
         MOTION.shown.store(1, Ordering::Relaxed);
         bank();
@@ -253,7 +337,9 @@ pub fn live_settled() -> bool {
 /// The composer still reads the frame before the last.
 #[unsafe(no_mangle)]
 extern "C" fn wp2_live_read() -> bool {
-    live() && MOTION.bufs[MOTION.want.load(Ordering::Relaxed) as usize ^ 1][7].load(Ordering::Acquire) > 1
+    let other = MOTION.want.load(Ordering::Relaxed) ^ 1;
+    let taking = MOTION.newest.load(Ordering::Acquire);
+    live() && (taking == TAKING || taking == TAKES | other & 1 || MOTION.bufs[other as usize & 1][7].load(Ordering::Acquire) > 1)
 }
 
 /// App thread, each pass of figOS's loop while a transition runs: the top picture is `out` (0…65536) of the way out, at
@@ -272,6 +358,7 @@ extern "C" fn wp2_move(top: *mut u8, under: *mut u8, how: u32, out: i32, speed: 
         return;
     }
     MOTION.phase.store(IDLE, Ordering::Release);
+    MOTION.over_at.store(0, Ordering::Relaxed);
     picture(0, top);
     picture(1, under);
     for (cell, v) in MOTION.icon.iter().zip(icon) {
@@ -284,6 +371,34 @@ extern "C" fn wp2_move(top: *mut u8, under: *mut u8, how: u32, out: i32, speed: 
     MOTION.place(out, speed, crate::millis());
     MOTION.phase.store(MOVING, Ordering::Release);
     wake_ui(); // the first frame; each later call sees to it that the chain of them goes on (move_tick)
+}
+
+/// figOS's thread, after wp2_move (SIDE): px (RGB888, 466 a row, its first row the glass's y0) stays at [x0, x1) x [y0, y1) over both pages,
+/// even numbers; null: nothing does. False: no place for it, what was there stays.
+#[unsafe(no_mangle)]
+extern "C" fn wp2_move_over(px: *mut u8, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+    if px.is_null() {
+        MOTION.over_at.store(0, Ordering::Release);
+        return true;
+    }
+    if (x0 | y0 | x1 | y1) & 1 != 0 || x0 >= x1 || y0 >= y1 || x1 > 466 || y1 > 466 || MOTION.phase.load(Ordering::Acquire) != MOVING {
+        return false;
+    }
+    let at = MOTION.over_at.load(Ordering::Acquire) as usize;
+    let Some(k) = (0..2).find(|&k| k + 1 != at && MOTION.over[k][7].load(Ordering::Acquire) <= 1) else { return false };
+    sync_psram(px, (y1 - y0) * 466 * 3);
+    describe(&MOTION.over[k], px, y1 - y0);
+    MOTION.over_to[k][0].store(x0 | y0 << 16, Ordering::Relaxed);
+    MOTION.over_to[k][1].store((x1 - 1) | (y1 - 1) << 16, Ordering::Relaxed);
+    MOTION.over_at.store(k as u32 + 1, Ordering::Release);
+    true
+}
+
+/// The composer may read px, or is about to.
+#[unsafe(no_mangle)]
+extern "C" fn wp2_move_over_busy(px: *const u8) -> bool {
+    let at = if MOTION.phase.load(Ordering::Acquire) == IDLE { 0 } else { MOTION.over_at.load(Ordering::Acquire) as usize };
+    (0..2).any(|k| MOTION.over[k][3].load(Ordering::Relaxed) == px as u32 && (k + 1 == at || MOTION.over[k][7].load(Ordering::Acquire) > 1))
 }
 
 /// frames the composer got for transitions since the last call, ms they took, the longest gap (console `fps`)
@@ -466,7 +581,7 @@ fn post_rgb(px: u32, area: [i16; 4]) -> bool {
             } else {
                 1
             };
-            describe(&MOTION.still[free], px as *mut u8);
+            describe(&MOTION.still[free], px as *mut u8, 466);
             free
         };
         MOTION.shows.store(idx as u32, Ordering::Release);

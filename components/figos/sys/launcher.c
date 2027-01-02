@@ -132,33 +132,23 @@ static int artQuick;            // how the grid being drawn asks for its icons (
 /// (108 and 92: with the GPU's border a row of it is 112 or 96 px, nothing lost; 92 is a size the artwork has. 28 icons of 110 were 840 KB, over
 /// what there is room for: each row that came in was drawn anew)
 static int pic_size(void) { return nE <= 15 ? 108 : gfx_pics_padded() ? 92 : 100; }
-static void art_draw(void *ctx, int x, int y)
-{
-    const fig_xf_t f = { 1, x, y };
-    extern void fig__app_icon_fast(int how);
-    fig__app_icon_fast(0);                                  // (once for the whole motion: drawn well)
-    const float d = pic_size();
-    draw_art(*(int *)ctx, &f, 1, d / 2, d / 2, d, 1);
-    fig__app_icon_fast(artQuick);
-}
 /// An entry's icon: a circle of size px round (cx, cy) through f, at alpha a, dimmed to dim (a multiply toward black);
 /// its glyph from the size cache; its state (ring, badge); pressed: the 10 % state layer.
+static int lineArt;             // −1: into its line's picture (no ring: it turns meanwhile); 1: that picture is there, what goes over it
 static void draw_icon(int i, const fig_xf_t *f, float a, float cx, float cy, float size, float dim, bool pressed)
 {
     const fig_app_t *app = ent_app(i);
     const fig_theme_t *sys = fig_theme();
     float r = size / 2;
-    // while the grid moves, its picture (they don't overlap: a row's step is more than an icon's size)
-    if (!listMode && gfx_sprite(&nE, (uint32_t)i, pic_size(), pic_size(), art_draw, &i, FIG_X(f, cx - r), FIG_Y(f, cy - r), size * f->k, size * f->k, 0, FIG_H, a * dim)) shape_clip_round(true);
-    else draw_art(i, f, a, cx, cy, size, dim);
+    if (lineArt <= 0) draw_art(i, f, a, cx, cy, size, dim);
     if (pressed) fig_circle(f, cx, cy, r, sys->onSurface, a * FIG_STATE_PRESSED);
-    float p = app && app->progress ? app->progress() : -1;
+    float p = app && app->progress && lineArt >= 0 ? app->progress() : -1;
     if (p >= 0) {
         fig_color_t rc = sys->onSurface;
         fig_gfx_arc(FIG_X(f, cx), FIG_Y(f, cy), (r + 6) * f->k, 4 * f->k, -PI_F / 2, -PI_F / 2 + 2 * PI_F * clamp01(p),
                 fig_rgb(rc.r * dim, rc.g * dim, rc.b * dim), a);
     }
-    const int b = ent_badge(i);
+    const int b = lineArt > 0 ? 0 : ent_badge(i);
     if (b > 0) {
         float bx = cx + r * 0.72f, by = cy - r * 0.72f, br = 15 * (size / ISZ < 0.6f ? 0.6f : size / ISZ);
         fig_color_t tc = sys->tertiary, ink = sys->surfaceContainerLow;
@@ -179,6 +169,7 @@ static void draw_icon(int i, const fig_xf_t *f, float a, float cx, float cy, flo
 
 static struct {
     int quick;                   // it moves, 2: by pixels a frame: the icons drawn the quick way (app_icon.c)
+    float speed;                 // px a frame
     float v, s0, idle, edgeH;    // scroll px along the sphere; where a drag began; s since it moved; the EdgeButton's height
     bool drag;
     fling_t fl;
@@ -218,7 +209,7 @@ static geo_t geo(int i)
     float k = cosf(th), xn = (c - (n - 1) / 2.0f) * PX;
     g.x = C + xn * k; g.y = C + RS * sinf(th); g.r = ISZ * k / 2;
     g.dim = 0.58f + 0.42f * (k - 0.45f) / 0.41f;
-    g.dim = g.dim < 0 ? 0 : g.dim > 1 ? 1 : g.dim;
+    g.dim = g.dim < 0 ? 0 : g.dim > 1 || gfx_trunc ? 1 : g.dim;     // (gfx_trunc: none where it would show as steps of colour while it moves, as a list's rows: list.c geo)
     return g;
 }
 
@@ -278,6 +269,7 @@ static bool grid_step(float dt)
     }
     G.idle = moving ? 0 : G.idle + dt;
     G.quick = !moving ? 0 : fabsf(G.v - was) > 2.5f ? 2 : 1;
+    G.speed = moving ? fabsf(G.v - was) : 0;
     was = G.v;
     {                                                       // a finger's scroll: a place on the lights, as the knob's (rotary.c)
         extern void fig__touch_lit(void *ctl, float level, bool value, bool changing);
@@ -293,27 +285,45 @@ static bool grid_step(float dt)
     return moving;
 }
 
-/// The icons' pictures a drag needs, a few steps a round (gfx.h gfx_sprite_ahead): those in sight, then the rows next to
-/// them; in a motion the row about to come in.
-static bool ahead_icon(int i) { return i >= 0 && i < nE && gfx_sprite_ahead(&nE, (uint32_t)i, pic_size(), pic_size(), art_draw, &i); }
+// While the grid moves, each line of it is one picture, badges and all: on the sphere a line's icons shrink together, about its middle. (An
+// icon a picture was 15 to 28 things to put down in every frame, and the display itself can take seven: gfx.c dir_end.)
+#define LINE_W (2 * PX + ISZ + 6)
+#define LINE_H (ISZ + 6)                                    // (under V: two lines never touch)
+static void line_draw(void *ctx, int x, int y)
+{
+    const int row = *(int *)ctx, n = nE - row * 3 < 3 ? nE - row * 3 : 3;
+    extern void fig__app_icon_fast(int how);
+    const float k = pic_size() / ISZ;
+    const fig_xf_t f = { k, x - C + C * k, y - C + C * k };
+    fig__app_icon_fast(gfx_sprites_hurried() ? 2 : 0);      // (once for the whole motion: drawn well, or on a fling in a third of the time)
+    lineArt = -1;
+    for (int c = 0; c < n; c++) draw_icon(row * 3 + c, &f, 1, LINE_W / 2 + (c - (n - 1) / 2.0f) * PX, LINE_H / 2, ISZ, 1, false);
+    lineArt = 0;
+    fig__app_icon_fast(artQuick);
+}
+static int line_px(float ref) { return (int)(ref * pic_size() / ISZ) & ~1; }
+#define LINE_ID(row) (GFX_SPRITE_RICH | (uint32_t)(row))
+/// The lines' pictures a drag needs, a few steps a round (gfx.h gfx_sprite_ahead): those in sight, then the lines next to
+/// them; in a motion the one about to come in.
+static bool ahead_line(int row) { return row >= 0 && row < rows && gfx_sprite_ahead(&nE, LINE_ID(row), line_px(LINE_W), line_px(LINE_H), line_draw, &row); }
 static void grid_ahead(void)
 {
     static float was;
     static int way = 1;
     if (!gfx_ahead_ok()) return;
-    int first = 0, last = nE - 1;
-    while (first < nE && !geo(first).vis) first++;
-    while (last > first && !geo(last).vis) last--;
-    if (first >= nE) return;
+    int first = 0, last = rows - 1;
+    while (first < rows && !geo(first * 3).vis) first++;
+    while (last > first && !geo(last * 3).vis) last--;
+    if (first >= rows) return;
     if (G.v != was) way = G.v > was ? 1 : -1;
     was = G.v;
     if (!gfx_probing()) {
-        for (int k = 1; k <= 3; k++) while (gfx_ahead_ok() && ahead_icon(way > 0 ? last + k : first - k)) {}
+        while (gfx_ahead_ok() && ahead_line(way > 0 ? last + 1 : first - 1)) {}
         return;
     }
     int left = 6;
-    for (int i = first; i <= last && left; i++) while (left && ahead_icon(i)) left--;
-    for (int k = 1; k <= 3 && left; k++) while (left && ahead_icon(way > 0 ? last + k : first - k)) left--;
+    for (int i = first; i <= last && left; i++) while (left && ahead_line(i)) left--;
+    for (int k = 0; k < 2 && left; k++) while (left && ahead_line((way > 0) != k ? last + 1 : first - 1)) left--;
 }
 
 void fig__ind_draw(const fig_xf_t *f, float a, float pos, float size);   // (ui/list.c)
@@ -327,28 +337,39 @@ static void grid_draw(const fig_xf_t *f, float a)
     if (quick == 2) gfx_coarse();
     fig__app_icon_fast(artQuick = quick);
     fig__app_icon_keep(a >= 0.999f && f->k > 0.999f);
-    gfx_sprites_most(4);                                    // (a scroll that began before they were ready)
+    gfx_sprites_most(2);                                    // (a scroll that began before they were ready)
+    gfx_sprites_hurry(quick == 2);
     if (first) {                                            // (on the black frame, before anything is on it: gfx.h gfx_sprite_ready)
-        for (int i = 0; i < nE; i++) if (geo(i).vis && geo(i).r >= 2) gfx_sprite_ready(&nE, (uint32_t)i, pic_size(), pic_size(), art_draw, &i);
-        if (!gfx_sprites_apart()) grid_ahead();
+        for (int i = 0; i < rows; i++) if (geo(i * 3).vis && geo(i * 3).r >= 2) gfx_sprite_ready(&nE, LINE_ID(i), line_px(LINE_W), line_px(LINE_H), line_draw, &i);
+        if (!gfx_sprites_apart()) { gfx_sprites_hurry(G.speed > 12); grid_ahead(); gfx_sprites_hurry(quick == 2); }
         shape_clip_round(true);
     }
-    for (int i = 0; i < nE; i++) {
-        geo_t g = geo(i);
+    for (int row = 0; row < rows; row++) {
+        geo_t g = geo(row * 3);
         if (!g.vis || g.r < 2) continue;
-        float grow = i == K.at ? 1 + 0.08f * K.ring.value : 1;
-        draw_icon(i, f, a, g.x, g.y, 2 * g.r * grow, g.dim, G.pressed == i);
-        if (i == K.at && K.ring.value > 0.01f) {             // the focus ring, just outside the icon
-            fig_color_t rc = fig_theme()->onSurface;
-            fig_gfx_arc(FIG_X(f, g.x), FIG_Y(f, g.y), (g.r * grow + 9) * f->k, 5 * f->k, 0, 2 * PI_F, rc, a * K.ring.value);
+        const float k = 2 * g.r / ISZ, w = LINE_W * k, h = LINE_H * k;
+        if (K.at / 3 != row || K.at < 0) lineArt = gfx_sprite(&nE, LINE_ID(row), line_px(LINE_W), line_px(LINE_H), line_draw, &row,
+                                                             FIG_X(f, C - w / 2), FIG_Y(f, g.y - h / 2), w * f->k, h * f->k, 0, FIG_H, a * g.dim);
+        if (lineArt) shape_clip_round(true);
+        for (int i = row * 3; i < nE && i < row * 3 + 3; i++) {
+            g = geo(i);
+            float grow = i == K.at ? 1 + 0.08f * K.ring.value : 1;
+            draw_icon(i, f, a, g.x, g.y, 2 * g.r * grow, g.dim, G.pressed == i);
+            if (i == K.at && K.ring.value > 0.01f) {             // the focus ring, just outside the icon
+                fig_color_t rc = fig_theme()->onSurface;
+                fig_gfx_arc(FIG_X(f, g.x), FIG_Y(f, g.y), (g.r * grow + 9) * f->k, 5 * f->k, 0, 2 * PI_F, rc, a * K.ring.value);
+            }
         }
+        lineArt = 0;
     }
     gfx_sprites_most(0);
     fig__app_icon_fast(artQuick = 0);
     fig__app_icon_keep(false);
     shape_clip_round(false);
     gfx_sprites_go();                                       // (the board puts them while the next ones are drawn)
+    gfx_sprites_hurry(G.speed > 12);                        // (a line comes in every ten frames then, and is four steps)
     if (a >= 1 && (!first || gfx_sprites_apart())) grid_ahead();
+    gfx_sprites_hurry(false);
     if (K.at >= 0 && K.name.value > 0.01f) {                // its name, under it, at the glass's bottom
         geo_t g = geo(K.at);
         if (g.vis) {
@@ -530,7 +551,13 @@ static void l_step(float dt)
 }
 static void l_draw(const fig_xf_t *f, float a)
 {
-    if (!listMode) { grid_draw(f, a); return; }
+    if (!listMode) {
+        const bool held = shape_gpu_hold;
+        shape_gpu_hold = true;                          // (as a list: its icons move as pictures)
+        grid_draw(f, a);
+        shape_gpu_hold = held;
+        return;
+    }
     if (!L) return;
     fig_list_draw(L, f, a);
     list_ring(f, a);
